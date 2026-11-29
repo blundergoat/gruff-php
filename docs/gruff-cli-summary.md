@@ -25,6 +25,7 @@ Pass paths to narrow the scan, or omit them to discover files from the project r
 | `--no-config` | off | Skip the auto-discovered config for this run; built-in defaults only. Cannot combine with `--config`. |
 | `--format=text\|json` | `text` | `text` is the human digest, `json` is `gruff.summary.v3` for tooling. |
 | `--top=N` | `10` | Cap the "Top N rules" and "Top N file offenders" sections. |
+| `--deep-scan-budget=LINES:BYTES\|off` | config, else `20000:2000000` | Bound structural analysis of oversized files, or turn the bound off. |
 | `--include-ignored` | off | Scan ignored files by using filesystem traversal instead of Git/default ignores. |
 
 ## Example - text format

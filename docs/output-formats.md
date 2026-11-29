@@ -64,12 +64,17 @@ Each finding carries two identifiers:
 
 - `fingerprint` — the 16-character, line-sensitive SHA-256 prefix. It is a
   JSON-only field: SARIF does not carry it.
-- `stableIdentity` — the 16-character, line-insensitive identity for matching
-  the same logical finding across unrelated line shifts.
+- `stableIdentity` — the 16-character identity that ignores the finding's line,
+  for matching the same logical finding across unrelated line shifts.
+
+A finding inside an unnamed closure or arrow function, or on an anonymous class
+itself, is the exception: its symbol carries that declaration's line (such as
+`closure@31`), so its `stableIdentity` and baseline identity change when lines
+are added above it.
 
 Two findings for the same rule, symbol, and message can share a
 `stableIdentity` while retaining distinct `fingerprint` values. PHP baseline
-matching is count arithmetic over the line-free `identity` digest in each
+matching is count arithmetic over the `identity` digest in each
 `gruff.baseline.v3` `occurrences` row, which is neither of these two fields;
 see [Baseline, trend, and changed-region data](#baseline-trend-and-changed-region-data).
 SARIF publishes that same baseline identity under `gruffFingerprint`.
@@ -187,11 +192,9 @@ view.
 
 `gruff-php hook --format json` carries the same `remediation` string and
 `metadata.remediationAction` / `metadata.configurationKey` fields in each
-`gruff.hook.v2` finding. The hook presenter passes non-threshold metadata
-through unchanged; its existing threshold normalisation preserves the action
-keys alongside measured values. Hook new-only fingerprints deliberately omit
-both action keys, so a finding accepted before action metadata was introduced
-remains suppressed when the underlying problem is otherwise unchanged.
+`gruff.hook.v2` finding. Hook new-only fingerprints leave out both action keys,
+so a change to a finding's action metadata never makes an accepted finding look
+new.
 
 ## HTML
 
@@ -237,9 +240,10 @@ vendor/bin/gruff-php analyse src --format sarif --fail-on none > gruff-php.sarif
 A SARIF result for an ordinary finding carries one `partialFingerprints` key:
 
 - `gruffFingerprint` — the ratified family identity, the same durable value
-  baseline matching reads. It is line-free, so SARIF consumers (for example
-  GitHub Code Scanning) keep an alert open across unrelated edits that shift
-  line numbers instead of closing and reopening it.
+  baseline matching reads. It ignores the finding's line, so SARIF consumers
+  (for example GitHub Code Scanning) keep an alert open across edits that shift
+  line numbers. The unnamed-declaration exception under
+  [Findings and identities](#findings-and-identities) applies here too.
 
 A sensitive-data result carries no `partialFingerprints` object at all, so a
 secret is never given a durable name in a system gruff does not control; its
@@ -257,5 +261,5 @@ levels, locations, and partial fingerprints are unchanged.
 
 ## Exit Codes
 
-`analyse` exits `1` when at least one finding meets `--fail-on`. Use
-`--fail-on none` for report-only jobs.
+`analyse` exits `1` when at least one finding meets `--fail-on`, and `2` when
+the run cannot complete. Use `--fail-on none` for report-only jobs.

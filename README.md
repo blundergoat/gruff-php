@@ -10,13 +10,13 @@
 
 ## Mission
 
-gruff-php exists to make AI-generated code safe for a human to sign off on. When a coding agent writes the code, someone who didn't write it still has to read, review, and trust it — and agents routinely produce code that superficially works while quietly misunderstanding the requirement. gruff governs that code so a reviewer can actually verify it does what was asked:
+gruff-php exists to make AI-generated code safe for a human to sign off on. A coding agent can write code that compiles and passes its tests while quietly misunderstanding the requirement, and someone who didn't write it still has to review it. gruff gives that reviewer something concrete to check:
 
-- **Legible enough to verify.** Complexity and nesting are capped, and every method — public or private — must carry an intent-bearing doc comment that states what it is for, what it returns at the edges, and what the caller must satisfy. The comment gives the reviewer a plain-English contract to check the code against; a doc comment that contradicts the implementation is a signal the change needs a deeper look.
-- **Secure where the eye fails.** Security and sensitive-data rules catch the classes of mistake a human reviewer skims past.
-- **Tested for real, not padded.** Test-quality rules reward genuine assertions and flag low-signal ceremony, so a green suite means the behaviour is actually exercised rather than mocked into a tautology.
+- **Legible enough to verify.** Complexity and nesting are capped, and every method and named function, public or private, needs a doc comment stating its intent. A doc comment that contradicts the code is a sign the change needs a closer look.
+- **Secure where the eye fails.** Security and sensitive-data rules catch the mistakes a reviewer skims past.
+- **Tested for real, not padded.** Test-quality rules flag low-signal tests, such as trivial snapshots and exception checks that test only the type. The checks for assertion-free tests and tests that never call their subject are opt-in.
 
-Wired into a coding agent's loop — as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verification step — gruff pushes the agent to keep producing code a human can confidently approve, not just code that compiles and passes. See [`docs/mission.md`](https://github.com/blundergoat/gruff-php/blob/main/docs/mission.md) for the full rationale.
+Run it as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verification step to push the agent toward code a human can approve. [`docs/mission.md`](https://github.com/blundergoat/gruff-php/blob/main/docs/mission.md) has the full rationale.
 
 ## Status At A Glance
 
@@ -77,7 +77,7 @@ vendor/bin/gruff-php analyse --fail-on none
 vendor/bin/gruff-php analyse --fail-on warning
 
 # Emit SARIF for code scanning.
-vendor/bin/gruff-php analyse --format sarif --fail-on none > gruff.sarif
+vendor/bin/gruff-php analyse --format sarif --fail-on none > gruff-php.sarif
 
 # Generate a fresh-start baseline.
 vendor/bin/gruff-php analyse --generate-baseline --fail-on none
@@ -135,12 +135,16 @@ Generic CI command:
 vendor/bin/gruff-php analyse --format github --fail-on warning
 ```
 
-GitHub Actions SARIF jobs can install dependencies, run the analyzer, then upload `gruff-php.sarif`:
+A GitHub Actions job that uploads SARIF to code scanning:
 
 ```yaml
 jobs:
   gruff:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
@@ -148,19 +152,18 @@ jobs:
           php-version: "8.3"
       - run: composer install --no-interaction --prefer-dist
       - run: vendor/bin/gruff-php analyse --format sarif --fail-on none > gruff-php.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: gruff-php.sarif
 ```
 
-Security-focused gates can bypass adoption baselines:
+A security-only gate can skip the adoption baseline:
 
 ```bash
 vendor/bin/gruff-php analyse --profile security --no-baseline --fail-on warning
 ```
 
-`--profile security` is a scoring contract as well as an execution filter:
-`--include-rule` ids must belong to the security or sensitive-data pillars, and
-any other pillar's rule id is a usage error so a non-security finding can never
-hide behind a security-only composite. `--exclude-rule` still narrows the
-profile's rule set freely.
+`--profile security` runs and scores only security and sensitive-data rules. An `--include-rule` from any other pillar is a usage error (exit `2`), so a non-security finding can't hide behind a security-only score. `--exclude-rule` still narrows the profile freely.
 
 ## Configuration
 
@@ -214,12 +217,13 @@ Some `dead-code` rules keep a `waste.*` prefix for historical continuity. When y
 
 ## Baselines And Changed-Code Scans
 
-Baselines suppress reviewed findings by counted identity so a team can freeze known debt without turning rules off. Each `gruff.baseline.v3` row under `occurrences` stores a line-free SHA-256 `identity` (tool language, rule ID, project-relative path, and symbol plus declaration ordinal, or normalised message when no symbol exists) alongside an accepted `count`.
+Baselines suppress reviewed findings by counted identity, so a team can freeze known debt without turning rules off. Each `gruff.baseline.v3` row under `occurrences` stores a SHA-256 `identity` (tool language, rule ID, project-relative path, and symbol plus declaration ordinal, or normalised message when no symbol exists) alongside an accepted `count`.
 
-- **Survives ordinary edits:** Shifting line numbers or rewording a rule message does not expire a symbol-bearing entry, and two same-named declarations in one file stay distinct. Extra occurrences beyond the accepted count report as new; missing ones report as resolved.
+- **Survives ordinary edits:** Shifting lines or rewording a rule message does not expire an entry tied to a named symbol, and two same-named declarations in one file stay distinct. Extra occurrences beyond the accepted count report as new; missing ones report as resolved.
+- **Except unnamed declarations:** A finding inside an unnamed closure or arrow function, or on an anonymous class itself, carries that declaration's line in its symbol (such as `closure@31`), so lines added above it make the finding look new.
 - **No baselining secrets:** Sensitive-data findings are never baseline-eligible. Generated baselines count them under `sensitive.counts` with no rows, so secrets stay visible until fixed or recorded with a reason under `sensitiveExclusions`.
 - **Legacy baselines fail closed (exit `2`):** Carry a `gruff.baseline.v2` file forward once with `analyse --migrate-baseline <old> --generate-baseline <new>`, after migrating any 0.5 config or pointing `--config` at the migrated file (the original stays untouched). A `gruff.baseline.v1` file cannot be migrated (`--migrate-baseline` refuses it); regenerate it from a reviewed scan with `analyse --generate-baseline <new path>`, or in place with `--force` at the default `gruff-baseline.json`.
-- **Known blind spot:** Because rows match by `count`, fixing one instance while adding another under the same identity stays within budget and looks unchanged (measured on this repository's fixtures, 102 of 2,303 generated rows accept more than one instance).
+- **Known blind spot:** Because rows match by `count`, fixing one instance while adding another under the same identity stays within budget and looks unchanged.
 
 ```bash
 vendor/bin/gruff-php analyse --generate-baseline --fail-on none
@@ -249,7 +253,7 @@ Branch review compares your working tree against a base ref and separates introd
 vendor/bin/gruff-php analyse --diff-base=origin/main --changed-only --fail-on none
 ```
 
-Display filters (`--min-severity`, `--include-pillar`, `--exclude-pillar`) narrow rendered output without changing which rules run. Execution flags (`--include-rule`, `--exclude-rule`) control which rules actually execute, matching `hook`: an excluded rule does not run, and scores and exit codes reflect the narrowed run.
+Display filters (`--min-severity`, `--show-rule`, `--hide-rule`, `--show-pillar`, `--hide-pillar`, `--include-pillar`, `--exclude-pillar`) change what a report shows, never the score or exit code. Execution flags (`--include-rule`, `--exclude-rule`) change which rules run, as in `hook`: an excluded rule does not run, and scores and exit codes reflect the narrower run.
 
 ## Mutation Analysis
 
@@ -279,7 +283,7 @@ Default scans are local source inspections. `gruff-php` parses PHP files and sel
 
 ## Stability Contract
 
-The current pre-1.0 line treats rule IDs, finding fingerprints, baseline identity, `gruff.analysis.v3`, `gruff.baseline.v3`, SARIF rendering, and CLI exit semantics as compatibility-sensitive. Breaking changes should be tagged as a future minor release and recorded in [`CHANGELOG.md`](CHANGELOG.md).
+The current pre-1.0 line treats rule IDs, finding fingerprints, baseline identity, `gruff.analysis.v3`, `gruff.baseline.v3`, SARIF rendering, and CLI exit semantics as compatibility-sensitive. Breaking changes wait for a minor release and are recorded in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## How It Compares
 
@@ -301,12 +305,15 @@ composer format:check
 bash scripts/preflight-checks.sh
 ```
 
-Performance checks are available with `composer perf`; mutation workflows live in `scripts/mutation-test-diff.sh` and `scripts/mutation-test-full.sh`. Release steps belong in the release checklist and `scripts/bump-version.sh`.
+Performance checks are available with `composer perf`; mutation workflows live in `scripts/mutation-test-diff.sh` and `scripts/mutation-test-full.sh`. Maintainer release steps are in [Releasing](https://github.com/blundergoat/gruff-php/blob/main/docs/releasing.md).
 
 ## Documentation
 
 - [Mission](https://github.com/blundergoat/gruff-php/blob/main/docs/mission.md)
 - [Documentation index](https://github.com/blundergoat/gruff-php/blob/main/docs/README.md)
+- [Configuration](https://github.com/blundergoat/gruff-php/blob/main/docs/configuration.md)
+- [Rules](https://github.com/blundergoat/gruff-php/blob/main/docs/rules.md)
+- [CI integration](https://github.com/blundergoat/gruff-php/blob/main/docs/ci-integration.md)
 - [Output formats](https://github.com/blundergoat/gruff-php/blob/main/docs/output-formats.md)
 - [Upgrading](UPGRADING.md)
 - [Changelog](CHANGELOG.md)

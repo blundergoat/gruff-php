@@ -72,6 +72,7 @@ Upgrading from `0.5.x`: this release updates every machine-readable contract at 
 
 ### Known limitations
 
+- **Closure, arrow-function, and anonymous-class identities still move with lines** - A finding inside an unnamed closure or arrow function, or on an anonymous class itself, carries that declaration's line in its symbol (such as `closure@31`), and baseline and SARIF identities keep it. Adding lines above the declaration reports the finding as new and its reviewed entry as resolved. Methods of an anonymous class and other named symbols are unaffected.
 - **No family regression suite for procedural SQL/shell sinks** - `security.sql-concatenation` and `security.process-command-construction` handling of procedural `mysqli_query` and `shell_exec` sinks ships without a cross-family regression suite (deferred past 0.6.0).
 - **Self-scan coverage boundary** - `gruff-php` reporting zero findings on its own repository proves the self-scan invariant, not zero false positives; false-positive rates are measured by negative fixtures and corpora.
 

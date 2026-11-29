@@ -22,6 +22,7 @@ vendor/bin/gruff-php dashboard --host=127.0.0.1 --port=8765 --project=.
 | `--fail-on` | `none` | Initial fail threshold. |
 | `--config` | auto | Initial config path. |
 | `--no-config` | false | Skip config discovery. |
+| `--deep-scan-budget` | config, else `20000:2000000` | Bound structural analysis as `<lines>:<bytes>`, or `off`. |
 | `--baseline` | empty/default | Initial baseline path. |
 | `--no-baseline` | false | Skip baseline application. |
 | `--diff` | false | Start in diff-only mode. |

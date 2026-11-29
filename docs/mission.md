@@ -17,14 +17,14 @@ Every rule and default earns its place by serving one of three verifiability goa
 
 1. **Legible enough to verify.** Complexity and nesting are capped so a method fits in a reviewer's head, and every method — public or private — must carry an intent-bearing doc comment stating what it is for, what it returns at the edges, and what the caller must satisfy. The comment is a plain-English contract the reviewer checks the implementation against. A doc comment that contradicts the code is a signal the change needs a deeper look — not noise.
 2. **Secure where the eye fails.** The `security` and `sensitive-data` pillars catch the classes of mistake a human reviewer skims past: command injection, reflected XSS, unsafe deserialization, leaked secrets, and similar risks.
-3. **Tested for real, not padded.** The `test-quality` pillar rewards genuine verification and flags low-signal ceremony. Its highest-confidence checks gate hard — an empty data provider fails `--fail-on error` out of the box, and opting into `test-quality.no-assertions` fails `--fail-on error` on assertion-free tests — so a green suite means behaviour is actually exercised.
+3. **Tested for real, not padded.** The `test-quality` pillar flags low-signal tests. Its highest-confidence checks gate hard: an empty data provider fails `--fail-on error` out of the box, and the opt-in `test-quality.no-assertions` fails the same gate on assertion-free tests.
 
 ## The calibration principle
 
 A gate earns its place only if **the cheapest way for the agent to satisfy it is the genuine improvement, not a cosmetic one.**
 
 - Cognitive complexity and nesting pass this test: the cheapest fix is real simplification (guard clauses, a named sub-step), which is exactly what makes the code more verifiable.
-- The test-quality anti-bloat rules pass it: the cheapest fix is a real assertion.
+- `test-quality.exception-type-only` passes it: the cheapest fix is a real assertion about the exception.
 - "Must have a doc comment" passes it **only if it demands substance** — which is why `docs.missing-phpdoc` asks for intent, not a restatement of the signature. A rule whose cheapest passing fix is cosmetic is a candidate for lower severity, not a hard gate.
 
 This is also why gruff favours metrics that track human comprehension (cognitive complexity, nesting depth) over pure branch-counting proxies, which can flag a flat, readable guard-chain while waving through genuinely tangled control flow.

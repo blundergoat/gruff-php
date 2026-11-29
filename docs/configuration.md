@@ -150,16 +150,18 @@ failureConditions:
       error: 0
 ```
 
-With a baseline reference point, "new" derives from `gruff.baseline.v3`
-identity matching: a finding counts as new when its line-free identity has more
-live instances than the baseline accepted, so unrelated line shifts never
-re-trigger the gate. Legacy files fail closed: carry a `gruff.baseline.v2`
-file's reviews forward once with
-`analyse --migrate-baseline <old> --generate-baseline <new>` after migrating any
-0.5 config (or pointing `--config` at the migrated file), and regenerate a
-`gruff.baseline.v1` file with `analyse --generate-baseline`, adding `--force` at
-the default `gruff-baseline.json`, which `--migrate-baseline` refuses because it
-reads only v2.
+With a baseline as the reference point, a finding counts as new when its
+`gruff.baseline.v3` identity has more live instances than the baseline accepted,
+so ordinary line shifts don't trip the gate. The exception is a finding inside
+an unnamed closure or arrow function, or on an anonymous class itself, whose
+symbol carries that declaration's line (such as `closure@31`).
+
+Legacy baselines fail closed. Carry a `gruff.baseline.v2` file's reviews forward
+once with `analyse --migrate-baseline <old> --generate-baseline <new>`, after
+migrating any 0.5 config or pointing `--config` at the migrated file. A
+`gruff.baseline.v1` file can't be migrated: regenerate it with
+`analyse --generate-baseline`, adding `--force` to overwrite the default
+`gruff-baseline.json`.
 
 ## Paths
 
@@ -177,8 +179,8 @@ files with `.min.` directly before the final extension, such as
 ```yaml
 paths:
   ignore:
-    - vendor/
-    - var/cache/
+    - legacy/**
+    - tests/Fixtures/**
 ```
 
 `paths.ignore` is authoritative in every invocation mode: a matching path is
@@ -253,7 +255,7 @@ Selection narrows the active rule set:
 ```yaml
 selection:
   pillars: [security, complexity]
-  excludeRules: [security.header-injection]
+  excludeRules: [security.error-suppression]
 ```
 
 ## Sensitive Exclusions
@@ -264,11 +266,10 @@ selection:
 sensitiveExclusions:
   - rule: sensitive-data.aws-access-key
     path: tests/Fixtures/SensitiveExclusions/AwsSample.php
-    symbol: Fixtures::awsSample
     reason: Synthetic key used by the scanner fixtures; not a live credential.
 ```
 
-Separately, a built-in test-path skip hides security findings and every sensitive-data rule except `sensitive-data.pii-test-fixture` in test, fixture, and example files, counting each skip in `suppressions`. Configured entries apply first, so a finding claimed by an entry is counted under that entry.
+Separately, a built-in test-path skip hides findings from every security rule, and every sensitive-data rule except `sensitive-data.pii-test-fixture`, in test, fixture, and example files, counting each skip in `suppressions`. Configured entries apply first, so a finding claimed by an entry is counted under that entry.
 
 **Entries are authored by hand.** gruff never converts a reported finding, message, or preview value
 into an entry, and there is no command that writes one for you. Every finding you accept is a

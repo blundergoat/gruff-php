@@ -12,6 +12,10 @@ on: [push, pull_request]
 jobs:
   analyse:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v7
       - uses: shivammathur/setup-php@v2
