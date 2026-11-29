@@ -47,7 +47,6 @@ paths:
 
 allowlists:
   acceptedAbbreviations: []
-  secretPreviews: []
 
 selection:
   tiers: []
@@ -87,24 +86,17 @@ the source of truth.
 | `gruff-go` | Emits dotted rule IDs and accepts legacy hyphen-only plus `documentation.*` config aliases. Its `acceptedAbbreviations` loader currently requires uppercase initialisms. |
 | `gruff-php` | Uses dotted rule IDs, `docs.*`, YAML-only config (`.gruff-php.yaml` preferred, legacy `.gruff.yaml` accepted), `selection`, and a single `threshold` + `severity` shorthand for rubric rules. |
 | `gruff-py` | Uses dotted rule IDs, `docs.*`, `.gruff-py.yaml` before legacy `.gruff.yaml`, then `pyproject.toml`, and `warning` / `error` threshold names. |
-| `gruff-rs` | Uses dotted rule IDs and `.gruff-rs.yaml`; `metrics.*` and `architecture.*` are documented Rust-specific namespaces, and several threshold names use `warn`. |
+| `gruff-rs` | Uses dotted rule IDs and `.gruff-rs.yaml`; `architecture.*` is a documented Rust-specific namespace, and several threshold names use `warn`. |
 | `gruff-ts` | Uses dotted rule IDs, `docs.*`, `.gruff-ts.yaml` first, then `.gruff.json`, `.gruff.yaml`, and `.gruff.yml`; several threshold names use `warn`. |
 
 ## Remaining Consistency Candidates
 
-- `gruff-go` still emits severity values `low`, `medium`, `high`, and
-  `critical`; the newer implementations use `advisory`, `warning`, and
-  `error`. Migrating that is an output-contract change.
-- `gruff-rs` has `metrics.halstead-volume` and
-  `metrics.maintainability-pressure`, while PHP and Python use the
-  `complexity.*` namespace for related metrics. Keep this documented until a
-  compatibility migration is chosen.
 - Config discovery order differs by language and should stay documented rather
   than forced into exact parity without a user-facing reason.
 
 ## Shared Contract
 
 The workspace-level contract that governs naming for rule IDs and config keys
-lives in `CONTRACT.md` at the gruff workspace monorepo root, alongside the
+lives in `FAMILY-CONTRACT.md` at the gruff workspace root, alongside the
 sibling gruff-* package checkouts. It is the source of truth for CLI and docs
 consistency decisions across packages; this repository does not vendor a copy.
