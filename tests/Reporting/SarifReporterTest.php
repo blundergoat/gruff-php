@@ -52,25 +52,7 @@ final class SarifReporterTest extends TestCase
      */
     public function testSarifReporterEmitsRegistryRulesResultIdentityAndRunProperties(): void
     {
-        $finding = new Finding(
-            ruleId:           'security.dangerous-function-call',
-            message:          'Dangerous call to eval().',
-            filePath:         './src\\app.php',
-            line:             12,
-            severity:         Severity::Error,
-            pillar:           Pillar::Security,
-            tier:             RuleTier::V01,
-            confidence:       Confidence::High,
-            endLine:          13,
-            column:           5,
-            symbol:           'run',
-            remediation:      'Avoid eval.',
-            secondaryPillars: [Pillar::Maintainability],
-            metadata:         array_merge(
-                ['target' => 'eval'],
-                RemediationAction::Consider->metadata('allowlists.acceptedAbbreviations'),
-            ),
-        );
+        $finding = $this->findingWithRemediationMetadata();
         $findings = [$finding];
         $score    = (new ScoreCalculator())->calculate($findings, 10, null, DiffResult::inactive());
         $report   = $this->report($findings, $score);
@@ -136,6 +118,50 @@ final class SarifReporterTest extends TestCase
         self::assertSame('eval', $resultMetadata['target'] ?? null);
         self::assertSame('CONSIDER', $resultMetadata['remediationAction'] ?? null);
         self::assertSame('allowlists.acceptedAbbreviations', $resultMetadata['configurationKey'] ?? null);
+        $this->assertRunScoreAndJsonMetadata($sarifRun, $score, $report);
+        self::assertArrayNotHasKey('codeFlows', $result);
+        self::assertArrayNotHasKey('threadFlows', $result);
+        self::assertArrayNotHasKey('fixes', $result);
+    }
+
+    /**
+     * Builds the eval() finding with a CONSIDER remediation that points at allowlists.acceptedAbbreviations, plus a full source span.
+     *
+     * @return Finding - Finding shared by the SARIF and JSON checks.
+     */
+    private function findingWithRemediationMetadata(): Finding
+    {
+        return new Finding(
+            ruleId:           'security.dangerous-function-call',
+            message:          'Dangerous call to eval().',
+            filePath:         './src\\app.php',
+            line:             12,
+            severity:         Severity::Error,
+            pillar:           Pillar::Security,
+            tier:             RuleTier::V01,
+            confidence:       Confidence::High,
+            endLine:          13,
+            column:           5,
+            symbol:           'run',
+            remediation:      'Avoid eval.',
+            secondaryPillars: [Pillar::Maintainability],
+            metadata:         array_merge(
+                ['target' => 'eval'],
+                RemediationAction::Consider->metadata('allowlists.acceptedAbbreviations'),
+            ),
+        );
+    }
+
+    /**
+     * Checks the SARIF run's schema version, score and grade, then the same finding's remediation metadata in JSON output.
+     *
+     * @param array<array-key, mixed> $sarifRun - Rendered SARIF run.
+     * @param ScoreReport $score - Expected score and grade.
+     * @param AnalysisReport $report - Original report for JSON rendering.
+     * @return void - Asserts the SARIF run properties and the JSON finding metadata.
+     */
+    private function assertRunScoreAndJsonMetadata(array $sarifRun, ScoreReport $score, AnalysisReport $report): void
+    {
         $runProperties = $this->stringKeyedArray($sarifRun, 'properties');
         self::assertSame('gruff.analysis.v3', $this->stringValue($runProperties, 'gruffSchemaVersion'));
         self::assertNotNull($score->composite, 'the fixture evaluated files, so it must carry a composite');
@@ -147,9 +173,6 @@ final class SarifReporterTest extends TestCase
         $jsonMetadata = $this->stringKeyedArray($jsonFinding, 'metadata');
         self::assertSame('CONSIDER', $jsonMetadata['remediationAction'] ?? null);
         self::assertSame('allowlists.acceptedAbbreviations', $jsonMetadata['configurationKey'] ?? null);
-        self::assertArrayNotHasKey('codeFlows', $result);
-        self::assertArrayNotHasKey('threadFlows', $result);
-        self::assertArrayNotHasKey('fixes', $result);
     }
 
     /**

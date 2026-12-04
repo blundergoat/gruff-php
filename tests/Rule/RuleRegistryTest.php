@@ -356,7 +356,7 @@ final class RuleRegistryTest extends TestCase
 
 
         self::assertSame(
-            'b6972067432474806f20f8a09311528b73e3ab6f5138a28c12676c57d664830c',
+            '4899004a57cf211d4581452c019bcd6bf7bae4a0b10b5451edab0b3013b9526c',
             hash('sha256', $json),
         );
     }

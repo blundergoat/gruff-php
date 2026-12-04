@@ -15,6 +15,18 @@ use PHPUnit\Framework\TestCase;
 final class DeclarationInventoryTest extends TestCase
 {
     /**
+     * Verify a UTF-8 comment (ą holds byte 0x85) adds no inventory line, so the next property keeps the parser's line number.
+     *
+     * @return void - Asserts $count is listed at line 5.
+     */
+    public function testUtf8SourceTextDoesNotAddALineToTheInventory(): void
+    {
+        $source = "<?php\nfinal class Settings\n{\n    // żądanie\n    private int \$count = 0;\n}\n";
+
+        self::assertSame([5], DeclarationInventory::scan($source)['$count'] ?? null);
+    }
+
+    /**
      * Verify a docblock's @var tag is listed at the docblock's start line and a property at its own line.
      *
      * @return void - Asserts annotation, property, and promoted-property lines while excluding the ordinary parameter.

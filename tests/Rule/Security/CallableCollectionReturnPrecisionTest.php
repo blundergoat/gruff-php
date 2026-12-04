@@ -112,14 +112,24 @@ final class CallableCollectionReturnPrecisionTest extends TestCase
                 foreach ($callbacks as $callback) { $callback(); }
             }
         }';
-        $bucketAppend       = '$this->callbacks[$key][]';
-        $bucketRegistration = '$this->callbacks[$key][] = $registered;';
-        $bucketReturn       = 'return $this->callbacks[$key] ?? [];';
-        $guardedSelection   = 'if (! $callbacks = $this->selected($key)) { return; }';
-        $mergedSelection    = '$this->selected($key, $object, $this->callbacks)';
-
         yield 'returned registered bucket' => [$bucket, 0];
         yield 'merged registered buckets' => [$merged, 0];
+        yield from self::bucketVariants($bucket);
+        yield from self::mergedBucketVariants($merged);
+    }
+
+    /**
+     * Varies storage, lookup and callback execution for a single registered bucket.
+     *
+     * @param string $bucket - Base source for one registered bucket.
+     * @return iterable<string, array{string, int}> - Named source cases and expected finding counts.
+     */
+    private static function bucketVariants(string $bucket): iterable
+    {
+        $bucketAppend       = '$this->callbacks[$key][]';
+        $bucketReturn       = 'return $this->callbacks[$key] ?? [];';
+        $guardedSelection   = 'if (! $callbacks = $this->selected($key)) { return; }';
+
         yield 'unknown bucket default' => [str_replace('protected $callbacks = []', 'protected $callbacks = [["unknown"]]', $bucket), 1];
         yield 'untyped bucket registration' => [str_replace('\Closure $registered', '$registered', $bucket), 1];
         yield 'request-controlled registration' => [str_replace('[] = $registered', '[] = $_GET["callback"]', $bucket), 1];
@@ -161,6 +171,19 @@ final class CallableCollectionReturnPrecisionTest extends TestCase
             str_replace('foreach ($callbacks as $callback)', 'change($callbacks); foreach ($callbacks as $callback)', $bucket), 1,
         ];
         yield 'bucket loop mutation' => [str_replace('$callback();', '$callback = $key; $callback();', $bucket), 1];
+    }
+
+    /**
+     * Varies merged bucket lookup and array_merge resolution.
+     *
+     * @param string $merged - Base source for lookup across registered buckets.
+     * @return iterable<string, array{string, int}> - Named source cases and expected finding counts.
+     */
+    private static function mergedBucketVariants(string $merged): iterable
+    {
+        $bucketRegistration = '$this->callbacks[$key][] = $registered;';
+        $mergedSelection    = '$this->selected($key, $object, $this->callbacks)';
+
         yield 'wrong merged source argument' => [str_replace($mergedSelection, '$this->selected($key, $object, $unknown)', $merged), 1];
         yield 'named merged arguments' => [
             str_replace($mergedSelection, '$this->selected(key: $key, object: $object, callbacksPerType: $this->callbacks)', $merged), 1,

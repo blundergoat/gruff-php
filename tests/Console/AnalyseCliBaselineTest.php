@@ -9,7 +9,11 @@ use JsonException;
 use Symfony\Component\Process\Process;
 
 /**
- * Covers analyse command trend history and baseline workflows.
+ * Covers the analyse command's trend history and baseline workflows end to end.
+ *
+ * Each test runs gruff-php analyse as a child process in a temporary project, e.g. with --generate-baseline or --baseline-include-absent.
+ * A failure means users would see wrong baseline movement counts, resolved entries, stored trend history or exit codes.
+ * Only a whole-project scan may report reviewed findings as resolved; a path-narrowed scan labels stale evaluation partial-scope.
  */
 final class AnalyseCliBaselineTest extends CliTestCase
 {
@@ -489,11 +493,12 @@ final class AnalyseCliBaselineTest extends CliTestCase
                 "<?php\n\ndeclare(strict_types=1);\n\nnamespace Fixtures\\Source\\Code;\n\n/**\n * Documents the public surface so the docs.missing-phpdoc finding goes away.\n */\nfinal readonly class OrderCalculator\n{\n    /**\n     * Sum the subtotal and tax to produce the order total.\n     */\n    public function calculateTotal(int \$subtotal, int \$taxAmount): int\n    {\n        return \$subtotal + \$taxAmount;\n    }\n}\n",
             );
 
+            // Only a whole-project scan may count a missing reviewed finding as resolved, so the rerun scans the project root.
             $rerunProcess = new Process([
                 PHP_BINARY,
                 __DIR__ . '/../../bin/gruff-php',
                 'analyse',
-                'src',
+                '.',
                 '--format',
                 'json',
                 '--fail-on',
@@ -592,15 +597,16 @@ final class AnalyseCliBaselineTest extends CliTestCase
                 "<?php\n\ndeclare(strict_types=1);\n\nnamespace Fixtures\\Source\\Code;\n\n/**\n * Calculates order totals for baseline movement tests.\n */\nfinal readonly class OrderCalculator\n{\n    /**\n     * Sum the subtotal and tax to produce the order total.\n     *\n     * @param int \$subtotal  Order subtotal in minor units.\n     * @param int \$taxAmount Tax to add in minor units.\n     * @return int Combined order total.\n     */\n    public function calculateTotal(int \$subtotal, int \$taxAmount): int\n    {\n        // Order total is the subtotal plus tax, both already in minor units.\n        return \$subtotal + \$taxAmount;\n    }\n}\n",
             );
 
-            $defaultRun = $this->runInProject($project, ['analyse', 'src', '--format', 'text', '--fail-on', 'none']);
+            // Only a whole-project scan may count a missing reviewed finding as resolved, so each rerun scans the project root.
+            $defaultRun = $this->runInProject($project, ['analyse', '.', '--format', 'text', '--fail-on', 'none']);
             self::assertStringContainsString('Movement: 0 new, 0 unchanged, 1 resolved', $defaultRun->getOutput());
             self::assertStringNotContainsString('Resolved entries:', $defaultRun->getOutput());
 
-            $textRun = $this->runInProject($project, ['analyse', 'src', '--format', 'text', '--fail-on', 'none', '--baseline-include-absent']);
+            $textRun = $this->runInProject($project, ['analyse', '.', '--format', 'text', '--fail-on', 'none', '--baseline-include-absent']);
             self::assertStringContainsString('Resolved entries:', $textRun->getOutput());
             self::assertStringContainsString('docs.missing-phpdoc', $textRun->getOutput());
 
-            $markdownRun = $this->runInProject($project, ['analyse', 'src', '--format', 'markdown', '--fail-on', 'none', '--baseline-include-absent']);
+            $markdownRun = $this->runInProject($project, ['analyse', '.', '--format', 'markdown', '--fail-on', 'none', '--baseline-include-absent']);
             self::assertStringContainsString('**Baseline:** 0 new, 0 unchanged, 1 resolved', $markdownRun->getOutput());
             self::assertStringContainsString('<details><summary>Resolved baseline entries</summary>', $markdownRun->getOutput());
         } finally {
@@ -870,6 +876,68 @@ final class AnalyseCliBaselineTest extends CliTestCase
         } finally {
             $this->removeDir($project);
         }
+    }
+
+    /**
+     * Verify a scan of part of the project leaves reviewed findings in unscanned files unresolved.
+     *
+     * @throws JsonException - When the CLI report cannot be decoded as JSON.
+     *
+     * @return void - Asserts the partial-scope label, no resolved entries, and the scanned file's findings still suppressed.
+     */
+    public function testPathNarrowedScanDoesNotMarkUnscannedEntriesResolved(): void
+    {
+        $project = $this->createTwoFolderBaselineProject();
+
+        try {
+            $partialRun = $this->runInProject($project, ['analyse', 'src', '--format', 'json', '--fail-on', 'none']);
+            $baseline   = $this->decodedJsonObjectAt($this->decodeJsonOutput($partialRun), 'baseline');
+
+            // lib/ was never read, so its reviewed findings are unknown rather than resolved.
+            self::assertSame('partial-scope', $baseline['staleEvaluation'] ?? null);
+            self::assertSame(0, $baseline['staleEntries'] ?? null);
+            self::assertGreaterThan(0, $baseline['suppressedFindings'] ?? 0);
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Verify a scan named by `./` counts as the whole project and still reports removed reviewed findings as resolved.
+     *
+     * @throws JsonException - When the CLI report cannot be decoded as JSON.
+     *
+     * @return void - Asserts the full-project label and resolved entries for the deleted file's findings.
+     */
+    public function testRootSpellingScanStillMarksRemovedEntriesResolved(): void
+    {
+        $project = $this->createTwoFolderBaselineProject();
+
+        try {
+            self::assertTrue(unlink($project . '/lib/OrderCalculator.php'));
+            $fullRun  = $this->runInProject($project, ['analyse', './', '--format', 'json', '--fail-on', 'none']);
+            $baseline = $this->decodedJsonObjectAt($this->decodeJsonOutput($fullRun), 'baseline');
+
+            self::assertSame('full-project', $baseline['staleEvaluation'] ?? null);
+            self::assertGreaterThan(0, $baseline['staleEntries'] ?? 0);
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Build the baseline fixture project with the same reviewed file in src/ and lib/, and a baseline from a whole-project scan.
+     *
+     * @return string - Project directory holding both copies and gruff-baseline.json.
+     */
+    private function createTwoFolderBaselineProject(): string
+    {
+        $project = $this->createBaselineProject();
+        self::assertTrue(mkdir($project . '/lib'));
+        self::assertTrue(copy($project . '/src/OrderCalculator.php', $project . '/lib/OrderCalculator.php'));
+        $this->runInProject($project, ['analyse', '--format', 'json', '--fail-on', 'none', '--generate-baseline']);
+
+        return $project;
     }
 
     /**
