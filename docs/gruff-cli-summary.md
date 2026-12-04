@@ -37,7 +37,7 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --top=3
 ```
 
 ```text
-gruff-php 0.6.0 summary
+gruff-php 0.7.0-dev summary
 Composite: B (89.36 / 100)
 Findings: 16 total · 0 error · 5 warning · 11 advisory
 
@@ -86,7 +86,7 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --format=json 
 ```json
 {
   "schemaVersion": "gruff.summary.v3",
-  "tool": { "name": "gruff-php", "version": "0.6.0" },
+  "tool": { "name": "gruff-php", "version": "0.7.0-dev" },
   "run": {
     "failOn": "none",
     "format": "json",

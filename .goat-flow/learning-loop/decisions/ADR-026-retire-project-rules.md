@@ -28,7 +28,7 @@ which rules run.
 ## Context
 
 These four rules were the only `ProjectRuleInterface` implementors, and the evidence from the
-0.3.2 review (`.goat-flow/scratchpad/0.3.2-review-2026-06-10.md`, all numbers adversarially
+0.3.2 review (local scratch notes of 2026-06-10, all numbers adversarially
 verified) showed they were simultaneously the most expensive and the least trustworthy rules in the
 catalogue:
 
