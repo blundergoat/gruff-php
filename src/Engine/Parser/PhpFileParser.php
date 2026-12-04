@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace GruffPhp\Engine\Parser;
 
 use GruffPhp\Engine\Source\SourceFile;
+use GruffPhp\Rules\RuleRegistry;
 use PhpParser\Error;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\NodeVisitor\ParentConnectingVisitor;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
+use PhpToken;
 use Throwable;
 
 /**
@@ -29,9 +31,10 @@ final readonly class PhpFileParser
     /**
      * Builds the parser from a caller-supplied instance or the newest supported default.
      *
-     * @param Parser|null $parser - Caller-supplied parser override, or null for the default parser.
+     * @param Parser|null       $parser   - Caller-supplied parser override, or null for the default parser.
+     * @param RuleRegistry|null $registry - Known rule IDs for warning about unknown IDs in gruff suppression comments; null skips that check.
      */
-    public function __construct(?Parser $parser = null)
+    public function __construct(?Parser $parser = null, private ?RuleRegistry $registry = null)
     {
 
         $this->parser = $parser ?? (new ParserFactory())->createForNewestSupportedVersion();
@@ -72,10 +75,26 @@ final readonly class PhpFileParser
             return new AnalysisUnit($file, $source, [], [], []);
         }
 
+        // A NUL byte stops analysis of this file: the user gets a parse diagnostic at its line, and text rules see empty source.
+        $nulOffset = strpos($source, "\0");
+        if ($nulOffset !== false) {
+            $line = substr_count(substr($source, 0, $nulOffset), "\n") + 1;
+
+            return new AnalysisUnit(
+                $file,
+                '',
+                [],
+                [],
+                [new ParseDiagnostic('PHP source contains a NUL byte.', $line)],
+            );
+        }
+
         $budgetDiagnostic = self::deepScanBudgetDiagnostic($file, $source, $deepScanBudget);
+        // Suppression-comment warnings are collected before parsing, so they also appear for over-budget and unparsable files.
+        $directiveDiagnostics = $this->unknownSuppressionDiagnostics($source);
         // Keep the file available for text rules and report that the configured limit skipped structural analysis.
         if ($budgetDiagnostic instanceof ParseDiagnostic) {
-            return new AnalysisUnit($file, $source, [], [], [$budgetDiagnostic]);
+            return new AnalysisUnit($file, $source, [], [], [$budgetDiagnostic, ...$directiveDiagnostics]);
         }
 
         try {
@@ -103,7 +122,7 @@ final readonly class PhpFileParser
             }
 
 
-            return new AnalysisUnit($file, $source, $traversed, $commentTokens, []);
+            return new AnalysisUnit($file, $source, $traversed, $commentTokens, $directiveDiagnostics);
         } catch (Error $error) {
             // A file with an unfinished PHP expression still reaches the report as a fatal diagnostic at the parser's best known line.
 
@@ -112,7 +131,7 @@ final readonly class PhpFileParser
                 $source,
                 [],
                 array_values($this->parser->getTokens()),
-                [new ParseDiagnostic($error->getRawMessage(), max(1, $error->getStartLine()))],
+                [new ParseDiagnostic($error->getRawMessage(), max(1, $error->getStartLine())), ...$directiveDiagnostics],
             );
         } catch (Throwable $throwable) {
             // If a caller-supplied parser throws before producing an AST, report a fatal error at line 1 and retain the source.
@@ -122,9 +141,100 @@ final readonly class PhpFileParser
                 $source,
                 [],
                 [],
-                [new ParseDiagnostic($throwable->getMessage(), 1)],
+                [new ParseDiagnostic($throwable->getMessage(), 1), ...$directiveDiagnostics],
             );
         }
+    }
+
+    /**
+     * Cheaply checks whether source may hold a gruff disable directive, so callers can skip the token scan for files without one.
+     *
+     * @param string $source - Raw file contents supplied by the parser or result cache.
+     * @return bool - True when a comment scan may need to emit diagnostics.
+     */
+    public static function mayContainGruffDirective(string $source): bool
+    {
+        // Match the marker and one supported directive before paying for tokenization.
+        return preg_match('/\bgruff\s*:\s*disable(?:-next|-file)?\s*=/i', $source) === 1;
+    }
+
+    /**
+     * Warns about unknown rule IDs in gruff suppression comments, whether or not any finding would be suppressed.
+     *
+     * @param string $source - PHP source whose tokens identify real comments.
+     * @return list<ParseDiagnostic> - One nonfatal warning per well-formed unregistered ID; empty without a registry or a directive marker.
+     */
+    private function unknownSuppressionDiagnostics(string $source): array
+    {
+        if ($this->registry === null || !self::mayContainGruffDirective($source)) {
+            return [];
+        }
+
+        $diagnostics = [];
+        foreach (PhpToken::tokenize($source) as $token) {
+            // Only real comments count, so a directive-like string literal raises no warning.
+            if (!$token->is([T_COMMENT, T_DOC_COMMENT])) {
+                continue;
+            }
+
+            array_push($diagnostics, ...$this->unknownCommentIds($token));
+        }
+
+        return $diagnostics;
+    }
+
+    /**
+     * Checks the IDs in each gruff directive of one comment; other tools' directives in the same comment are ignored.
+     *
+     * @param PhpToken $token - One comment or docblock token from the scanned file.
+     * @return list<ParseDiagnostic> - Nonfatal warnings, each anchored to its directive's line.
+     */
+    private function unknownCommentIds(PhpToken $token): array
+    {
+        // Drop a closing `*/`, which would otherwise join the last ID and hide it from the check.
+        $comment = str_ends_with($token->text, '*/') ? substr($token->text, 0, -2) : $token->text;
+        // A docblock can hold one directive per line, and each one suppresses findings, so each one is checked.
+        preg_match_all('/\bgruff\s*:\s*disable(?:-next|-file)?\s*=([^\r\n]*)/i', $comment, $matches, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        $diagnostics = [];
+        foreach ($matches as $match) {
+            $line = $token->line + substr_count($comment, "\n", 0, $match[0][1]);
+            array_push($diagnostics, ...$this->unknownDirectiveIds($match[1][0], $line));
+        }
+
+        return $diagnostics;
+    }
+
+    /**
+     * Checks one directive's ID list against the registry and warns about each unknown ID.
+     *
+     * @param string $list - Text after the directive's `=`, up to the end of its line.
+     * @param int $line - Source line of the directive.
+     * @return list<ParseDiagnostic> - One nonfatal warning per well-formed unregistered ID; none for a list with an empty entry.
+     */
+    private function unknownDirectiveIds(string $list, int $line): array
+    {
+        // Drop a trailing note that starts with whitespace and `-`, `--` or `#`, so only the IDs are checked.
+        $ids = preg_replace('/\s+(?:--?|#).*$/', '', $list) ?? '';
+        $diagnostics = [];
+        foreach (array_map(trim(...), explode(',', $ids)) as $id) {
+            // An empty entry, as in `a,,b` or a trailing comma, marks the list malformed, so it raises no warnings at all.
+            if ($id === '') {
+                return [];
+            }
+            // Check only complete lowercase IDs, leaving other directive syntax alone.
+            if (preg_match('/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/D', $id) !== 1 || $this->registry?->has($id)) {
+                continue;
+            }
+
+            $diagnostics[] = new ParseDiagnostic(
+                "Unknown gruff rule ID \"$id\" in suppression comment.",
+                $line,
+                'suppression-unknown-rule',
+                false,
+            );
+        }
+
+        return $diagnostics;
     }
 
     /**

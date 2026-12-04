@@ -128,6 +128,32 @@ final readonly class AnalysisFindingSupport
     }
 
     /**
+     * Decides whether a scan of the requested paths reads the whole project, so a reviewed finding it no longer sees counts as resolved.
+     *
+     * @param string       $projectRoot - Project root that relative paths are read against.
+     * @param list<string> $paths       - Path arguments; an empty list scans the whole project.
+     *
+     * @return bool - True when no path is given or one resolves to the project root, such as `.` or `./`; false for a partial scan.
+     */
+    public function coversWholeProject(string $projectRoot, array $paths): bool
+    {
+        // No path argument means discovery starts at the project root.
+        if ($paths === []) {
+            return true;
+        }
+
+        $root = PathHelper::canonical($projectRoot);
+        foreach ($paths as $path) {
+            $candidate = PathHelper::isAbsolute($path) ? $path : $projectRoot . '/' . $path;
+            if (PathHelper::canonical($candidate) === $root) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Normalises separators, leading ./ segments, and trailing slashes for path matching.
      * Absolute inputs are rebased only when their canonical path matches the project-root prefix.
      *

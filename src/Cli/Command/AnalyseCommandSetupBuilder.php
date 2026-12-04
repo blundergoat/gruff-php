@@ -386,9 +386,70 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
+        $validated = $this->validateScanOptions($input, $options, $formatResult, $failThreshold, $outsideTarget);
+        // A bad --mutation-budget, a target-policy error or an unsupported flag combination ends setup here with a usage report.
+        if ($validated instanceof AnalyseCommandSetupResult) {
+            return $validated;
+        }
+        $options = $validated;
+
+        $registry        = RuleRegistry::defaults();
+        $ruleFilterError = $this->ruleFilterError($registry, $options);
+        // Unknown includes can omit intended checks; unknown excludes leave intended checks enabled.
+        if ($ruleFilterError !== null) {
+            return AnalyseCommandSetupResult::reportError(
+                $this->usageReport($options, $formatResult, $failThreshold->value, $ruleFilterError),
+                $formatResult,
+            );
+        }
+
+        $profileIncludeError = $this->profileIncludeRuleError($registry, $options);
+        // --profile never scores the pillar of the rule named by --include-rule, so its findings could never move the grade.
+        // The usage report explains both ways out.
+        if ($profileIncludeError !== null) {
+            return AnalyseCommandSetupResult::reportError(
+                $this->usageReport($options, $formatResult, $failThreshold->value, $profileIncludeError),
+                $formatResult,
+            );
+        }
+
+        $promptExitCode = MissingConfigPrompt::maybeOffer(
+            input:                   $input,
+            output:                  $output,
+            symfonyApplication:      $symfonyApplication,
+            projectRoot:             $projectRoot,
+            explicitConfigPath:      $options->configPath,
+            shouldSkipConfig:        $options->noConfig,
+            isMachineReadableFormat: $formatResult->isMachineReadable(),
+        );
+        // Initialization failed after the first-run offer, so return its exit code without starting analysis.
+        if ($promptExitCode !== null) {
+            return AnalyseCommandSetupResult::exitCode($promptExitCode);
+        }
+
+        return $this->loadSetupConfig($input, $projectRoot, $options, $registry, $formatResult, $failThreshold);
+    }
+
+    /**
+     * Checks the mutation budget, target policy and flag combinations before prompting or loading config.
+     *
+     * @param InputInterface $input - Source of the raw mutation budget flag.
+     * @param AnalyseCommandOptions $options - Parsed flags used by the scan and any usage report.
+     * @param OutputFormat $formatResult - Resolved format for usage errors.
+     * @param FailThreshold $failThreshold - Selected failure level for usage reports.
+     * @param string|null $outsideTarget - First out-of-root target, if any.
+     *
+     * @return AnalyseCommandOptions|AnalyseCommandSetupResult - Validated options or the first usage error.
+     */
+    private function validateScanOptions(
+        InputInterface $input,
+        AnalyseCommandOptions $options,
+        OutputFormat $formatResult,
+        FailThreshold $failThreshold,
+        ?string $outsideTarget,
+    ): AnalyseCommandOptions|AnalyseCommandSetupResult {
         $mutationBudget = $this->mutationBudget($input->getOption('mutation-budget'));
-        // --mutation-budget was set to something other than a whole number, so we cannot tell how many
-        // surviving mutants the user is willing to tolerate.
+        // A --mutation-budget that is not a whole number cannot say how many surviving mutants the user will tolerate.
         if ($mutationBudget === false) {
             return AnalyseCommandSetupResult::reportError(
                 $this->usageReport(
@@ -429,40 +490,29 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
-        $registry        = RuleRegistry::defaults();
-        $ruleFilterError = $this->ruleFilterError($registry, $options);
-        // Unknown includes can omit intended checks; unknown excludes leave intended checks enabled.
-        if ($ruleFilterError !== null) {
-            return AnalyseCommandSetupResult::reportError(
-                $this->usageReport($options, $formatResult, $failThreshold->value, $ruleFilterError),
-                $formatResult,
-            );
-        }
+        return $options;
+    }
 
-        $profileIncludeError = $this->profileIncludeRuleError($registry, $options);
-        // The user paired --profile with an --include-rule from a pillar that profile never scores,
-        // so the finding could never move the grade; explain both ways out.
-        if ($profileIncludeError !== null) {
-            return AnalyseCommandSetupResult::reportError(
-                $this->usageReport($options, $formatResult, $failThreshold->value, $profileIncludeError),
-                $formatResult,
-            );
-        }
-
-        $promptExitCode = MissingConfigPrompt::maybeOffer(
-            input:                   $input,
-            output:                  $output,
-            symfonyApplication:      $symfonyApplication,
-            projectRoot:             $projectRoot,
-            explicitConfigPath:      $options->configPath,
-            shouldSkipConfig:        $options->noConfig,
-            isMachineReadableFormat: $formatResult->isMachineReadable(),
-        );
-        // Initialization failed after the first-run offer, so return its exit code without starting analysis.
-        if ($promptExitCode !== null) {
-            return AnalyseCommandSetupResult::exitCode($promptExitCode);
-        }
-
+    /**
+     * Loads the scan config and resolves the effective rule selection and failure gates.
+     *
+     * @param InputInterface $input - Console input used to resolve the gate options.
+     * @param string $projectRoot - Scan root for config and baseline discovery.
+     * @param AnalyseCommandOptions $options - Validated analyse options.
+     * @param RuleRegistry $registry - Built-in rules available for selection.
+     * @param OutputFormat $formatResult - Format for the run or its setup error.
+     * @param FailThreshold $failThreshold - Initial failure level before project config applies.
+     *
+     * @return AnalyseCommandSetupResult - Ready setup or the config or reference error.
+     */
+    private function loadSetupConfig(
+        InputInterface $input,
+        string $projectRoot,
+        AnalyseCommandOptions $options,
+        RuleRegistry $registry,
+        OutputFormat $formatResult,
+        FailThreshold $failThreshold,
+    ): AnalyseCommandSetupResult {
         $options      = $options->withDefaultBaseline($projectRoot);
         $configLoader = new ConfigLoader($projectRoot, shouldResolveFromLaunchDir: true);
         $configResult = $this->config(

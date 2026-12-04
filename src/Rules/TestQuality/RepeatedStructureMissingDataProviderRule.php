@@ -305,8 +305,8 @@ final readonly class RepeatedStructureMissingDataProviderRule implements RuleInt
         // Exclude docblock delimiters before collecting tag lines and their continuations.
         $text = preg_replace('/^\/\*\*|\*\/$/', '', $text) ?? $text;
         $tags = [];
-        // \R splits on any newline sequence, so CRLF docblocks yield one entry per line.
-        foreach (preg_split('/\R/', $text) ?: [] as $line) {
+        // Split on LF or CRLF only: without the u flag, \R also matches the 0x85 byte inside UTF-8 characters and would cut tag text apart.
+        foreach (preg_split('/\r?\n/', $text) ?: [] as $line) {
             // Strip indentation, the leading star and at most one following whitespace character, so a tag line starts with @.
             $line = trim(preg_replace('/^\s*\*\s?/', '', $line) ?? $line);
             if (str_starts_with($line, '@')) {

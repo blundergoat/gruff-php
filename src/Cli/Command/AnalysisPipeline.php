@@ -275,7 +275,7 @@ final class AnalysisPipeline
         $discoverParseNs   = hrtime(true) - $discoverStart;
         $sourceDiagnostics = $discovery['diagnostics'];
         $discoveryResult   = $discovery['discovery'];
-        $phpFileParser     = new PhpFileParser();
+        $phpFileParser     = new PhpFileParser(registry: $this->registry);
 
         // Cached findings cannot replay the cross-file state collected by project rules, so those runs bypass the cache.
         // Runs larger than the entry cap bypass caching because the store cannot retain every file's result.
@@ -395,6 +395,11 @@ final class AnalysisPipeline
         if (!is_string($contents)) {
             return $miss;
         }
+        // Cache entries hold findings only, so a PHP file with a NUL byte or a gruff directive skips the cache.
+        // Parsing it every run keeps the parser's diagnostics for that file in the output.
+        if ($file->isPhp() && (str_contains($contents, "\0") || PhpFileParser::mayContainGruffDirective($contents))) {
+            return $miss;
+        }
 
         $cacheKey = $fingerprint->forFile($file->displayPath, $contents);
 
@@ -455,7 +460,7 @@ final class AnalysisPipeline
         int                   $discoverStart,
         ?RuleRunnerObserver   $ruleRunnerObserver,
     ): array {
-        $sources = (new AnalysisSourceLoader())->load(
+        $sources = (new AnalysisSourceLoader($this->registry))->load(
             $projectRoot,
             $analysisPaths,
             $options->shouldIncludeIgnored,

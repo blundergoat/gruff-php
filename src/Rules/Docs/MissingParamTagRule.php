@@ -353,8 +353,8 @@ final readonly class MissingParamTagRule implements RuleInterface
      */
     private function hasContractDoc(string $docText): bool
     {
-        // \R splits on any newline sequence, so CRLF docblocks are read line by line too.
-        foreach (preg_split('/\R/', $docText) ?: [] as $line) {
+        // Split on LF or CRLF only, because \R also matches byte 0x85, which appears inside some UTF-8 characters.
+        foreach (preg_split('/\r?\n/', $docText) ?: [] as $line) {
             $line = trim($line, " \t\n\r\0\x0B/*");
             if ($line === '' || str_starts_with($line, '@')) {
                 continue;

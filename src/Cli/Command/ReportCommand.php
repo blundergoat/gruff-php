@@ -240,6 +240,29 @@ final class ReportCommand extends Command
             return $promptExitCode;
         }
 
+        return $this->runReport($input, $output, $projectRoot, $launchDirectory, $resolvedOutput, $outputPath);
+    }
+
+    /**
+     * Runs `gruff-php analyse` as a child process, then prints its report or saves it to the `--output` path.
+     *
+     * @param InputInterface $input - Flags forwarded to analyse.
+     * @param OutputInterface $output - Terminal output for reports, status and child errors.
+     * @param string $projectRoot - Root used to build the child arguments.
+     * @param string $launchDirectory - Child working directory.
+     * @param string|null $resolvedOutput - Validated report path, or null to use the terminal.
+     * @param string|null $outputPath - The `--output` value as the user typed it, used in write-failure messages.
+     *
+     * @return int - The child analyse exit code, or a failure exit when the report cannot be saved.
+     */
+    private function runReport(
+        InputInterface $input,
+        OutputInterface $output,
+        string $projectRoot,
+        string $launchDirectory,
+        ?string $resolvedOutput,
+        ?string $outputPath,
+    ): int {
         $process = new Process($this->analyseCommand($input, $projectRoot), $launchDirectory);
         $process->setTimeout(null);
         $process->run();

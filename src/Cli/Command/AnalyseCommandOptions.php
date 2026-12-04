@@ -163,15 +163,7 @@ final readonly class AnalyseCommandOptions
             noConfig:                      (bool)$input->getOption('no-config'),
             noCache:                       (bool)$input->getOption('no-cache'),
             profile:                       self::optionalStringOption($input, 'profile') ?? self::PROFILE_DEFAULT,
-            mutation:                      new MutationAnalysisOptions(
-                                      infectionReportPath:           self::optionalStringOption($input, 'infection-report'),
-                                      shouldRunInfection:            (bool)$input->getOption('infection-run'),
-                                      infectionBin:                  self::optionalStringOption($input, 'infection-bin') ?? 'infection',
-                                      infectionConfigPath:           self::optionalStringOption($input, 'infection-config'),
-                                      infectionTestFrameworkOptions: self::optionalStringOption($input, 'infection-test-framework-options'),
-                                      mutationBaselinePath:          self::optionalStringOption($input, 'mutation-baseline'),
-                                      mutationBudget:                null,
-                                  ),
+            mutation:                      self::mutationOptionsFromInput($input),
             changeScope:   new ChangeScopeOptions(
                                       diffMode:      $diffMode,
                                       since:         self::optionalStringOption($input, 'since'),
@@ -182,17 +174,7 @@ final readonly class AnalyseCommandOptions
                                   ),
             historyFile:  self::optionalStringOption($input, 'history-file'),
             noBaseline:   (bool)$input->getOption('no-baseline'),
-            baseline:     new BaselineApplicationOptions(
-                                      baselinePath: $baselineFlagPresent
-                                                                ? (self::optionalStringOption($input, 'baseline') ?? BaselineStore::DEFAULT_FILENAME)
-                                                                : null,
-                                      isBaselineExplicit:   $baselineFlagPresent,
-                                      generateBaselinePath: $generateFlagPresent
-                                                                ? (self::optionalStringOption($input, 'generate-baseline') ?? BaselineStore::DEFAULT_FILENAME)
-                                                                : null,
-                                      migrateBaselinePath:          self::optionalStringOption($input, 'migrate-baseline'),
-                                      shouldForceBaselineOverwrite: (bool)$input->getOption('force'),
-                                  ),
+            baseline:     self::baselineOptionsFromInput($input, $baselineFlagPresent, $generateFlagPresent),
             reportEditorLink:    $reportEditorLink,
             isReportInteractive: $isReportInteractive,
             pathsRelativeTo:     self::optionalStringOption($input, 'paths-relative-to'),
@@ -202,15 +184,72 @@ final readonly class AnalyseCommandOptions
             // Rule flags accept retired IDs such as --exclude-rule docs.missing-public-phpdoc and retain their canonical replacements.
             includeRules: array_map(RuleRegistry::canonicalRuleId(...), self::stringListOption($input, 'include-rule')),
             excludeRules: array_map(RuleRegistry::canonicalRuleId(...), self::stringListOption($input, 'exclude-rule')),
-            presentation: new PresentationSelectors(
-                                        showRules:    array_map(RuleRegistry::canonicalRuleId(...), self::stringListOption($input, 'show-rule')),
-                                        hideRules:    array_map(RuleRegistry::canonicalRuleId(...), self::stringListOption($input, 'hide-rule')),
-                                        showPillars:  self::stringListOption($input, 'show-pillar'),
-                                        hidePillars:  self::stringListOption($input, 'hide-pillar'),
-                                    ),
+            presentation: self::presentationFromInput($input),
             minConfidence:          $minConfidence,
             deepScanBudgetOverride: $deepScanBudget,
             optionError:            $optionError,
+        );
+    }
+
+    /**
+     * Reads the --infection-* and --mutation-baseline flags into mutation options.
+     * The budget stays null here until setup checks --mutation-budget and calls withMutationBudget().
+     *
+     * @param InputInterface $input - Parsed console options.
+     *
+     * @return MutationAnalysisOptions - Options with their command defaults applied.
+     */
+    private static function mutationOptionsFromInput(InputInterface $input): MutationAnalysisOptions
+    {
+        return new MutationAnalysisOptions(
+            infectionReportPath:           self::optionalStringOption($input, 'infection-report'),
+            shouldRunInfection:            (bool)$input->getOption('infection-run'),
+            infectionBin:                  self::optionalStringOption($input, 'infection-bin') ?? 'infection',
+            infectionConfigPath:           self::optionalStringOption($input, 'infection-config'),
+            infectionTestFrameworkOptions: self::optionalStringOption($input, 'infection-test-framework-options'),
+            mutationBaselinePath:          self::optionalStringOption($input, 'mutation-baseline'),
+            mutationBudget:                null,
+        );
+    }
+
+    /**
+     * Reads the --baseline, --generate-baseline, --migrate-baseline and --force flags into baseline options.
+     *
+     * @param InputInterface $input - Parsed console options.
+     * @param bool $baselineFlagPresent - Whether --baseline was passed; a bare flag uses the default baseline file.
+     * @param bool $generateFlagPresent - Whether --generate-baseline was passed; a bare flag uses the default baseline file.
+     *
+     * @return BaselineApplicationOptions - Options with their command defaults applied.
+     */
+    private static function baselineOptionsFromInput(InputInterface $input, bool $baselineFlagPresent, bool $generateFlagPresent): BaselineApplicationOptions
+    {
+        return new BaselineApplicationOptions(
+            baselinePath: $baselineFlagPresent
+                                      ? (self::optionalStringOption($input, 'baseline') ?? BaselineStore::DEFAULT_FILENAME)
+                                      : null,
+            isBaselineExplicit:   $baselineFlagPresent,
+            generateBaselinePath: $generateFlagPresent
+                                      ? (self::optionalStringOption($input, 'generate-baseline') ?? BaselineStore::DEFAULT_FILENAME)
+                                      : null,
+            migrateBaselinePath:          self::optionalStringOption($input, 'migrate-baseline'),
+            shouldForceBaselineOverwrite: (bool)$input->getOption('force'),
+        );
+    }
+
+    /**
+     * Reads the --show-rule, --hide-rule, --show-pillar and --hide-pillar presentation selectors.
+     *
+     * @param InputInterface $input - Parsed console options.
+     *
+     * @return PresentationSelectors - Selectors with retired rule IDs mapped to their current IDs.
+     */
+    private static function presentationFromInput(InputInterface $input): PresentationSelectors
+    {
+        return new PresentationSelectors(
+            showRules:    array_map(RuleRegistry::canonicalRuleId(...), self::stringListOption($input, 'show-rule')),
+            hideRules:    array_map(RuleRegistry::canonicalRuleId(...), self::stringListOption($input, 'hide-rule')),
+            showPillars:  self::stringListOption($input, 'show-pillar'),
+            hidePillars:  self::stringListOption($input, 'hide-pillar'),
         );
     }
 

@@ -13,14 +13,15 @@ use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
+use GruffPhp\Rules\Security\SecurityNodeHelper;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Name;
 use PhpParser\NodeFinder;
 
 /**
- * Flags reflection construction and selected binding calls in discovered test scopes.
- * Matches syntax without resolving member visibility or the receivers of instance calls.
+ * Flags reflection that reads or writes state, invokes members, opens members with setAccessible(true), or bypasses constructors in tests.
+ * Tracks local reflection receivers and selected closure binding calls without resolving member visibility.
  * Emits at most one warning per test scope, at high confidence.
  */
 final readonly class PrivateReflectionRule implements RuleInterface
@@ -30,10 +31,12 @@ final readonly class PrivateReflectionRule implements RuleInterface
      */
     public const ID = 'test-quality.private-reflection';
 
-    /**
-     * Reflection classes that can expose private implementation details.
-     */
-    private const REFLECTION_CLASSES = ['reflectionmethod', 'reflectionclass', 'reflectionproperty'];
+    /** @var array<string, list<string>> - Operations that can reach implementation details through each reflector. */
+    private const ACCESS_METHODS = [
+        'reflectionclass'         => ['getconstant', 'getconstants', 'getstaticproperties', 'getstaticpropertyvalue', 'setstaticpropertyvalue', 'getdefaultproperties', 'newinstancewithoutconstructor'],
+        'reflectionmethod'        => ['invoke', 'invokeargs', 'getclosure'],
+        'reflectionproperty'      => ['getvalue', 'setvalue', 'getrawvalue', 'setrawvalue', 'setrawvaluewithoutlazyinitialization'],
+    ];
 
     /**
      * Describes the private-reflection rule for the registry and reports.
@@ -68,21 +71,7 @@ final readonly class PrivateReflectionRule implements RuleInterface
 
 
         foreach (TestQualityNodeHelper::testScopes($analysisUnit) as $scope) {
-            $reflectionNode = null;
-
-            foreach ($nodeFinder->find(
-                $scope->statements,
-                static fn (Node $node): bool => $node instanceof Expr\New_
-                    || $node instanceof Expr\MethodCall
-                    || $node instanceof Expr\StaticCall,
-            ) as $node) {
-
-                if ($this->isPrivateReflectionNode($node)) {
-                    $reflectionNode = $node;
-                    break;
-                }
-            }
-
+            $reflectionNode = $this->firstPrivateAccess($nodeFinder, $scope);
 
             if (!$reflectionNode instanceof Node) {
                 continue;
@@ -106,44 +95,90 @@ final readonly class PrivateReflectionRule implements RuleInterface
     }
 
     /**
-     * Matches reflection construction, Closure::bind and selected instance-call names.
+     * Walks one test in evaluation order and returns the first reflection call that reaches implementation details.
+     * Tracks which locals hold reflectors, so an access through an assigned variable is recognised.
      *
-     * @param Node $node - Candidate AST node (a new-expression, static call, or method call) to classify.
-     *
-     * @return bool - True for a recognized pattern, without proving private-member access or instance receiver types.
+     * @param NodeFinder $finder - Traverses the test statements.
+     * @param TestQualityScope $scope - Test whose reflection receivers are tracked.
+     * @return Node|null - First matching call; null when the test only queries metadata or uses no reflection, so it gets no finding.
      */
-    private function isPrivateReflectionNode(Node $node): bool
+    private function firstPrivateAccess(NodeFinder $finder, TestQualityScope $scope): ?Node
     {
-        if ($node instanceof Expr\New_ && $node->class instanceof Name) {
-
-            return in_array(strtolower($node->class->getLast()), self::REFLECTION_CLASSES, true);
-        }
-
-
-        if ($node instanceof Expr\StaticCall && $node->class instanceof Name) {
-            $name      = TestQualityNodeHelper::callName($node);
-            $className = strtolower($node->class->getLast());
-
-
-            return $className === 'closure' && $name === 'bind';
-        }
-
-
-        if ($node instanceof Expr\MethodCall) {
-            $name = TestQualityNodeHelper::callName($node);
-
-            if ($name === 'setaccessible'
-                && TestQualityNodeHelper::literalValue(TestQualityNodeHelper::firstArgValue($node)) === true
-            ) {
-
-                return true;
+        $nodes = $finder->find($scope->statements, static fn(Node $node): bool => $node instanceof Expr\Assign
+            || $node instanceof Expr\MethodCall
+            || $node instanceof Expr\StaticCall);
+        // Right-hand side calls run before assigning their result, including when the target is the receiver.
+        usort($nodes, static fn(Node $left, Node $right): int => [$left->getEndFilePos(), -$left->getStartFilePos()]
+            <=> [$right->getEndFilePos(), -$right->getStartFilePos()]);
+        $locals = [];
+        foreach ($nodes as $node) {
+            // Assigning a non-reflector to a local clears its type, so later invoke() or getValue() calls on it are not flagged.
+            if ($node instanceof Expr\Assign && $node->var instanceof Expr\Variable && is_string($node->var->name)) {
+                $locals[$node->var->name] = $this->reflectionType($node->expr, $locals);
+            } elseif ($this->isPrivateReflectionNode($node, $locals)) {
+                return $node;
             }
-
-
-            return $name === 'bindto';
         }
 
+        return null;
+    }
 
-        return false;
+    /**
+     * Tests whether a call reaches state or invokes code through reflection, calls setAccessible(true), or binds a closure.
+     *
+     * @param Node $node - Candidate call to classify.
+     * @param array<string, string|null> $locals - Types of local variables as last assigned.
+     * @return bool - True for a recognized access or binding.
+     */
+    private function isPrivateReflectionNode(Node $node, array $locals): bool
+    {
+        if ($node instanceof Expr\StaticCall && $node->class instanceof Name) {
+            return !$node->isFirstClassCallable()
+                && SecurityNodeHelper::className($node->class) === 'closure'
+                && TestQualityNodeHelper::callName($node) === 'bind';
+        }
+
+        // A first-class callable such as $method->invoke(...) only creates a closure, so nothing is accessed yet.
+        if (!$node instanceof Expr\MethodCall || $node->isFirstClassCallable()) {
+            return false;
+        }
+
+        $name = TestQualityNodeHelper::callName($node);
+        $type = $this->reflectionType($node->var, $locals);
+
+        // setAccessible(true) only serves to reach a private member, so it counts on any receiver, such as a property from a loop.
+        return $name === 'bindto'
+            || ($name === 'setaccessible' && TestQualityNodeHelper::literalValue(TestQualityNodeHelper::firstArgValue($node)) === true)
+            || ($type !== null && in_array($name, self::ACCESS_METHODS[$type], true));
+    }
+
+    /**
+     * Resolves reflection objects, local aliases, and members returned by a class reflector.
+     *
+     * @param Expr $expr - Local, construction or call whose reflection type is sought.
+     * @param array<string, string|null> $locals - Types of known locals.
+     * @return string|null - Lowercase reflector class name keyed in ACCESS_METHODS, or null for an unrecognised receiver.
+     */
+    private function reflectionType(Expr $expr, array $locals): ?string
+    {
+        if ($expr instanceof Expr\Variable && is_string($expr->name)) {
+            return $locals[$expr->name] ?? null;
+        }
+        if ($expr instanceof Expr\New_) {
+            $class = SecurityNodeHelper::className($expr->class);
+            return $class !== null && isset(self::ACCESS_METHODS[$class]) ? $class : null;
+        }
+        // Members fetched from a class reflector are tracked, so a chained getMethod('x')->invoke() is flagged.
+        if ($expr instanceof Expr\MethodCall && !$expr->isFirstClassCallable()
+            && $this->reflectionType($expr->var, $locals) === 'reflectionclass'
+        ) {
+            return match (TestQualityNodeHelper::callName($expr)) {
+                'getmethod', 'getconstructor' => 'reflectionmethod',
+                'getproperty'                 => 'reflectionproperty',
+                default                       => null,
+            };
+        }
+
+        return null;
     }
 }

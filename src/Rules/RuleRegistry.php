@@ -261,28 +261,40 @@ final class RuleRegistry
                             new TestQualityNamingConsistencyRule(),
                             new TestdoxReadabilityRule(),
                             new TrivialSnapshotRule(),
-                            new MissingClassPhpdocRule(),
-                            new MissingConstantPhpdocRule(),
-                            new MissingFilePhpdocRule(),
-                            new MissingParamTagRule(),
-                            new MissingPropertyPhpdocRule(),
-                            new MissingPhpdocRule(),
-                            new MissingReadmeRule(),
-                            new MissingReturnTagRule(),
-                            new MissingThrowsTagRule(),
-                            new ParamCommentRule(),
-                            new RegexCommentRule(),
-                            new ReturnCommentRule(),
-                            new TodoDensityRule(),
-                            new BarePhpdocTagsRule(),
-                            new VarAnnotationDescriptionRule(),
-                            new ClassLengthRule(),
-                            new FileLengthRule(),
-                            new MethodLengthRule(),
-                            new ParameterCountRule(),
-                            new PropertyCountRule(),
-                            new PublicMethodCountRule(),
+                            ...self::documentationAndSizeRules(),
                         ]);
+    }
+
+    /**
+     * Supplies documentation and size rule instances for the built-in registry.
+     *
+     * @return list<RuleInterface> - The documentation and size portion of the default rule list.
+     */
+    private static function documentationAndSizeRules(): array
+    {
+        return [
+            new MissingClassPhpdocRule(),
+            new MissingConstantPhpdocRule(),
+            new MissingFilePhpdocRule(),
+            new MissingParamTagRule(),
+            new MissingPropertyPhpdocRule(),
+            new MissingPhpdocRule(),
+            new MissingReadmeRule(),
+            new MissingReturnTagRule(),
+            new MissingThrowsTagRule(),
+            new ParamCommentRule(),
+            new RegexCommentRule(),
+            new ReturnCommentRule(),
+            new TodoDensityRule(),
+            new BarePhpdocTagsRule(),
+            new VarAnnotationDescriptionRule(),
+            new ClassLengthRule(),
+            new FileLengthRule(),
+            new MethodLengthRule(),
+            new ParameterCountRule(),
+            new PropertyCountRule(),
+            new PublicMethodCountRule(),
+        ];
     }
 
     /**

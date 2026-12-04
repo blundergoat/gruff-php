@@ -77,16 +77,6 @@ final readonly class SarifReporter
         ksort($rules, SORT_STRING);
         $ruleIds     = array_keys($rules);
         $ruleIndexes = array_flip($ruleIds);
-        $properties  = [
-            'gruffSchemaVersion' => AnalysisReport::SCHEMA_VERSION,
-        ];
-        // Omit unavailable composite scores so consumers do not mistake missing grades for zero.
-
-        if ($report->score?->composite !== null) {
-            $properties['score'] = $report->score->composite->score;
-            $properties['grade'] = $report->score->composite->letter;
-        }
-
         $sarifRun = [
             'tool' => [
                 'driver' => [
@@ -107,20 +97,10 @@ final readonly class SarifReporter
                     $report->suppressedFindings(),
                 ),
             ],
-            'properties' => $properties,
+            'properties' => $this->runProperties($report),
         ];
         if ($report->diagnostics !== []) {
-            $sarifRun['invocations'] = [[
-                'executionSuccessful' => !array_reduce(
-                    $report->diagnostics,
-                    static fn (bool $isFatalSoFar, RunDiagnostic $diagnostic): bool => $isFatalSoFar || $diagnostic->isFatal,
-                    false,
-                ),
-                'toolExecutionNotifications' => array_map(
-                    fn (RunDiagnostic $diagnostic): array => $this->notification($diagnostic),
-                    $report->diagnostics,
-                ),
-            ]];
+            $sarifRun['invocations'] = $this->invocations($report->diagnostics);
         }
 
         $payload = [
@@ -137,6 +117,49 @@ final readonly class SarifReporter
 
             return sprintf('{"error":"Unable to encode SARIF: %s"}%s', addslashes($exception->getMessage()), PHP_EOL);
         }
+    }
+
+    /**
+     * Records the analysis schema and any available composite score in the SARIF run.
+     *
+     * @param AnalysisReport $report - Analysis run with an optional score.
+     * @return array{gruffSchemaVersion: string, score?: float, grade?: string} - Published run properties.
+     */
+    private function runProperties(AnalysisReport $report): array
+    {
+        $properties = [
+            'gruffSchemaVersion' => AnalysisReport::SCHEMA_VERSION,
+        ];
+        // Omit unavailable composite scores so consumers do not mistake missing grades for zero.
+
+        if ($report->score?->composite !== null) {
+            $properties['score'] = $report->score->composite->score;
+            $properties['grade'] = $report->score->composite->letter;
+        }
+
+        return $properties;
+    }
+
+    /**
+     * Builds the SARIF invocation that carries run diagnostics; `executionSuccessful` is false when any diagnostic is fatal.
+     * Called only when the run recorded diagnostics, so a run without them has no `invocations` entry.
+     *
+     * @param list<RunDiagnostic> $diagnostics - Notes and failures from the analysis.
+     * @return list<array<string, mixed>> - One invocation with its outcome and notifications.
+     */
+    private function invocations(array $diagnostics): array
+    {
+        return [[
+            'executionSuccessful' => !array_reduce(
+                $diagnostics,
+                static fn (bool $isFatalSoFar, RunDiagnostic $diagnostic): bool => $isFatalSoFar || $diagnostic->isFatal,
+                false,
+            ),
+            'toolExecutionNotifications' => array_map(
+                fn (RunDiagnostic $diagnostic): array => $this->notification($diagnostic),
+                $diagnostics,
+            ),
+        ]];
     }
 
     /**

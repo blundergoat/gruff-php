@@ -20,6 +20,10 @@ use Symfony\Component\Yaml\Yaml;
  */
 final class ConfigMigrator
 {
+    /** Error-message tail telling the user how to run migrate-config when the loader rejects a 0.5 setting this migrator can rewrite. */
+    public const MIGRATION_HINT = "Run `gruff-php migrate-config --config '.gruff-php.yaml' --output 'gruff-php.migrated.yaml'`. "
+        . "Use your config path for the input, write the new file beside it, and retry analysis with `--config` pointing to the new file.";
+
     /**
      * Verified rule IDs retired in ADR-006, ADR-014, ADR-018, ADR-023, ADR-026, ADR-027, ADR-034, and 0.6.0.
      * Kept explicit so migration strips known retired IDs without silently deleting a user's mistyped rule name.
