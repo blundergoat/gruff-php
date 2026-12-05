@@ -14,6 +14,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixes
 
+- When enabled, `dead-code.unused-private-method` recognizes private methods called through another object typed as the same class, including a `self` parameter or property.
 - PHP source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
 - Config errors for 0.5 severity maps and retired rule selections show the full command to migrate to a new YAML file.
 - Piped patches keep UTF-8 paths and source text intact. `analyse` and `hook` read stdin with either `--diff -` or `--diff=-`.

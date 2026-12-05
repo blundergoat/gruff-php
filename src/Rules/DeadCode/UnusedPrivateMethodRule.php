@@ -21,15 +21,14 @@ use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\Enum_;
 use PhpParser\Node\Stmt\Trait_;
-use PhpParser\NodeFinder;
 
 /**
  * Flags a private method that nothing inside its own class-like ever calls, so the user can delete
  * genuinely dead helpers.
  *
  * Runs per file: for each class, trait, or enum it collects the private methods (skipping magic methods
- * PHP calls through language hooks) and every in-scope call shape - `$this->m()`, `self::m()`,
- * `[$this, 'm']` callable arrays - then reports any private method never called. If the class holds a
+ * PHP calls through language hooks) and references from the class, including calls through typed
+ * peers and callable arrays such as `[$this, 'm']`. If the class holds a
  * computed dispatch it cannot resolve (`$this->{$name}()`), any private method might be the target, so
  * the whole class is skipped to keep findings safe.
  */
@@ -83,7 +82,6 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
         $definition = $this->definition();
-        $nodeFinder = new NodeFinder();
         $classLikes = NodeIndex::nodesOfAny($analysisUnit, [Class_::class, Trait_::class, Enum_::class]);
 
         $findings = [];
@@ -100,11 +98,11 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
 
             // Computed same-class dispatch may reach any private method here, so telling the user to
             // delete one would be unsafe advice; accepted trade-off: skip this whole class-like.
-            if ($this->hasUnresolvableDynamicDispatch($nodeFinder, $classLike)) {
+            $calledNames = [];
+            if (!$this->collectPrivateCalls($classLike->stmts, $classLike, [], $calledNames)) {
                 continue;
             }
 
-            $calledNames = $this->calledPrivateMethodNames($nodeFinder, $classLike);
             $findings    = array_merge(
                 $findings,
                 $this->findingsForUnusedMethods(
@@ -149,115 +147,239 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     }
 
     /**
-     * Collects literal same-class method names from calls and callable-array references in the class-like body.
+     * Walk one statement list with its local receiver types. Nested classes are analysed separately.
      *
-     * @param NodeFinder          $nodeFinder - Reused tree walker that enumerates every node under the class-like body.
-     * @param Class_|Trait_|Enum_ $classLike - Class-like declaration whose body is searched for private method calls.
+     * @param array<mixed> $nodes - Sibling nodes or scalar fields from the parser.
+     * @param Class_|Trait_|Enum_ $classLike - Declaration whose private methods are candidates.
+     * @param array<string, true> $peers - Variables explicitly typed as this class in the enclosing scope.
+     * @param array<string, true> $calledNames - Accumulates literal targets, folded like PHP method names.
      *
-     * @return array<string, true> - Literal same-class method names observed in calls or callable-array references.
+     * @return bool - False when a computed method name could reach any candidate.
      */
-    private function calledPrivateMethodNames(NodeFinder $nodeFinder, Class_|Trait_|Enum_ $classLike): array
+    private function collectPrivateCalls(array $nodes, Class_|Trait_|Enum_ $classLike, array $peers, array &$calledNames): bool
     {
-        $calledNames = [];
-        $allNodes    = $nodeFinder->find($classLike->stmts, static fn(): bool => true);
+        foreach ($nodes as $node) {
+            if (!$node instanceof Node || $node instanceof Stmt\ClassLike) {
+                continue;
+            }
 
+            $scope = $peers;
+            $assignment = $node instanceof Stmt\Expression && $node->expr instanceof Expr\Assign ? $node->expr : null;
+            if ($node instanceof Node\FunctionLike) {
+                $scope = $this->parameterScope($node, $classLike, $peers);
+            } elseif ($node instanceof Stmt && $assignment === null) {
+                $this->applyLocalType($node, $classLike, $scope);
+            }
 
-        foreach ($allNodes as $node) {
-            $name = $this->calledMethodName($node)
-                ?? CallableReferenceResolver::sameClassCallableArrayMethodName($node, $classLike);
+            if (!$this->recordCall($node, $classLike, $scope, $calledNames)) {
+                return false;
+            }
 
+            foreach ($node->getSubNodeNames() as $field) {
+                $child = $node->{$field};
+                if (($child instanceof Node || is_array($child))
+                    && !$this->collectPrivateCalls(is_array($child) ? $child : [$child], $classLike, $scope, $calledNames)
+                ) {
+                    return false;
+                }
+            }
 
+            if ($node instanceof Stmt && $assignment !== null) {
+                $this->updateAssignedPeer($node, $assignment, $classLike, $peers);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Rebinds a local variable after its assignment's right-hand side has been analysed.
+     *
+     * @param Stmt $statement - Statement that may explicitly annotate the result.
+     * @param Expr\Assign $assignment - Expression supplying the new value.
+     * @param Stmt\ClassLike $owner - Class defining the candidate private methods.
+     * @param array<string, true> $peers - Receiver bindings for subsequent statements.
+     *
+     * @return void - Replaces the binding for a named variable.
+     */
+    private function updateAssignedPeer(Stmt $statement, Expr\Assign $assignment, Stmt\ClassLike $owner, array &$peers): void
+    {
+        if (!$assignment->var instanceof Expr\Variable || !is_string($assignment->var->name)) {
+            return;
+        }
+        $name = $assignment->var->name;
+        if ($this->isPeerReceiver($assignment->expr, $owner, $peers)) {
+            $peers[$name] = true;
+        } else {
+            unset($peers[$name]);
+        }
+        $this->applyLocalType($statement, $owner, $peers);
+    }
+
+    /**
+     * Carries captured peers into closures and resolves parameter types in the new callable.
+     *
+     * @param Node\FunctionLike $callable - Callable introducing the variable bindings.
+     * @param Stmt\ClassLike $owner - Declaration against which type names resolve.
+     * @param array<string, true> $outer - Typed variables available for capture.
+     *
+     * @return array<string, true> - Same-class variables visible inside this callable.
+     */
+    private function parameterScope(Node\FunctionLike $callable, Stmt\ClassLike $owner, array $outer): array
+    {
+        $scope = $callable instanceof Expr\ArrowFunction ? $outer : [];
+        if ($callable instanceof Expr\Closure) {
+            foreach ($callable->uses as $use) {
+                $name = $use->var->name;
+                if (is_string($name) && isset($outer[$name])) {
+                    $scope[$name] = true;
+                }
+            }
+        }
+        foreach ($callable->getParams() as $param) {
+            if ($param->var instanceof Expr\Variable && is_string($param->var->name)) {
+                unset($scope[$param->var->name]);
+                if (!$param->variadic && $this->isOwnType($param->type, $owner)) {
+                    $scope[$param->var->name] = true;
+                }
+            }
+        }
+
+        return $scope;
+    }
+
+    /**
+     * Reads a named @var annotation on a local declaration or its use.
+     *
+     * @param Stmt $statement - Statement carrying the PHPDoc.
+     * @param Stmt\ClassLike $owner - Class whose short and fully qualified names may appear in the tag.
+     * @param array<string, true> $peers - Variable bindings to update.
+     *
+     * @return void - Updates only the annotated variable.
+     */
+    private function applyLocalType(Stmt $statement, Stmt\ClassLike $owner, array &$peers): void
+    {
+        $doc = $statement->getDocComment();
+        // Read a PHPDoc @var tag with a type and variable name, excluding prose that only mentions the tag.
+        if ($doc === null || preg_match('/(?:^|\*)\s*@var\s+(\S+)\s+\$(\w+)\b/', $doc->getText(), $tag) !== 1) {
+            return;
+        }
+
+        $type = strtolower($tag[1]);
+        $names = ['self', 'static'];
+        if ($owner->name !== null) {
+            $names[] = $owner->name->toLowerString();
+            $names[] = '\\' . strtolower(($owner->namespacedName ?? $owner->name)->toString());
+        }
+
+        unset($peers[$tag[2]]);
+        if (in_array($type, $names, true)) {
+            $peers[$tag[2]] = true;
+        }
+    }
+
+    /**
+     * Collects one private call or callable reference and detects unresolved dispatch.
+     *
+     * @param Node $node - Expression or statement in the declaring class.
+     * @param Class_|Trait_|Enum_ $owner - Owner of the candidate private methods.
+     * @param array<string, true> $peers - Same-class variables in this scope.
+     * @param array<string, true> $calledNames - Receives case-insensitive method names.
+     *
+     * @return bool - False when all private methods must be retained.
+     */
+    private function recordCall(Node $node, Class_|Trait_|Enum_ $owner, array $peers, array &$calledNames): bool
+    {
+        if ((($node instanceof Expr\MethodCall || $node instanceof Expr\NullsafeMethodCall)
+                && $this->isPeerReceiver($node->var, $owner, $peers))
+            || ($node instanceof Expr\StaticCall && $this->isOwnType($node->class, $owner))
+        ) {
+            if (!$node->name instanceof Node\Identifier && !$node->name instanceof Node\Scalar\String_) {
+                return false;
+            }
+            $name = $node->name instanceof Node\Identifier ? $node->name->toString() : $node->name->value;
+            $calledNames[strtolower($name)] = true;
+        } elseif ($node instanceof Expr\Array_) {
+            if (CallableReferenceResolver::hasUnresolvedSameClassCallableArrayMethod($node, $owner)) {
+                return false;
+            }
+            $name = CallableReferenceResolver::sameClassCallableArrayMethodName($node, $owner);
             if ($name !== null) {
-                $calledNames[$name] = true;
+                $calledNames[strtolower($name)] = true;
             }
         }
 
-        return $calledNames;
+        return true;
     }
 
     /**
-     * Reads the called method name from a `$this->`/self/static call, or null for any other node.
+     * Checks the declared type of a variable or property used as a method receiver.
      *
-     * @param Node $node - Arbitrary node from the class-like body; only `$this`/self/static method calls yield a name.
+     * @param Expr $receiver - Object expression on the left of a method call.
+     * @param Stmt\ClassLike $owner - Declaration holding the private method.
+     * @param array<string, true> $peers - Same-class variables visible at the call.
      *
-     * @return string|null - method name from a `$this->`/self/static call, or null when no such call shape matches.
+     * @return bool - True when this class supplies the receiver type.
      */
-    private function calledMethodName(Node $node): ?string
+    private function isPeerReceiver(Expr $receiver, Stmt\ClassLike $owner, array $peers): bool
     {
-
-        if ($node instanceof Expr\MethodCall
-            && $node->var instanceof Expr\Variable
-            && $node->var->name === 'this'
+        if ($receiver instanceof Expr\New_) {
+            return $this->isOwnType($receiver->class, $owner);
+        }
+        if ($receiver instanceof Expr\Clone_) {
+            return $this->isPeerReceiver($receiver->expr, $owner, $peers);
+        }
+        if ($receiver instanceof Expr\Variable) {
+            return is_string($receiver->name) && ($receiver->name === 'this' || isset($peers[$receiver->name]));
+        }
+        if ($receiver instanceof Expr\StaticPropertyFetch && $receiver->name instanceof Node\VarLikeIdentifier
+            && $this->isOwnType($receiver->class, $owner)
         ) {
-            if ($node->name instanceof Node\Identifier) {
-
-                return $node->name->toString();
-            }
-
-            if ($node->name instanceof Node\Scalar\String_) {
-                // `$this->{'name'}()` resolves exactly like the literal call, so count it precisely.
-                return $node->name->value;
-            }
+            $property = $receiver->name->toString();
+        } elseif (($receiver instanceof Expr\PropertyFetch || $receiver instanceof Expr\NullsafePropertyFetch)
+            && $receiver->name instanceof Node\Identifier && $this->isPeerReceiver($receiver->var, $owner, $peers)
+        ) {
+            $property = $receiver->name->toString();
+        } else {
+            return false;
         }
 
-
-        if ($node instanceof Expr\StaticCall
-            && ($node->class instanceof Node\Name)
-            && in_array($node->class->toString(), ['self', 'static'], true)
-        ) {
-            if ($node->name instanceof Node\Identifier) {
-
-                return $node->name->toString();
-            }
-
-            if ($node->name instanceof Node\Scalar\String_) {
-                // `self::{'name'}()` resolves exactly like the literal call, so count it precisely.
-                return $node->name->value;
-            }
+        $declared = $owner->getProperty($property);
+        if ($declared !== null) {
+            return $this->isOwnType($declared->type, $owner);
         }
-
-        return null;
-    }
-
-    /**
-     * Reports whether the class has a same-class dispatch target that is not a literal name node.
-     *
-     * @param NodeFinder          $nodeFinder - Reused tree walker over the class-like body.
-     * @param Class_|Trait_|Enum_ $classLike - Class-like declaration whose body is searched for dynamic dispatch.
-     *
-     * @return bool - True for a non-literal same-class call or callable-array method slot; calls on other receivers do not count.
-     */
-    private function hasUnresolvableDynamicDispatch(NodeFinder $nodeFinder, Class_|Trait_|Enum_ $classLike): bool
-    {
-        // Scan the whole class-like body: one computed dispatch anywhere makes every candidate unsafe to report.
-        foreach ($nodeFinder->find($classLike->stmts, static fn(): bool => true) as $node) {
-            // This instance-call shape has no literal target name, so the rule skips reporting this class-like.
-            if ($node instanceof Expr\MethodCall
-                && $node->var instanceof Expr\Variable
-                && $node->var->name === 'this'
-                && !$node->name instanceof Node\Identifier
-                && !$node->name instanceof Node\Scalar\String_
-            ) {
-                return true;
-            }
-
-
-            if ($node instanceof Expr\StaticCall
-                && $node->class instanceof Node\Name
-                && in_array($node->class->toString(), ['self', 'static'], true)
-                && !$node->name instanceof Node\Identifier
-                && !$node->name instanceof Node\Scalar\String_
-            ) {
-                return true;
-            }
-
-            // A valid same-class callable array with a computed method can invoke any private method here.
-            if (CallableReferenceResolver::hasUnresolvedSameClassCallableArrayMethod($node, $classLike)) {
-                return true;
+        foreach ($owner->getMethod('__construct')->params ?? [] as $param) {
+            if ($param->isPromoted() && $param->var instanceof Expr\Variable && $param->var->name === $property) {
+                return $this->isOwnType($param->type, $owner);
             }
         }
 
         return false;
+    }
+
+    /**
+     * Matches lexical class tokens and names resolved by the parser, including imported aliases.
+     *
+     * @param Node|null $type - Declared type or static call target.
+     * @param Stmt\ClassLike $owner - Lexical class, trait or enum.
+     *
+     * @return bool - True for this class, including its nullable spelling.
+     */
+    private function isOwnType(?Node $type, Stmt\ClassLike $owner): bool
+    {
+        if ($type instanceof Node\NullableType) {
+            $type = $type->type;
+        }
+        if (!$type instanceof Node\Name) {
+            return false;
+        }
+        if ($type->isSpecialClassName()) {
+            return $type->toLowerString() !== 'parent';
+        }
+        $resolved = $type->getAttribute('resolvedName', $type);
+
+        return $resolved instanceof Node\Name && $owner->namespacedName !== null
+            && $resolved->toLowerString() === $owner->namespacedName->toLowerString();
     }
 
     /**
@@ -284,7 +406,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
 
         foreach ($privateMethods as $name => $classMethod) {
 
-            if (isset($calledNames[$name])) {
+            if (isset($calledNames[strtolower($name)])) {
                 continue;
             }
 

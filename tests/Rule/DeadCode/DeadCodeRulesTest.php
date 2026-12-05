@@ -118,6 +118,76 @@ PHP);
     }
 
     /**
+     * Exercises typed peer calls alongside foreign, untyped and shadowed receivers.
+     *
+     * @return void - Only methods without a possible same-class call are reported.
+     */
+    public function testPrivateCallsThroughTypedPeers(): void
+    {
+        $source = <<<'PHP'
+<?php
+
+namespace Fixtures\DeadCode;
+
+use Fixtures\DeadCode\Money as Amount;
+use Other\Money as ForeignMoney;
+
+final class Money
+{
+    private ?self $previous = null;
+
+    public function __construct(private ?Amount $parent = null) {}
+
+    public function compare(self $other, Money $amount, ForeignMoney $foreign, $unknown): void
+    {
+        $other->raw();
+        $amount->units();
+        $copy = clone $amount;
+        $copy->fromCopy();
+        $this->previous?->prior();
+        $this->parent?->original();
+        /** @var static $local */
+        $local = $unknown;
+        $local->formatted();
+        $foreign->foreignOnly();
+        $unknown->unknownOnly();
+        $local = $foreign;
+        $local->foreignOnly();
+        $shadow = fn (ForeignMoney $other) => $other->foreignOnly();
+    }
+
+    private function raw(): void {}
+    private function units(): void {}
+    private function fromCopy(): void {}
+    private function prior(): void {}
+    private function original(): void {}
+    private function formatted(): void {}
+    private function foreignOnly(): void {}
+    private function unknownOnly(): void {}
+    private function unused(): void {}
+}
+
+final class Dispatcher
+{
+    public function run(self $other, string $action): void
+    {
+        $other->{$action}();
+    }
+
+    private function possibleTarget(): void {}
+}
+PHP;
+        $unit = $this->parser->parse(new SourceFile('data://text/plain;base64,' . base64_encode($source), 'Money.php'));
+        $config = (new ConfigLoader(__DIR__ . '/../../..'))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', RuleRegistry::defaults());
+        $findings = (new UnusedPrivateMethodRule())->analyse($unit, new RuleContext(__DIR__ . '/../../..', $config));
+
+        self::assertSame(
+            ['Money::foreignOnly()', 'Money::unknownOnly()', 'Money::unused()'],
+            array_column($findings, 'symbol'),
+        );
+    }
+
+    /**
      * Verify used private method not flagged.
      *
      * @return void - Asserts that the expected directly called and callable-referenced methods are absent from findings.
