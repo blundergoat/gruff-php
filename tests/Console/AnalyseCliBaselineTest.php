@@ -938,6 +938,20 @@ final class AnalyseCliBaselineTest extends CliTestCase
             self::assertSame('partial-scope', $baseline['staleEvaluation'] ?? null);
             self::assertSame(0, $baseline['staleEntries'] ?? null);
             self::assertGreaterThan(0, $baseline['suppressedFindings'] ?? 0);
+
+            // Asking for the root still leaves reviewed code unevaluated when parsing is skipped or fails.
+            $bounded = $this->runInProject($project, ['analyse', '.', '--format', 'json', '--fail-on', 'none', '--deep-scan-budget', '1:1']);
+            $limited = $this->decodedJsonObjectAt($this->decodeJsonOutput($bounded), 'baseline');
+            self::assertSame('partial-scope', $limited['staleEvaluation'] ?? null);
+            self::assertSame(0, $limited['staleEntries'] ?? null);
+
+            file_put_contents($project . '/lib/OrderCalculator.php', "<?php\nfunction (");
+            $broken = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '.', '--format', 'json', '--fail-on', 'none'], $project);
+            $broken->run();
+            self::assertSame(2, $broken->getExitCode());
+            $incomplete = $this->decodedJsonObjectAt($this->decodeJsonOutput($broken), 'baseline');
+            self::assertSame('partial-scope', $incomplete['staleEvaluation'] ?? null);
+            self::assertSame(0, $incomplete['staleEntries'] ?? null);
         } finally {
             $this->removeDir($project);
         }

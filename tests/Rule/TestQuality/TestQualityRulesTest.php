@@ -303,9 +303,27 @@ final class ReflectionAccessTest extends TestCase
     public function testLoopedProperties(): void
     {
         foreach ((new ClassInfo(Subject::class))->getProperties() as $property) {
-            $property->setAccessible(true);
+            $property->getValue(new Subject());
         }
         self::assertTrue(true);
+    }
+    public function testIndexedMethod(): void
+    {
+        $methods = (new ClassInfo(Subject::class))->getMethods();
+        $methods[0]->invoke(new Subject());
+    }
+    public function testOptionalAndClosureOverwrite(): void
+    {
+        $property = new \ReflectionProperty(Subject::class, 'value');
+        $callback = static function () { $property = null; };
+        if (random_int(0, 1)) { $property = null; }
+        $property->getValue(new Subject());
+    }
+    public function testForeignAfterReassignment(): void
+    {
+        $value = new \ReflectionProperty(Subject::class, 'value');
+        if (random_int(0, 1)) { $value = new ForeignValue(); } else { $value = new OtherValue(); }
+        $value->getValue();
     }
 }
 PHP);
@@ -313,7 +331,7 @@ PHP);
             $registry = RuleRegistry::defaults();
             $findings = (new PrivateReflectionRule())->analyse($unit, new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry($registry)));
 
-            self::assertSame(['ReflectionAccessTest::testPropertyValue()', 'ReflectionAccessTest::testLoopedProperties()'], array_column($findings, 'symbol'));
+            self::assertSame(['ReflectionAccessTest::testPropertyValue()', 'ReflectionAccessTest::testLoopedProperties()', 'ReflectionAccessTest::testIndexedMethod()', 'ReflectionAccessTest::testOptionalAndClosureOverwrite()'], array_column($findings, 'symbol'));
         } finally {
             unlink($path);
         }

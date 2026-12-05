@@ -27,7 +27,7 @@ final readonly class BaselineFilter
      * @param list<Finding> $findings - This run's live findings; empty means nothing to match, so every reviewed row resolves on a full scan.
      * @param bool $hasDiffScope - True to skip absent-debt detection because unscanned files cannot prove resolution.
      * @param DeclarationInventory|null $inventory - Scanned variable positions for stable ordinals; null ranks variables from findings only.
-     * @param bool $hasPathScope - True when the requested paths cover part of the project, so unscanned files cannot prove resolution either.
+     * @param bool $hasPathScope - True when selected paths or skipped source analysis leave part of the project unevaluated.
      *
      * @return array{findings: list<Finding>, new: list<Finding>, unchanged: list<Finding>, statuses: array<int, string>, collisions: list<Collision>, report: BaselineReport}
      *     - findings: new/collision/ineligible in scan order; unchanged: hidden findings; statuses, collisions; report: movement.

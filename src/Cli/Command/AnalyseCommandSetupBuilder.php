@@ -69,7 +69,9 @@ final readonly class AnalyseCommandSetupBuilder
         }
 
         // A file-only scan already has its target. An empty positional list must not add the launch directory to it.
-        if ($positionalPaths !== [] || $fileOptionPaths === []) {
+        $usesChangedPaths = $input->hasParameterOption(['--changed-ranges', '--since', '--diff'], true);
+        // Changed-range commands need an explicit operand. A default launch directory would make an omitted operand look intentional.
+        if ($positionalPaths !== [] || ($fileOptionPaths === [] && !$usesChangedPaths)) {
             $input->setArgument('paths', self::targetsForRoot($launchDirectory, $projectRoot, $positionalPaths));
         }
         self::reanchorFileOptionForRoot($input, $launchDirectory, $projectRoot);
@@ -89,6 +91,7 @@ final readonly class AnalyseCommandSetupBuilder
             $output,
             $symfonyApplication,
             $projectRoot,
+            $launchDirectory,
             self::targetOutsideLaunchDirectory($launchDirectory, $requestedPaths),
         );
     }
@@ -255,7 +258,7 @@ final readonly class AnalyseCommandSetupBuilder
     /**
      * Choose a project root from the common ancestor of targets that realpath() can resolve.
      *
-     * Look above the targets' common directory for their project marker. Unmarked local scans retain the launch directory.
+     * Nested operands keep the launch project's policy. External operands use their nearest shared marker.
      *
      * @param string       $launchDirectory - Working directory the command was started from.
      * @param list<string> $paths           - CLI scan targets. An omitted operand scans the launch directory.
@@ -300,7 +303,26 @@ final readonly class AnalyseCommandSetupBuilder
             return $launchDirectory;
         }
 
-        for ($directory = $common; ; $directory = dirname($directory)) {
+        $launchRoot = self::nearestProjectRoot($launchDirectory);
+        // A nested package inside the launch project remains subject to that project’s ignore policy.
+        if ($launchRoot !== null && self::isSameOrDescendant($common, $launchRoot)) {
+            return $launchRoot;
+        }
+
+        return self::nearestProjectRoot($common) ?? (self::isSameOrDescendant($common, $launchDirectory) ? $launchDirectory : $common);
+    }
+
+    /**
+     * Locate the nearest project marker for a launch directory or an external scan.
+     *
+     * @param string $start - Directory whose ancestors may own the project.
+     *
+     * @return string|null - First marked directory, or null in an unmarked tree.
+     */
+    private static function nearestProjectRoot(string $start): ?string
+    {
+        // Walk toward the filesystem root so a subdirectory uses the nearest enclosing package.
+        for ($directory = $start; ; $directory = dirname($directory)) {
             // Worktrees have a .git file. A repository with its own metadata has a .git/HEAD file.
             if (
                 ConfigLoader::hasProjectConfig($directory)
@@ -311,11 +333,9 @@ final readonly class AnalyseCommandSetupBuilder
                 return $directory;
             }
             if ($directory === dirname($directory)) {
-                break;
+                return null;
             }
         }
-
-        return self::isSameOrDescendant($common, $launchDirectory) ? $launchDirectory : $common;
     }
 
     /**
@@ -359,6 +379,7 @@ final readonly class AnalyseCommandSetupBuilder
      * @param OutputInterface         $output             - Console output used for the optional first-run init prompt.
      * @param SymfonyApplication|null $symfonyApplication - Console application used to dispatch init; null skips the first-run config offer.
      * @param string                  $projectRoot        - Root selected for target resolution and configuration discovery.
+     * @param string                  $launchDirectory    - Directory from which the caller opted into any tool execution.
      * @param string|null             $outsideTarget      - First of several targets outside the launch directory, or null.
      *
      * @return AnalyseCommandSetupResult - Ready setup, the first detected setup error, or an early initialization exit.
@@ -368,6 +389,7 @@ final readonly class AnalyseCommandSetupBuilder
         OutputInterface $output,
         ?SymfonyApplication $symfonyApplication,
         string $projectRoot,
+        string $launchDirectory,
         ?string $outsideTarget,
     ): AnalyseCommandSetupResult {
         $options = AnalyseCommandOptions::fromInput($input);
@@ -401,6 +423,14 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
+        // For an external package, run Infection from that project so its executable and config are the ones the user selected.
+        if ($options->mutation->shouldRunInfection && !self::isSameOrDescendant($launchDirectory, $projectRoot)) {
+            return AnalyseCommandSetupResult::reportError(
+                $this->usageReport($options, $formatResult, $failThreshold->value, 'Start Infection from the selected project to use its executable and configuration.'),
+                $formatResult,
+            );
+        }
+
         $validated = $this->validateScanOptions($input, $options, $formatResult, $failThreshold, $outsideTarget);
         // A bad --mutation-budget, a target-policy error or an unsupported flag combination ends setup here with a usage report.
         if ($validated instanceof AnalyseCommandSetupResult) {
@@ -408,22 +438,13 @@ final readonly class AnalyseCommandSetupBuilder
         }
         $options = $validated;
 
-        $registry        = RuleRegistry::defaults();
-        $ruleFilterError = $this->ruleFilterError($registry, $options);
-        // Unknown includes can omit intended checks; unknown excludes leave intended checks enabled.
-        if ($ruleFilterError !== null) {
+        $registry = RuleRegistry::defaults();
+        // Both checks use the same registry. Report the first invalid selector before offering to create config.
+        $selectorError = $this->ruleFilterError($registry, $options) ?? $this->profileIncludeRuleError($registry, $options);
+        // Report an invalid rule selection before starting discovery or mutation testing.
+        if ($selectorError !== null) {
             return AnalyseCommandSetupResult::reportError(
-                $this->usageReport($options, $formatResult, $failThreshold->value, $ruleFilterError),
-                $formatResult,
-            );
-        }
-
-        $profileIncludeError = $this->profileIncludeRuleError($registry, $options);
-        // --profile never scores the pillar of the rule named by --include-rule, so its findings could never move the grade.
-        // The usage report explains both ways out.
-        if ($profileIncludeError !== null) {
-            return AnalyseCommandSetupResult::reportError(
-                $this->usageReport($options, $formatResult, $failThreshold->value, $profileIncludeError),
+                $this->usageReport($options, $formatResult, $failThreshold->value, $selectorError),
                 $formatResult,
             );
         }

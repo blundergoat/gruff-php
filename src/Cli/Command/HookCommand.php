@@ -23,7 +23,6 @@ use GruffPhp\Results\Diff\DiffFindingFilter;
 use GruffPhp\Results\Diff\ChangeScopeOptions;
 use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Diff\GitDiffProvider;
-use GruffPhp\Results\Diff\UnifiedDiffParser;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Output\Hook\HookFindingFilter;
 use GruffPhp\Output\Hook\HookFindingIdentity;
@@ -146,7 +145,9 @@ final class HookCommand extends Command
 
             return Command::INVALID;
         }
-        if ($launchDirectory !== $projectRoot) {
+        $usesChangedPaths = $input->hasParameterOption(['--changed-ranges', '--since', '--diff'], true);
+        // A hook started in a subdirectory resolves typed paths there. With a diff alone, the patch or Git comparison supplies the paths.
+        if ($launchDirectory !== $projectRoot && ($paths !== [] || !$usesChangedPaths)) {
             $paths = array_map(
                 static fn(string $path): string => AnalyseCommandSetupBuilder::pathForRoot($launchDirectory, $projectRoot, $path),
                 $paths === [] ? ['.'] : $paths,
@@ -744,10 +745,7 @@ final class HookCommand extends Command
                 throw new DiffException('Unable to read unified diff from stdin.');
             }
 
-            $parser = new UnifiedDiffParser();
-            // Text that is not a patch throws here, so the hook reports changed-region instead of passing.
-            $parser->assertStdinPatch($patch);
-            $parsed = $parser->parse($patch);
+            $parsed = (new GitDiffProvider())->parseStdinPatch($projectRoot, $patch);
 
             return new DiffResult(
                 active:       true,

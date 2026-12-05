@@ -93,7 +93,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
             }
 
             // Reads in used traits count too; a used trait that is missing, duplicated or holds a dynamic fetch leaves the class unreported.
-            $traitReads = $this->traitReads($this->usedTraits($classLike), $traits);
+            $traitReads = $this->traitReads($this->usedTraits($classLike), $traits, $this->ownClassName($classLike));
             if ($traitReads !== null) {
                 array_push($findings, ...$this->findingsForUnusedConstants(
                     $analysisUnit, $definition, $classLike, $privateConstants, $usage['referencedNames'] + $traitReads,
@@ -110,9 +110,10 @@ final class UnusedPrivateConstantRule implements RuleInterface
      * @param list<string> $pending - Lowercase qualified names of the traits the class uses directly.
      * @param array<string, Trait_|null> $traits - Traits declared in the file; null marks a name declared twice.
      *
-     * @return array<string, true>|null - Constants read by these traits; null when a trait is missing, duplicated or holds a dynamic fetch.
+     * @param string|null $ownerName - Class whose private constants are visible from the trait.
+     * @return array<string, true>|null - Empty for no own-class reads. Null when a trait cannot be resolved or a constant name is computed.
      */
-    private function traitReads(array $pending, array $traits): ?array
+    private function traitReads(array $pending, array $traits, ?string $ownerName): ?array
     {
         $visited = [];
         $reads = [];
@@ -129,7 +130,8 @@ final class UnusedPrivateConstantRule implements RuleInterface
                 return null;
             }
 
-            $usage = $this->constantUsage($trait, null);
+            $usage = $this->constantUsage($trait, $ownerName);
+            // A computed constant name can reach any private constant, so no unused finding is reliable for this class.
             if ($usage['hasDynamicReference']) {
                 return null;
             }
@@ -223,11 +225,11 @@ final class UnusedPrivateConstantRule implements RuleInterface
     }
 
     /**
-     * Reads the literal constant name from a fetch, or null for a dynamic name or `::class`.
+     * Reads the literal constant name from a fetch, or null for a dynamic name.
      *
      * @param Expr\ClassConstFetch $node - Candidate fetch already known to target the current class-like.
      *
-     * @return string|null - Literal constant name, or null for a dynamic name or ::class.
+     * @return string|null - Literal name including class, or null when computed at runtime.
      */
     private function constantName(Expr\ClassConstFetch $node): ?string
     {
@@ -236,14 +238,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
             return null;
         }
 
-        $name = $node->name->toString();
-
-        // Foo::class names a class string, not a private constant declaration.
-        if (strtolower($name) === 'class') {
-            return null;
-        }
-
-        return $name;
+        return $node->name->toString();
     }
 
     /**
@@ -302,7 +297,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
      */
     private function ownClassName(Class_|Trait_|Enum_ $node): ?string
     {
-        return $node->name?->toString();
+        return ($node->namespacedName ?? $node->name)?->toString();
     }
 
     /**
@@ -351,6 +346,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
         }
 
         // Otherwise it matches only when the referenced name equals this class's own name.
-        return $ownClassName !== null && strtolower($class->getLast()) === strtolower($ownClassName);
+        $resolved = $class->getAttribute('resolvedName', $class);
+        return $ownClassName !== null && $resolved instanceof Node\Name && $resolved->toLowerString() === strtolower($ownClassName);
     }
 }

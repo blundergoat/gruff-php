@@ -79,6 +79,16 @@ final readonly class BaselineApplication
             return null;
         }
 
+        // A root operand alone cannot prove absence when a file failed or skipped structural checks.
+        // Even a whole-project request can leave files unchecked. Their reviewed findings must remain in the baseline.
+        foreach ($diagnostics as $diagnostic) {
+            // A fatal diagnostic or a scan budget limit makes missing findings inconclusive.
+            if ($diagnostic->isFatal || $diagnostic->type === 'bounded-deep-scan') {
+                $hasPathScope = true;
+                break;
+            }
+        }
+
         return $this->applyExistingBaseline(
             store:           $baselineStore,
             options:         $options,

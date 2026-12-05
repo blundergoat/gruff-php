@@ -1,0 +1,80 @@
+<?php
+
+namespace Fixtures\DeadCode;
+
+use Fixtures\DeadCode\Money as Amount;
+use Other\Money as ForeignMoney;
+
+final class Money
+{
+    private ?self $previous = null;
+
+    public function __construct(private ?Amount $parent = null) {}
+
+    public function compare(self $other, Money $amount, ForeignMoney $foreign, $unknown): void
+    {
+        $other->raw();
+        array_map([$other, 'FORMATPEER'], [1]);
+        array_map([$foreign, 'foreignOnly'], [1]);
+        $amount->units();
+        $copy = clone $amount;
+        $copy->fromCopy();
+        $this->previous?->prior();
+        $this->parent?->original();
+        $a = $b = clone $other;
+        $b->chained();
+        if ($unknown) { $peer = clone $other; } else { $peer = $amount; }
+        $peer->branch();
+        $callback = function () use (&$later) { $later->captured(); };
+        $later = clone $other;
+        $callback();
+        $other::typeDispatch();
+        $copy->beforeArgumentRebind($copy = null);
+        /** @var Amount $local */
+        $local = $unknown;
+        $local->formatted();
+        $foreign->foreignOnly();
+        $unknown->unknownOnly();
+        $local = $foreign;
+        $local->foreignOnly();
+        $shadow = fn (ForeignMoney $other) => $other->foreignOnly();
+    }
+
+    private function raw(): void {}
+    private function chained(): void {}
+    private function beforeArgumentRebind(?self $value): void {}
+    private function branch(): void {}
+    private function captured(): void {}
+    private static function typeDispatch(): void {}
+    public function optional(self|null $peer): void { $peer?->throughUnion(); }
+    private function throughUnion(): void {}
+    private function formatPeer(int $value): int { return $value; }
+    private function units(): void {}
+    private function fromCopy(): void {}
+    private function prior(): void {}
+    private function original(): void {}
+    private function formatted(): void {}
+    private function foreignOnly(): void {}
+    private function unknownOnly(): void {}
+    private function unused(): void {}
+}
+
+final class Dispatcher
+{
+    public function run(self $other, string $action): void
+    {
+        $other->{$action}();
+    }
+
+    private function possibleTarget(): void {}
+}
+
+final class CallbackDispatcher
+{
+    public function callback(self $other, string $action): callable
+    {
+        return [$other, $action];
+    }
+
+    private function possibleTarget(): void {}
+}

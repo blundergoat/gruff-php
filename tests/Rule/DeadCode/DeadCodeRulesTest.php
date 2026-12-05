@@ -44,6 +44,7 @@ final class Page
     use ReadPageLimits;
     private const LIMIT = 10;
     private const MAX = 20;
+    private const NAMED = 25;
     private const UNUSED = 30;
 }
 
@@ -63,6 +64,8 @@ trait ReadLimits
 trait ReadMax
 {
     public function maximum(): int { return static::MAX; }
+    public function named(): int { return \Fixture\Page\Page::NAMED; }
+    public function className(): string { return self::class; }
 }
 PHP);
             file_put_contents($traitPath, <<<'PHP'
@@ -124,73 +127,7 @@ PHP);
      */
     public function testPrivateCallsThroughTypedPeers(): void
     {
-        $source = <<<'PHP'
-<?php
-
-namespace Fixtures\DeadCode;
-
-use Fixtures\DeadCode\Money as Amount;
-use Other\Money as ForeignMoney;
-
-final class Money
-{
-    private ?self $previous = null;
-
-    public function __construct(private ?Amount $parent = null) {}
-
-    public function compare(self $other, Money $amount, ForeignMoney $foreign, $unknown): void
-    {
-        $other->raw();
-        array_map([$other, 'FORMATPEER'], [1]);
-        array_map([$foreign, 'foreignOnly'], [1]);
-        $amount->units();
-        $copy = clone $amount;
-        $copy->fromCopy();
-        $this->previous?->prior();
-        $this->parent?->original();
-        /** @var static $local */
-        $local = $unknown;
-        $local->formatted();
-        $foreign->foreignOnly();
-        $unknown->unknownOnly();
-        $local = $foreign;
-        $local->foreignOnly();
-        $shadow = fn (ForeignMoney $other) => $other->foreignOnly();
-    }
-
-    private function raw(): void {}
-    private function formatPeer(int $value): int { return $value; }
-    private function units(): void {}
-    private function fromCopy(): void {}
-    private function prior(): void {}
-    private function original(): void {}
-    private function formatted(): void {}
-    private function foreignOnly(): void {}
-    private function unknownOnly(): void {}
-    private function unused(): void {}
-}
-
-final class Dispatcher
-{
-    public function run(self $other, string $action): void
-    {
-        $other->{$action}();
-    }
-
-    private function possibleTarget(): void {}
-}
-
-final class CallbackDispatcher
-{
-    public function callback(self $other, string $action): callable
-    {
-        return [$other, $action];
-    }
-
-    private function possibleTarget(): void {}
-}
-PHP;
-        $unit = $this->parser->parse(new SourceFile('data://text/plain;base64,' . base64_encode($source), 'Money.php'));
+        $unit = $this->parseFixture('typed-private-peers.php.fixture');
         $config = (new ConfigLoader(__DIR__ . '/../../..'))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', RuleRegistry::defaults());
         $findings = (new UnusedPrivateMethodRule())->analyse($unit, new RuleContext(__DIR__ . '/../../..', $config));
 

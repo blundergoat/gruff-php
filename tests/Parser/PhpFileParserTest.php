@@ -17,6 +17,26 @@ use PHPUnit\Framework\TestCase;
 final class PhpFileParserTest extends TestCase
 {
     /**
+     * Verify suppression diagnostics honor the structural tokenization budget.
+     * @return void - The bounded unit retains the real unknown warning and ignores its lookalike in a string.
+     */
+    public function testSuppressionTokenizationRespectsTheBudget(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'gruff-bound-');
+        self::assertIsString($path);
+        try {
+            file_put_contents($path, "<?php\n// gruff:disable=example.unknown\necho 'gruff:disable=string.lookalike';\n" . str_repeat("\$value = 1;\n", 10000));
+            $parser = new PhpFileParser(registry: \GruffPhp\Rules\RuleRegistry::defaults());
+            $unit = $parser->parse(new SourceFile($path, 'Example.php', SourceFile::TYPE_PHP),
+                ['enabled' => true, 'maxLines' => 1, 'maxBytes' => 1, 'override' => 'cli']);
+            self::assertSame(['bounded-deep-scan', 'suppression-unknown-rule'], array_column($unit->diagnostics, 'type'));
+            self::assertSame(2, $unit->diagnostics[1]->line);
+        } finally {
+            unlink($path);
+        }
+    }
+
+    /**
      * Checks that the valid fixture produces a populated analysis unit without parse errors.
      *
      * @return void - Asserts nonempty statements and tokens, a positive line count, and no parse errors.

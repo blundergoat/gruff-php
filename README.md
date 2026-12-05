@@ -239,6 +239,9 @@ vendor/bin/gruff-php analyse --format json --since HEAD src/Example.php --fail-o
 git diff | vendor/bin/gruff-php analyse --format json --diff - --fail-on none
 ```
 
+In a nested package, pipe Git’s default repository-relative diff. Gruff keeps only changes in the selected package.
+Plain unified patches without `diff --git` headers use package-relative paths.
+
 Bare `--diff` compares the working tree against `HEAD`. Choose how broadly edits match findings with `--changed-scope`:
 
 - `symbol` (default): keeps ordinary findings whose line or enclosing declaration overlaps a changed hunk; keeps file and class aggregates only when the hunk touches their reported anchor.
@@ -263,6 +266,8 @@ Mutation analysis is optional. `gruff-php` can ingest an Infection JSON report o
 vendor/bin/gruff-php analyse --infection-report=infection-report.json
 vendor/bin/gruff-php analyse --infection-run --infection-report=infection-report.json
 ```
+
+Run Infection from the project whose executable and configuration you intend to use. A scan of another project can ingest its existing Infection report.
 
 The dashboard does not run mutation analysis.
 

@@ -99,7 +99,12 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             // Computed same-class dispatch may reach any private method here, so telling the user to
             // delete one would be unsafe advice; accepted trade-off: skip this whole class-like.
             $calledNames = [];
-            if (!$this->collectPrivateCalls($classLike->stmts, $classLike, [], $calledNames)) {
+            $peers = [];
+            $namespace = $classLike->getAttribute('parent');
+            $imports = $namespace instanceof Stmt\Namespace_ ? $namespace->stmts : $analysisUnit->statements;
+            $ownerNames = $this->ownerTypeNames($classLike, $imports);
+            // A computed call can reach any private method on this class. Withhold unused-method findings when its target cannot be identified.
+            if (!$this->collectPrivateCalls($classLike->stmts, $classLike, $peers, $calledNames, $ownerNames)) {
                 continue;
             }
 
@@ -153,56 +158,122 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
      * @param Class_|Trait_|Enum_ $classLike - Declaration whose private methods are candidates.
      * @param array<string, true> $peers - Variables explicitly typed as this class in the enclosing scope.
      * @param array<string, true> $calledNames - Accumulates literal targets, folded like PHP method names.
+     * @param list<string> $ownerNames - Type names usable in local PHPDoc.
      *
      * @return bool - False when a computed method name could reach any candidate.
      */
-    private function collectPrivateCalls(array $nodes, Class_|Trait_|Enum_ $classLike, array $peers, array &$calledNames): bool
+    private function collectPrivateCalls(array $nodes, Class_|Trait_|Enum_ $classLike, array &$peers, array &$calledNames, array $ownerNames): bool
     {
         foreach ($nodes as $node) {
             if (!$node instanceof Node || $node instanceof Stmt\ClassLike) {
                 continue;
             }
 
-            $scope = $peers;
-            $assignment = $node instanceof Stmt\Expression && $node->expr instanceof Expr\Assign ? $node->expr : null;
-            if ($node instanceof Node\FunctionLike) {
-                $scope = $this->parameterScope($node, $classLike, $peers);
-            } elseif ($node instanceof Stmt && $assignment === null) {
-                $this->applyLocalType($node, $classLike, $scope);
+            $scope = $node instanceof Node\FunctionLike ? $this->parameterScope($node, $classLike, $peers) : $peers;
+            $annotatedAssignment = $node instanceof Stmt\Expression && $node->expr instanceof Expr\Assign;
+            // For an assignment, read the value before applying a PHPDoc type to the variable being written.
+            if ($node instanceof Stmt && !$annotatedAssignment) {
+                $this->applyLocalType($node, $ownerNames, $scope);
             }
-
-            if (!$this->recordCall($node, $classLike, $scope, $calledNames)) {
-                return false;
-            }
-
-            foreach ($node->getSubNodeNames() as $field) {
-                $child = $node->{$field};
-                if (($child instanceof Node || is_array($child))
-                    && !$this->collectPrivateCalls(is_array($child) ? $child : [$child], $classLike, $scope, $calledNames)
-                ) {
+            // Each arm starts with the receiver types known when execution reaches the condition.
+            if ($node instanceof Stmt\If_) {
+                // A computed call in any possible branch can keep a private method in use.
+                if (!$this->collectConditionalCalls($node, $classLike, $scope, $calledNames, $ownerNames)) {
                     return false;
                 }
+                $peers = $scope;
+                continue;
             }
 
-            if ($node instanceof Stmt && $assignment !== null) {
-                $this->updateAssignedPeer($node, $assignment, $classLike, $peers);
+            // PHP resolves the receiver before its arguments. An argument that reassigns the receiver cannot change which method was called.
+            if (!$this->recordCall($node, $classLike, $scope, $calledNames)
+                || !$this->collectPrivateCalls($this->children($node), $classLike, $scope, $calledNames, $ownerNames)) {
+                return false;
             }
+            // A new receiver type takes effect only after the right-hand side has been checked.
+            if ($node instanceof Expr\Assign) {
+                $this->updateAssignedPeer($node, $classLike, $scope);
+            }
+            // A local @var on the assignment describes the value available to later calls.
+            if ($annotatedAssignment) {
+                $this->applyLocalType($node, $ownerNames, $scope);
+            }
+            // A nested function has its own variables. Its assignments do not change the outer receiver types.
+            if ($node instanceof Node\FunctionLike) {
+                continue;
+            }
+            $peers = $node instanceof Stmt && !$node instanceof Stmt\Expression ? $peers + $scope : $scope;
         }
 
         return true;
     }
 
     /**
+     * Flatten direct AST children in declaration order for assignment and call tracking.
+     * @param Node $node - Parent supplying ordered expression and statement fields.
+     * @return list<Node> - Immediate child nodes in source traversal order.
+     */
+    private function children(Node $node): array
+    {
+        $children = [];
+        // Visit expression fields in source order so an earlier assignment affects later calls.
+        foreach ($node->getSubNodeNames() as $field) {
+            $fieldNodes = $node->{$field};
+            // A field can contain one expression or a list, including the argument list of a method call.
+            foreach (is_array($fieldNodes) ? $fieldNodes : [$fieldNodes] as $child) {
+                // Only parsed expressions and statements can supply evidence of a private method call.
+                if ($child instanceof Node) {
+                    $children[] = $child;
+                }
+            }
+        }
+        return $children;
+    }
+
+    /**
+     * Merge the receiver bindings available after the alternative arms.
+     * @param Stmt\If_ $node - Conditional whose condition and bodies are visited.
+     * @param Class_|Trait_|Enum_ $classLike - Owner of the private methods under review.
+     * @param array<string, true> $scope - Receivers visible before and after the conditional.
+     * @param array<string, true> $calledNames - Methods known to be called on these receivers.
+     * @param list<string> $ownerNames - PHPDoc names that identify the declaring class.
+     * @return bool - False if any arm includes a computed call on the owner.
+     */
+    private function collectConditionalCalls(Stmt\If_ $node, Class_|Trait_|Enum_ $classLike, array &$scope, array &$calledNames, array $ownerNames): bool
+    {
+        // The condition itself may call a private method before either branch starts.
+        if (!$this->collectPrivateCalls([$node->cond], $classLike, $scope, $calledNames, $ownerNames)) {
+            return false;
+        }
+        $merged = $node->else === null ? $scope : [];
+        $arms = [$node->stmts, ...array_map(static fn(Stmt\ElseIf_ $arm): array => [$arm->cond, ...$arm->stmts], $node->elseifs)];
+        // An explicit else supplies a final path. Without it, the original receiver can survive the conditional.
+        if ($node->else !== null) {
+            $arms[] = $node->else->stmts;
+        }
+        // A private method can be used in any of the alternative branches.
+        foreach ($arms as $arm) {
+            $branch = $scope;
+            // A computed target on a possible receiver prevents an unused verdict even when another branch has only literal calls.
+            if (!$this->collectPrivateCalls($arm, $classLike, $branch, $calledNames, $ownerNames)) {
+                return false;
+            }
+            $merged += $branch;
+        }
+        $scope = $merged;
+        return true;
+    }
+
+    /**
      * Rebinds a local variable after its assignment's right-hand side has been analysed.
      *
-     * @param Stmt $statement - Statement that may explicitly annotate the result.
      * @param Expr\Assign $assignment - Expression supplying the new value.
      * @param Stmt\ClassLike $owner - Class defining the candidate private methods.
      * @param array<string, true> $peers - Receiver bindings for subsequent statements.
      *
      * @return void - Replaces the binding for a named variable.
      */
-    private function updateAssignedPeer(Stmt $statement, Expr\Assign $assignment, Stmt\ClassLike $owner, array &$peers): void
+    private function updateAssignedPeer(Expr\Assign $assignment, Stmt\ClassLike $owner, array &$peers): void
     {
         if (!$assignment->var instanceof Expr\Variable || !is_string($assignment->var->name)) {
             return;
@@ -213,7 +284,6 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         } else {
             unset($peers[$name]);
         }
-        $this->applyLocalType($statement, $owner, $peers);
     }
 
     /**
@@ -231,7 +301,8 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         if ($callable instanceof Expr\Closure) {
             foreach ($callable->uses as $use) {
                 $name = $use->var->name;
-                if (is_string($name) && isset($outer[$name])) {
+                // A closure can call a method on a captured peer, including one assigned after capture by reference.
+                if (is_string($name) && (isset($outer[$name]) || ($use->byRef && $this->mayCapturePeer($callable, $name, $owner, $outer)))) {
                     $scope[$name] = true;
                 }
             }
@@ -249,15 +320,87 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     }
 
     /**
+     * Check later assignments in the same callable for a by-reference capture.
+     * @param Expr\Closure $closure - Closure that reads the captured variable.
+     * @param string $name - Variable shared with the enclosing callable.
+     * @param Stmt\ClassLike $owner - Class in which that variable may hold a peer.
+     * @param array<string, true> $peers - Receivers already known at declaration time.
+     * @return bool - True when a later assignment can supply a peer.
+     */
+    private function mayCapturePeer(Expr\Closure $closure, string $name, Stmt\ClassLike $owner, array $peers): bool
+    {
+        $enclosing = $closure->getAttribute('parent');
+        while ($enclosing instanceof Node && !$enclosing instanceof Node\FunctionLike) {
+            $enclosing = $enclosing->getAttribute('parent');
+        }
+        // Without an enclosing callable the scan cannot attribute later assignments to this capture.
+        if (!$enclosing instanceof Node\FunctionLike) {
+            return false;
+        }
+        // A reference capture can observe a later assignment to the same variable.
+        foreach ((new \PhpParser\NodeFinder())->findInstanceOf($enclosing->getStmts() ?? [], Expr\Assign::class) as $assignment) {
+            // Only a later assignment of a same-class receiver to this specific variable can establish a possible private call.
+            if ($assignment->getStartFilePos() <= $closure->getEndFilePos() || !$assignment->var instanceof Expr\Variable
+                || $assignment->var->name !== $name || !$this->isPeerReceiver($assignment->expr, $owner, $peers)) {
+                continue;
+            }
+            $parent = $assignment->getAttribute('parent');
+            while ($parent instanceof Node && !$parent instanceof Node\FunctionLike) {
+                $parent = $parent->getAttribute('parent');
+            }
+            // An assignment inside a different nested function belongs to a different local scope.
+            if ($parent === $enclosing) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Collect the lexical class names and imports that identify a peer in a PHPDoc tag.
+     * @param Stmt\ClassLike $owner - Declaration whose type is being tracked.
+     * @param array<Stmt> $statements - Statements in the declaration's namespace.
+     * @return list<string> - Lowercase names that resolve to the owner.
+     */
+    private function ownerTypeNames(Stmt\ClassLike $owner, array $statements): array
+    {
+        $names = ['self', 'static'];
+        // An anonymous class can still be named by self or static in a local PHPDoc.
+        if ($owner->name === null) {
+            return $names;
+        }
+        $full = strtolower(($owner->namespacedName ?? $owner->name)->toString());
+        $names[] = $owner->name->toLowerString();
+        $names[] = '\\' . $full;
+        // Read imports in the declaration’s own namespace so local @var annotations can identify same-class receivers.
+        foreach ($statements as $statement) {
+            // Only an import declaration can introduce an alias for the class.
+            if (!$statement instanceof Stmt\Use_ && !$statement instanceof Stmt\GroupUse) {
+                continue;
+            }
+            // A group use can introduce several names, each with its own alias.
+            foreach ($statement->uses as $import) {
+                $type = $import->type ?: $statement->type;
+                $prefix = $statement instanceof Stmt\GroupUse ? $statement->prefix->toString() . '\\' : '';
+                // Only a class import resolving to this owner makes its alias a same-class receiver.
+                if ($type === Stmt\Use_::TYPE_NORMAL && strtolower($prefix . $import->name->toString()) === $full) {
+                    $names[] = $import->getAlias()->toLowerString();
+                }
+            }
+        }
+        return $names;
+    }
+
+    /**
      * Reads a named @var annotation on a local declaration or its use.
      *
      * @param Stmt $statement - Statement carrying the PHPDoc.
-     * @param Stmt\ClassLike $owner - Class whose short and fully qualified names may appear in the tag.
+     * @param list<string> $names - Class whose short and fully qualified names may appear in the tag.
      * @param array<string, true> $peers - Variable bindings to update.
      *
      * @return void - Updates only the annotated variable.
      */
-    private function applyLocalType(Stmt $statement, Stmt\ClassLike $owner, array &$peers): void
+    private function applyLocalType(Stmt $statement, array $names, array &$peers): void
     {
         $doc = $statement->getDocComment();
         // Read a PHPDoc @var tag with a type and variable name, excluding prose that only mentions the tag.
@@ -266,12 +409,6 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         }
 
         $type = strtolower($tag[1]);
-        $names = ['self', 'static'];
-        if ($owner->name !== null) {
-            $names[] = $owner->name->toLowerString();
-            $names[] = '\\' . strtolower(($owner->namespacedName ?? $owner->name)->toString());
-        }
-
         unset($peers[$tag[2]]);
         if (in_array($type, $names, true)) {
             $peers[$tag[2]] = true;
@@ -292,7 +429,9 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     {
         if ((($node instanceof Expr\MethodCall || $node instanceof Expr\NullsafeMethodCall)
                 && $this->isPeerReceiver($node->var, $owner, $peers))
-            || ($node instanceof Expr\StaticCall && $this->isOwnType($node->class, $owner))
+            || ($node instanceof Expr\StaticCall && ($node->class instanceof Expr
+                ? $this->isPeerReceiver($node->class, $owner, $peers)
+                : $this->isOwnType($node->class, $owner)))
         ) {
             if (!$node->name instanceof Node\Identifier && !$node->name instanceof Node\Scalar\String_) {
                 return false;
@@ -327,7 +466,8 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         if ($receiver instanceof Expr\New_) {
             return $this->isOwnType($receiver->class, $owner);
         }
-        if ($receiver instanceof Expr\Clone_) {
+        // Cloning or assigning a same-class object preserves its ability to call the owner’s private methods.
+        if ($receiver instanceof Expr\Clone_ || $receiver instanceof Expr\Assign) {
             return $this->isPeerReceiver($receiver->expr, $owner, $peers);
         }
         if ($receiver instanceof Expr\Variable) {
@@ -370,6 +510,17 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     {
         if ($type instanceof Node\NullableType) {
             $type = $type->type;
+        }
+        // A union can include this class alongside null or another possible receiver type.
+        if ($type instanceof Node\UnionType) {
+            // Check each alternative before declaring a private method unused.
+            foreach ($type->types as $member) {
+                // One possible same-class receiver is enough to keep the call under consideration.
+                if ($this->isOwnType($member, $owner)) {
+                    return true;
+                }
+            }
+            return false;
         }
         if (!$type instanceof Node\Name) {
             return false;

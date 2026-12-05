@@ -14,10 +14,10 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixes
 
-- When enabled, `dead-code.unused-private-method` recognizes private methods called through another object typed as the same class, including a `self` parameter or property.
+- When enabled, `dead-code.unused-private-method` recognizes private method calls through another object of the same class, including branch assignments, by-reference captures, and local PHPDoc import aliases.
 - PHP source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
 - Config errors for 0.5 severity maps and retired rule selections show the full command to migrate to a new YAML file.
-- Piped patches keep UTF-8 paths and source text intact. `analyse` and `hook` read stdin with either `--diff -` or `--diff=-`.
+- Piped patches keep UTF-8 paths and source text intact. `analyse` and `hook` accept either `--diff -` or `--diff=-` and reject incomplete hunks. A refused diff leaves baseline resolution and score history untouched.
 - Line-based checks such as `naming.short-variable`, `security.silent-catch` and `docs.missing-param-tag`, and baseline declaration lookups, no longer split lines inside UTF-8 characters such as Cyrillic `х` or `Å`.
 - Private constants read by same-file traits stay live. The unused-constant rule skips classes that use traits it cannot resolve in the file. The reflected-XSS rule accepts scalar comparison results, ternaries that choose between literal values, and calls that resolve to built-in length or count functions.
 - `test-quality.private-reflection` stays quiet for reflection metadata checks and points at the first access, such as `setAccessible(true)` or `getValue()`.

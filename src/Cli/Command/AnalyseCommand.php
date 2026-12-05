@@ -18,7 +18,6 @@ use GruffPhp\Results\Diff\DiffFindingFilter;
 use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Diff\GitDiffProvider;
 use GruffPhp\Results\Diff\ChangedLineRange;
-use GruffPhp\Results\Diff\UnifiedDiffParser;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Results\Finding\Confidence;
 use GruffPhp\Results\Finding\Pillar;
@@ -288,7 +287,8 @@ final class AnalyseCommand extends Command
         $diagnostics   = [];
         $reviewDiff    = $this->buildDiffResult($projectRoot, $options->changeScope->diffVs, $diagnostics);
         $diff          = $this->buildChangedDiffResult($projectRoot, $options, $diagnostics);
-        $analysisPaths = $this->currentAnalysisPaths($projectRoot, $options, $reviewDiff, $diff);
+        $scopeRefused = $reviewDiff === null || $diff === null;
+        $analysisPaths = $scopeRefused ? null : $this->currentAnalysisPaths($projectRoot, $options, $reviewDiff, $diff);
         $discoverStart = hrtime(true);
 
         $ruleContext      = new RuleContext($projectRoot, $config);
@@ -309,7 +309,10 @@ final class AnalyseCommand extends Command
             $this->filterSourceDiagnostics($sources->diagnostics, $projectRoot, $options, $reviewDiff),
         );
         $filesDiscovered  = count($sources->discovery->files);
-        $diagnostics      = $this->withEmptyAnalysisDiagnostic($diagnostics, $filesDiscovered);
+        // A refused diff already explains the empty scan. An empty-project diagnostic would send the user looking in the wrong place.
+        if (!$scopeRefused) {
+            $diagnostics = $this->withEmptyAnalysisDiagnostic($diagnostics, $filesDiscovered);
+        }
 
         return $analysisRun + [
             'diagnostics' => $diagnostics,
@@ -333,7 +336,8 @@ final class AnalyseCommand extends Command
         $options = $setup->options;
         $findingSupport = new AnalysisFindingSupport();
         ['sources' => $sources, 'findings' => $findings, 'diagnostics' => $diagnostics, 'reviewDiff' => $reviewDiff, 'diff' => $diff] = $scan;
-        $mutationAnalysis = (new MutationAnalysisBuilder())->build(
+        $scopeRefused = $reviewDiff === null || $diff === null;
+        $mutationAnalysis = $scopeRefused ? null : (new MutationAnalysisBuilder())->build(
             $projectRoot,
             $options->mutation,
             $diagnostics,
@@ -361,7 +365,7 @@ final class AnalyseCommand extends Command
             findings:        $findings,
             diff:            $diff,
             diagnostics:     $diagnostics,
-            hasPartialScope: $options->changeScope->diffVs !== null && $options->changeScope->isChangedOnly,
+            hasPartialScope: $scopeRefused || ($options->changeScope->diffVs !== null && $options->changeScope->isChangedOnly),
             hasPathScope:    !$findingSupport->coversWholeProject($projectRoot, $options->paths),
         );
         $findings = $findingSupport->normalizeFindingPaths($findings, $options->pathsRelativeTo);
@@ -750,9 +754,8 @@ final class AnalyseCommand extends Command
                 return null;
             }
 
-            $parser = new UnifiedDiffParser();
             try {
-                $parser->assertStdinPatch($patch);
+                $parsed = (new GitDiffProvider())->parseStdinPatch($projectRoot, $patch);
             } catch (DiffException $exception) {
                 // Reached when `--diff -` receives text that is not a patch, such as an upstream error message piped in by mistake.
                 // That text cannot define the changed region, so the parser's reason becomes a changed-region diagnostic and the run refuses.
@@ -763,8 +766,6 @@ final class AnalyseCommand extends Command
 
                 return null;
             }
-
-            $parsed = $parser->parse($patch);
 
             return new DiffResult(
                 active:       true,

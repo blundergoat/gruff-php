@@ -190,17 +190,25 @@ final class ReflectedXssRule implements RuleInterface
 
         $owningFunction = $this->enclosingFunctionLike($printedValue);
         $statements     = $owningFunction instanceof FunctionLike ? ($owningFunction->getStmts() ?? []) : $analysisUnit->statements;
-        $taintedLocals  = $this->localsHoldingRawRequestData(array_values($statements), $owningFunction, $printedValue, $isJsonResponse);
-
-        // Without any tainted locals in scope, no variable reference can carry indirect request data.
-        if ($taintedLocals === []) {
-            return false;
-        }
-
-        // A local such as `$name = $_GET['name']; echo $name;` carries request data even with no superglobal in sight.
+        $hasInlineAssignment = (new NodeFinder())->findFirst($printedValue, SecurityNodeHelper::isTaintTrackedAssignment(...)) !== null;
+        $taintedLocals = $hasInlineAssignment ? [] : $this->localsHoldingRawRequestData(
+            array_values($statements), $owningFunction, $printedValue, $isJsonResponse, $printedValue->getStartFilePos(),
+        );
         foreach ($this->variableLeaves($printedValue) as $variable) {
-            // Flag when the output reads a tainted local without wrapping it in a recognized escaper or cast.
-            if (is_string($variable->name) && isset($taintedLocals[$variable->name]) && !$this->isMadeSafeBefore($variable, $printedValue, $isJsonResponse)) {
+            $parent = $variable->getAttribute('parent');
+            // An assignment target or safely encoded expression does not expose the raw request value through this output.
+            if (!is_string($variable->name) || ($parent instanceof Expr\Assign && $parent->var === $variable)
+                || $this->isMadeSafeBefore($variable, $printedValue, $isJsonResponse)) {
+                continue;
+            }
+            // An assignment inside the output expression can change which variables still contain request data at each read.
+            if ($hasInlineAssignment) {
+                $taintedLocals = $this->localsHoldingRawRequestData(
+                    array_values($statements), $owningFunction, $printedValue, $isJsonResponse, $variable->getStartFilePos(),
+                );
+            }
+            // Report a local variable only when it can still hold unescaped request data at the output site.
+            if (isset($taintedLocals[$variable->name])) {
                 return true;
             }
         }
@@ -216,11 +224,11 @@ final class ReflectedXssRule implements RuleInterface
      * @param Expr              $printedValue - Output expression that bounds the replay.
      * @param bool              $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
      *
+     * @param int $outputPosition - Byte position at which the output reads the variable.
      * @return array<string, true> - names of locals holding raw request data at the output; empty when none do
      */
-    private function localsHoldingRawRequestData(array $statements, ?FunctionLike $owningFunction, Expr $printedValue, bool $isJsonResponse): array
+    private function localsHoldingRawRequestData(array $statements, ?FunctionLike $owningFunction, Expr $printedValue, bool $isJsonResponse, int $outputPosition): array
     {
-        $outputPosition = $printedValue->getStartFilePos();
         // Without a source position the order of assignments is unknown, so no local is trusted as tainted.
         if ($outputPosition < 0) {
             return [];
@@ -234,11 +242,11 @@ final class ReflectedXssRule implements RuleInterface
             $statements,
             static fn(Node $candidate): bool => SecurityNodeHelper::isTaintTrackedAssignment($candidate)
                                                 && $candidate->getStartFilePos() >= 0
-                                                && $candidate->getStartFilePos() < $outputPosition,
+                                                && $candidate->getEndFilePos() < $outputPosition,
         );
         usort(
             $assignments,
-            static fn(Node $left, Node $right): int => $left->getStartFilePos() <=> $right->getStartFilePos(),
+            static fn(Node $left, Node $right): int => [$left->getEndFilePos(), -$left->getStartFilePos()] <=> [$right->getEndFilePos(), -$right->getStartFilePos()],
         );
 
         // Replay each write in source order, so the set reflects what the locals hold when the output runs.

@@ -23,6 +23,23 @@ use PHPUnit\Framework\TestCase;
  */
 final class ReflectedXssRuleTest extends TestCase
 {
+    /**
+     * Check nested writes and reads in output expressions against their evaluation order.
+     * @return void - Asserts the two raw outputs and the quiet scalar result.
+     */
+    public function testAssignmentsAreVisibleAfterTheirValuesAreEvaluated(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+$raw = $_GET['q'];
+$raw = strlen($copy = $raw);
+echo $copy;
+echo (($value = $_GET['x']) === '') ? 'empty' : $value;
+echo strlen($quiet = $_GET['length']);
+PHP);
+        self::assertSame([4, 5], array_column($findings, 'line'));
+    }
+
     /** Project root used to resolve fixtures. */
     private const PROJECT_ROOT = __DIR__ . '/../../..';
 

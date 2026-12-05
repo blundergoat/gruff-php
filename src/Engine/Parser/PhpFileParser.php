@@ -90,12 +90,13 @@ final readonly class PhpFileParser
         }
 
         $budgetDiagnostic = self::deepScanBudgetDiagnostic($file, $source, $deepScanBudget);
-        // Suppression-comment warnings are collected before parsing, so they also appear for over-budget and unparsable files.
-        $directiveDiagnostics = $this->unknownSuppressionDiagnostics($source);
         // Keep the file available for text rules and report that the configured limit skipped structural analysis.
         if ($budgetDiagnostic instanceof ParseDiagnostic) {
-            return new AnalysisUnit($file, $source, [], [], [$budgetDiagnostic, ...$directiveDiagnostics]);
+            $directivePrefix = $this->sourceThroughLastPossibleUnknownDirective($source);
+            return new AnalysisUnit($file, $source, [], [], [$budgetDiagnostic, ...$this->unknownSuppressionDiagnostics($directivePrefix)]);
         }
+
+        $directiveDiagnostics = $this->unknownSuppressionDiagnostics($source);
 
         try {
 
@@ -156,6 +157,42 @@ final readonly class PhpFileParser
     {
         // Match the marker and one supported directive before paying for tokenization.
         return preg_match('/\bgruff\s*:\s*disable(?:-next|-file)?\s*=/i', $source) === 1;
+    }
+
+    /**
+     * Limit native tokenization on oversized input to the last line that might produce a warning.
+     * @param string $source - Raw PHP including code, comments and literals.
+     * @return string - Source through the last candidate line. Empty when the catalogue is unavailable or no line needs tokenization.
+     */
+    private function sourceThroughLastPossibleUnknownDirective(string $source): string
+    {
+        // Without a rule catalogue there is no way to warn that an ID is unknown.
+        if ($this->registry === null) {
+            return '';
+        }
+        $offset = $lineEnd = $lastCandidateEnd = 0;
+        // Match directive prefixes separately so a second comment on the same line is also checked.
+        while (preg_match('/\bgruff\s*:\s*disable(?:-next|-file)?\s*=/i', $source, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            $offset = $match[0][1] + strlen($match[0][0]);
+            // Read the rest of this physical line so later directives on the same line keep their position.
+            if ($offset > $lineEnd) {
+                $lineEnd = $offset + strcspn($source, "\r\n", $offset);
+            }
+            // Leave long or ambiguous directive lists for the PHP lexer, which can distinguish a comment from a string.
+            if ($lineEnd - $offset > 1024) {
+                $lastCandidateEnd = $lineEnd;
+                continue;
+            }
+            // A single directive may name several rules, including one the user misspelled.
+            foreach (explode(',', substr($source, $offset, $lineEnd - $offset)) as $rawId) {
+                // Retain the source through this line so the lexer can confirm whether the candidate is a real suppression.
+                if (!$this->registry->has(trim($rawId))) {
+                    $lastCandidateEnd = $lineEnd;
+                    break;
+                }
+            }
+        }
+        return substr($source, 0, $lastCandidateEnd);
     }
 
     /**

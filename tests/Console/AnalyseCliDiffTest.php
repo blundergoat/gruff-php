@@ -15,6 +15,58 @@ use Symfony\Component\Process\Process;
 final class AnalyseCliDiffTest extends CliTestCase
 {
     /**
+     * A refused diff cannot resolve baseline entries, append scores or widen discovery.
+     * @return void - Asserts the failed scan has no discovered files or history changes.
+     */
+    public function testRefusedDiffLeavesHistoryAndReviewedStateAlone(): void
+    {
+        $tempDir = $this->tempDir();
+        try {
+            file_put_contents($tempDir . '/Example.php', "<?php\necho 1;\n");
+            $command = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--no-config', '--format=json', '--fail-on=none'];
+            $generate = new Process([...$command, '--generate-baseline=reviewed.json'], $tempDir);
+            $generate->mustRun();
+            $process = new Process([...$command, '--diff=staged', '--baseline=reviewed.json', '--history-file=history.json'], $tempDir);
+            $process->run();
+            self::assertSame(2, $process->getExitCode());
+            $report = $this->decodeJsonOutput($process);
+            self::assertIsArray($report['summary']);
+            self::assertIsArray($report['diagnostics']);
+            self::assertIsArray($report['baseline']);
+            self::assertSame(0, $report['summary']['discoveredFiles']);
+            self::assertSame(['changed-region'], array_column($report['diagnostics'], 'type'));
+            self::assertGreaterThan(0, $report['baseline']['entries']);
+            self::assertSame('not-evaluated-diff-scope', $report['baseline']['staleEvaluation']);
+            self::assertSame(0, $report['baseline']['resolvedFindings']);
+            self::assertFileDoesNotExist($tempDir . '/history.json');
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Check that discovering a project root above the launch directory still requires explicit range operands.
+     * @return void - Both commands reject line ranges with no matching file argument.
+     */
+    public function testImplicitLaunchDirectoryCannotSupplyRangeOperands(): void
+    {
+        $tempDir = $this->tempDir();
+        try {
+            file_put_contents($tempDir . '/composer.json', '{}');
+            mkdir($tempDir . '/src');
+            // Both commands must reject an implicit launch directory where an explicit changed-range operand is required.
+            foreach (['analyse', 'hook'] as $command) {
+                $process = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', $command, '--changed-ranges=1-5'], $tempDir . '/src');
+                $process->run();
+                self::assertSame(2, $process->getExitCode());
+                self::assertStringContainsString('--changed-ranges requires at least one file path.', $process->getOutput() . $process->getErrorOutput());
+            }
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
      * Verify analyse command reports non Git diff mode clearly.
      *
      * @return void - Asserts exit code 2, a changed-region error, and zero reported findings.
