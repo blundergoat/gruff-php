@@ -23,7 +23,7 @@ final readonly class GitDiffProvider
      * @param string $mode - Which change set to diff: staged, unstaged, working-tree, or a base ref such as main.
      *
      * @return DiffResult - Active diff metadata; base is null for local modes and the requested ref otherwise.
-     * @throws DiffException - When no working tree is found, a Git command fails, or the ref is unsafe.
+     * @throws DiffException - When no working tree is found, a Git command fails, the ref is unsafe, or a staged file also has unstaged edits.
      */
     public function changedLines(string $projectRoot, string $mode): DiffResult
     {
@@ -43,10 +43,16 @@ final readonly class GitDiffProvider
         $parsed      = (new UnifiedDiffParser())->parse($process->getOutput());
         $isLocalMode = in_array($mode, ['staged', 'unstaged', 'working-tree'], true);
 
-        // Working-tree mode includes non-ignored files created but not added to Git; plain git diff HEAD
-        // omits them, which could otherwise produce a falsely clean result for new code.
+        // Working-tree mode adds non-ignored files that are not yet added to Git.
+        // Plain git diff HEAD omits them, which would show new code as falsely clean.
         if ($mode === 'working-tree') {
             $this->appendUntrackedFiles($projectRoot, $parsed['files'], $parsed['lines']);
+        }
+
+        // Analysis reads files from disk, so a staged file with unstaged edits would be scanned on lines the staged ranges do not describe.
+        // The run stops with an error naming each such file instead of reporting a falsely clean result.
+        if ($mode === 'staged') {
+            $this->refuseUnstagedEdits($projectRoot, $parsed['files']);
         }
 
         // Local modes (staged/unstaged/working-tree) have no ref to name, so base stays null;
@@ -97,6 +103,40 @@ final readonly class GitDiffProvider
 
         sort($changedFiles, SORT_STRING);
         ksort($changedLines, SORT_STRING);
+    }
+
+    /**
+     * Refuses a staged diff when any staged file also differs between the index and the working tree.
+     * An unstaged edit to a file that is not staged blocks nothing.
+     *
+     * @param string $projectRoot - Working directory for Git's unstaged-file listing.
+     * @param list<string> $stagedFiles - Paths the staged diff changed, named as Git names them.
+     *
+     * @return void - Returns normally when no staged file has unstaged edits.
+     * @throws DiffException - When Git cannot list unstaged files, or when a staged file also has unstaged edits; the message names each such file.
+     */
+    private function refuseUnstagedEdits(string $projectRoot, array $stagedFiles): void
+    {
+        $process = new Process(['git', 'diff', '--name-only', '-z'], $projectRoot);
+        $process->run();
+
+        // Without the unstaged list the overlap cannot be ruled out, so stop rather than risk a falsely clean scan.
+        if (!$process->isSuccessful()) {
+            throw new DiffException(trim($process->getErrorOutput()) !== ''
+                                        ? trim($process->getErrorOutput())
+                                        : 'Unable to list unstaged files for staged diff mode.');
+        }
+
+        $unstagedFiles = explode("\0", $process->getOutput());
+        $diverged      = array_values(array_intersect($stagedFiles, $unstagedFiles));
+        sort($diverged, SORT_STRING);
+
+        if ($diverged !== []) {
+            throw new DiffException(sprintf(
+                'Staged diff cannot be checked against working-tree files because %s also has unstaged edits; stage or stash unstaged changes, or use --diff working-tree.',
+                implode(', ', $diverged),
+            ));
+        }
     }
 
     /**

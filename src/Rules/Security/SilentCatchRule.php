@@ -150,7 +150,7 @@ final class SilentCatchRule implements RuleInterface
             // Collect every attached comment because one catch body may split its explanation across several comments.
             foreach ($placeholder->getComments() as $comment) {
                 // Process block-comment lines separately so disabled code does not hide explanatory prose on another line.
-                foreach (preg_split('/\R/', $comment->getText()) ?: [] as $commentLine) {
+                foreach (preg_split('/\r?\n/', $comment->getText()) ?: [] as $commentLine) {
                     // Ignore comment syntax so only the catch's explanatory words influence the heuristic.
                     $text = trim((string) preg_replace('~^\s*(?://+|#+|/\*+|\*+/?)|\*+/\s*$~', '', $commentLine));
                     // Ignore blank lines and disabled code ending in a semicolon or brace because they do not explain the silence.

@@ -221,6 +221,187 @@ PATCH
     }
 
     /**
+     * Verify analyse refuses stdin text that is not a patch, such as an upstream command's error message.
+     *
+     * @return void - Asserts exit code 2, one changed-region diagnostic, and no findings.
+     * @throws JsonException - If decoding the CLI JSON report fails.
+     */
+    public function testAnalyseCommandRefusesStdinThatIsNotAPatch(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            file_put_contents($tempDir . '/Example.php', $this->changedRegionSource());
+
+            $process = $this->stdinDiffProcess($tempDir, 'analyse', "upstream patch unavailable\n");
+            $process->run();
+
+            self::assertSame(2, $process->getExitCode(), $process->getErrorOutput());
+            $report = $this->decodeJsonOutput($process);
+            self::assertIsArray($report['diagnostics']);
+            self::assertSame(['changed-region'], array_column($report['diagnostics'], 'type'));
+            self::assertSame([], $report['findings']);
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify an empty patch and a rename-only patch on stdin stay valid input.
+     *
+     * @return void - Asserts exit code 0, stdin diff mode, and no changed-region diagnostic for each patch.
+     * @throws JsonException - If decoding the CLI JSON report fails.
+     */
+    public function testAnalyseCommandAcceptsEmptyAndRenameOnlyStdinPatches(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            file_put_contents($tempDir . '/Example.php', $this->changedRegionSource());
+            $renameOnly = "diff --git a/Old.php b/Example.php\nsimilarity index 100%\nrename from Old.php\nrename to Example.php\n";
+
+            // A clean git diff prints nothing, and a pure rename carries no hunk; neither is a failed upstream command.
+            foreach (['empty' => '', 'rename-only' => $renameOnly] as $case => $patch) {
+                $process = $this->stdinDiffProcess($tempDir, 'analyse', $patch);
+                $process->run();
+
+                self::assertSame(0, $process->getExitCode(), $case . ': ' . $process->getErrorOutput());
+                $report = $this->decodeJsonOutput($process);
+                $diff   = $report['diff'] ?? null;
+                self::assertIsArray($diff, $case);
+                self::assertSame('stdin', $diff['mode'] ?? null, $case);
+                self::assertIsArray($report['diagnostics'], $case);
+                self::assertNotContains('changed-region', array_column($report['diagnostics'], 'type'), $case);
+            }
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify a patch whose path holds a UTF-8 character containing byte 0x85, such as `ą`, stays valid stdin input.
+     *
+     * @return void - Asserts exit code 0, stdin diff mode, and no changed-region diagnostic.
+     * @throws JsonException - If decoding the CLI JSON report fails.
+     */
+    public function testAnalyseCommandAcceptsStdinPatchWithNonAsciiPath(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            file_put_contents($tempDir . '/Example.php', $this->changedRegionSource());
+            $patch = "diff --git a/\u{105}.php b/\u{105}.php\n--- a/\u{105}.php\n+++ b/\u{105}.php\n@@ -1,0 +2,1 @@\n+// note\n";
+
+            $process = $this->stdinDiffProcess($tempDir, 'analyse', $patch);
+            $process->run();
+
+            self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+            $report = $this->decodeJsonOutput($process);
+            $diff   = $report['diff'] ?? null;
+            self::assertIsArray($diff);
+            self::assertSame('stdin', $diff['mode'] ?? null);
+            self::assertIsArray($report['diagnostics']);
+            self::assertNotContains('changed-region', array_column($report['diagnostics'], 'type'));
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify a piped patch keeps its UTF-8 file and source line through changed-region filtering.
+     *
+     * @return void - Asserts exit code 0 and one finding on Wąż.php at line 2.
+     * @throws JsonException - If the report is not JSON.
+     */
+    public function testPipedPatchKeepsTheAccentedPathAndFinding(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            $file  = 'Wąż.php';
+            $line  = '$length = @strlen("ą");';
+            $patch = "--- a/$file\n+++ b/$file\n@@ -1,0 +2,1 @@\n+$line\n";
+            file_put_contents($tempDir . '/' . $file, "<?php\n$line\n");
+            $process = new Process([
+                PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse',
+                '--no-config', '--no-baseline', '--format=json', '--fail-on=none',
+                '--include-rule=security.error-suppression', '--diff=-', '.',
+            ], $tempDir, null, $patch);
+            $process->run();
+
+            self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+            $findings = $this->findingRows($this->decodeJsonOutput($process));
+            self::assertSame([$file], array_column($findings, 'file'));
+            self::assertSame([2], array_column($findings, 'line'));
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify `hook --diff -` takes the dash as the diff value and reads stdin, matching the findings of `hook --diff=-`.
+     *
+     * @return void - Asserts exit code 0 for both spellings, identical findings, and one finding at line 2.
+     * @throws JsonException - If the report is not JSON.
+     */
+    public function testHookConsumesTheDashAsADiffValue(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            $line = '$length = @strlen("ą");';
+            file_put_contents($tempDir . '/Example.php', "<?php\n$line\n");
+            $patch = "--- a/Example.php\n+++ b/Example.php\n@@ -1,0 +2,1 @@\n+$line\n";
+            $results = [];
+            foreach ([['--diff=-'], ['--diff', '-']] as $diffFlags) {
+                $process = new Process([
+                    PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook',
+                    '--no-config', '--include-rule=security.error-suppression', ...$diffFlags,
+                ], $tempDir, null, $patch);
+                $process->run();
+
+                self::assertSame(0, $process->getExitCode(), $process->getOutput());
+                $report = $this->decodeJsonOutput($process);
+                $results[] = $this->findingRows($report);
+            }
+            self::assertSame($results[0], $results[1]);
+            self::assertSame([2], array_column($results[1], 'line'));
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify the hook refuses stdin text that is not a patch with the family's fatal changed-region diagnostic.
+     *
+     * @return void - Asserts exit code 2, one fatal changed-region diagnostic, and no findings.
+     * @throws JsonException - If decoding the hook JSON payload fails.
+     */
+    public function testHookRefusesStdinThatIsNotAPatch(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            file_put_contents($tempDir . '/Example.php', $this->changedRegionSource());
+
+            $process = $this->stdinDiffProcess($tempDir, 'hook', "upstream patch unavailable\n");
+            $process->run();
+
+            self::assertSame(2, $process->getExitCode(), $process->getErrorOutput());
+            $payload = $this->decodeJsonOutput($process);
+            self::assertIsArray($payload['diagnostics']);
+            self::assertSame(['changed-region'], array_column($payload['diagnostics'], 'type'));
+            self::assertSame(['fatal'], array_column($payload['diagnostics'], 'severity'));
+            $messages = array_column($payload['diagnostics'], 'message');
+            self::assertIsString($messages[0] ?? null);
+            self::assertStringContainsString('did not contain a unified diff', $messages[0]);
+            self::assertSame([], $payload['findings']);
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
      * Verify changed-ranges accounting reconciles with full-file intra-file findings.
      *
      * @return void - Asserts two full-scan findings equal one retained finding plus one suppressed finding.
@@ -549,6 +730,29 @@ PATCH
         self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
 
         return $this->decodeJsonOutput($process);
+    }
+
+    /**
+     * Build an analyse or hook process over the fixture's Example.php that reads its patch from stdin.
+     *
+     * @param string $workingDirectory - Project root to run the command in.
+     * @param string $command          - `analyse` or `hook`.
+     * @param string $patch            - Text piped to the command.
+     *
+     * @return Process - The unstarted process with its stdin set.
+     */
+    private function stdinDiffProcess(string $workingDirectory, string $command, string $patch): Process
+    {
+        $arguments = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', $command, 'Example.php', '--diff=-', '--no-config'];
+        // Analyse prints text by default, and its exit must not depend on the fixture's findings.
+        if ($command === 'analyse') {
+            $arguments = array_merge($arguments, ['--format', 'json', '--fail-on', 'none']);
+        }
+
+        $process = new Process($arguments, $workingDirectory);
+        $process->setInput($patch);
+
+        return $process;
     }
 
     /**

@@ -4,6 +4,7 @@
 declare(strict_types=1);
 
 use GruffPhp\Cli\Application;
+use Symfony\Component\Console\Input\ArgvInput;
 
 $composerAutoloadPath = $GLOBALS['_composer_autoload_path'] ?? null;
 $autoloadCandidates   = [
@@ -16,7 +17,16 @@ foreach ($autoloadCandidates as $autoloadPath) {
     if (is_string($autoloadPath) && is_file($autoloadPath)) {
         require $autoloadPath;
 
-        exit((new Application())->run());
+        $arguments = $_SERVER['argv'] ?? [];
+        // Symfony reads a standalone "-" as an operand even though --diff accepts a value, so `--diff -` would lose its stdin patch.
+        // Join only that adjacent flag and value, and stop at the "--" end-of-options marker so later arguments stay untouched.
+        for ($index = 1; $index < count($arguments) && $arguments[$index] !== '--'; $index++) {
+            if ($arguments[$index] === '--diff' && ($arguments[$index + 1] ?? null) === '-') {
+                array_splice($arguments, $index, 2, ['--diff=-']);
+            }
+        }
+
+        exit((new Application())->run(new ArgvInput($arguments)));
     }
 }
 

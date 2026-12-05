@@ -265,6 +265,17 @@ final class TestQualityNodeHelper
         }
 
 
+        return self::isPestExpectation($name);
+    }
+
+    /**
+     * Recognizes Pest assertion methods by their normalized names.
+     *
+     * @param string $name - Lowercase call name from callName().
+     * @return bool - True for a supported Pest expectation.
+     */
+    private static function isPestExpectation(string $name): bool
+    {
         return in_array($name, [
             'tobe',
             'tobearray',

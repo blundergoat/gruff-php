@@ -46,6 +46,102 @@ final class ReflectedXssRuleTest extends TestCase
     }
 
     /**
+     * Verifies that echoing a comparison, literal choice or length of request data is quiet.
+     * Raw values that reach echo through a ternary, ?: or a conditional overwrite still report.
+     *
+     * @return void - Asserts findings on lines 8, 9 and 13, and on line 7 of the aliased-length case.
+     */
+    public function testScalarResultsPreserveRawValueFindings(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+namespace Fixture;
+$raw = $_GET['value'];
+$comparison = $raw === '';
+$literalChoice = $raw === '' ? 'empty' : 'present';
+$length = \strlen($raw);
+echo $comparison, $literalChoice, $length, \count($_GET);
+echo $comparison ? $raw : 'fixed';
+echo $raw ?: 'fixed';
+if ($enabled) {
+    $raw = \strlen($raw);
+}
+echo $raw;
+PHP);
+
+        $lines = array_column($findings, 'line');
+        sort($lines);
+        self::assertSame([8, 9, 13], $lines);
+
+        $aliased = $this->findingsForSource(<<<'PHP'
+<?php
+$raw = $_GET['value'];
+$length = strlen($raw);
+if ($enabled) {
+    $raw = $length;
+}
+echo $raw;
+PHP);
+
+        self::assertSame([7], array_column($aliased, 'line'));
+    }
+
+    /**
+     * Verifies that request data echoed through a userland strlen() or an import aliased as count() still reports.
+     * Calls that resolve to the global strlen(), by leading backslash or use-function alias, stay quiet.
+     *
+     * @return void - Asserts findings only on lines 6 and 7.
+     */
+    public function testUserlandLengthFunctionsStillCarryRequestData(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+namespace Fixture;
+use function Other\identity as count;
+use function strlen as globalLength;
+function strlen(string $value): string { return $value; }
+echo strlen($_GET['value']);
+echo count($_GET['value']);
+echo \strlen($_GET['value']);
+echo globalLength($_GET['value']);
+PHP);
+
+        self::assertSame([6, 7], array_column($findings, 'line'));
+    }
+
+    /**
+     * Verifies that an unqualified strlen() call inside a namespace still reports request data.
+     * PHP may resolve it to a namespaced function declared in another file.
+     *
+     * @return void - Asserts one finding on line 3.
+     */
+    public function testUnqualifiedNamespacedLengthCallRetainsFinding(): void
+    {
+        $findings = $this->findingsForSource("<?php\nnamespace Fixture;\necho strlen(\$_GET['value']);\n");
+
+        self::assertSame([3], array_column($findings, 'line'));
+    }
+
+    /**
+     * Verifies that a goto skipping a later strlen() overwrite still reports the raw request value it echoes.
+     *
+     * @return void - Asserts one finding on line 6.
+     */
+    public function testJumpPreservesTheEarlierRawValue(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+$value = $_GET['value'];
+if ($enabled) { goto print_value; }
+$value = strlen($value);
+print_value:
+echo $value;
+PHP);
+
+        self::assertSame([6], array_column($findings, 'line'));
+    }
+
+    /**
      * Verify finding classifications and recognised sink names in the reflected-XSS fixture.
      *
      * @return void - Asserts six warnings with security pillar, medium confidence and allowed sink labels.
@@ -371,7 +467,7 @@ PHP);
         file_put_contents($path, $source);
 
         try {
-            $unit     = (new PhpFileParser())->parse(new SourceFile($path, 'inline.php', SourceFile::TYPE_PHP));
+            $unit = (new PhpFileParser())->parse(new SourceFile($path, 'inline.php', SourceFile::TYPE_PHP));
             $registry = RuleRegistry::defaults();
             $findings = $registry->analyse([$unit], new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry($registry)));
 

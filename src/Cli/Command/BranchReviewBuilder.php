@@ -15,6 +15,7 @@ use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Finding\DeclarationInventory;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Results\Review\BranchReviewComparator;
 use GruffPhp\Results\Review\BranchReviewResult;
 use GruffPhp\Results\Review\GitArchiveSnapshot;
@@ -96,32 +97,7 @@ final readonly class BranchReviewBuilder
         // Snapshot or diff failures become diagnostics rather than aborting the ordinary scan.
         try {
             $baseRoot     = $gitArchiveSnapshot->create($projectRoot, $options->changeScope->diffVs, $baseSnapshotPaths);
-            $basePaths    = (new AnalysisFindingSupport())->existingSnapshotPaths($baseRoot, $baseAnalysisPaths);
-            $baseFindings = [];
-            $baseFiles    = [];
-
-
-            // Only parse and analyse the base snapshot when at least one requested path existed at the base ref.
-            if ($basePaths !== []) {
-                $baseSources = (new AnalysisSourceLoader())->load(
-                    $baseRoot,
-                    $basePaths,
-                    $options->shouldIncludeIgnored,
-                    $config->ignoredPathPatterns(),
-                    $config->deepScanBudget(),
-                );
-                $baseRegistry            = RuleRegistry::defaults();
-                $baseProjectContextUnits = $shouldLoadProjectContext
-                    ? $this->baseProjectContextUnits($baseRoot, $options, $config)
-                    : $baseSources->analysisUnits;
-                $baseFindings = $baseRegistry->analyse($baseSources->analysisUnits, new RuleContext($baseRoot, $config), $baseProjectContextUnits);
-                $baseFindings = (new AnalysisFindingSupport())->filterProjectRuleFindingsToFiles(
-                    $baseFindings,
-                    $baseRegistry->enabledProjectRuleIds($config),
-                    $baseSources->displayPaths(),
-                );
-                $baseFiles = $baseSources->discovery->files;
-            }
+            [$baseFindings, $baseFiles] = $this->scanBaseSnapshot($baseRoot, $baseAnalysisPaths, $options, $config, $shouldLoadProjectContext);
 
             // Apply the same suppression rules to both trees so existing suppressed findings do not appear as removed.
 
@@ -136,24 +112,7 @@ final readonly class BranchReviewBuilder
                 $baseFindings = (new AnalysisFindingSupport())->filterFindingsToChangedFiles($baseFindings, $reviewDiff->changedFiles);
             }
 
-            // An existing baseline hides accepted debt from the base side too, keeping the user's comparison symmetric.
-            if ($options->baseline->baselinePath !== null && $options->baseline->generateBaselinePath === null) {
-                try {
-                    $baseFindings = (new BaselineApplication())->filterExisting(
-                        $projectRoot,
-                        $options->baseline->baselinePath,
-                        $baseFindings,
-                        DeclarationInventory::forFindings($baseRoot, $baseFindings),
-                    );
-                } catch (BaselineException $exception) {
-                    // If baseline filtering fails, report the error and compare the unfiltered base findings.
-                    $diagnostics[] = new RunDiagnostic(
-                        type:    'baseline-error',
-                        message: $exception->getMessage(),
-                        path:    $options->baseline->baselinePath,
-                    );
-                }
-            }
+            $baseFindings = $this->filterBaseBaseline($baseFindings, $options, $projectRoot, $baseRoot, $diagnostics);
 
             $baseFindings     = (new AnalysisFindingSupport())->normalizeFindingPaths($baseFindings, $options->pathsRelativeTo);
             $baseScorePillars = $registry->enabledStaticPillars($config, $options->profileScorePillars());
@@ -182,6 +141,94 @@ final readonly class BranchReviewBuilder
                 $gitArchiveSnapshot->remove($baseRoot);
             }
         }
+    }
+
+    /**
+     * Filters the base findings through the user's baseline file, so both sides of the branch review hide the same accepted debt.
+     *
+     * @param list<Finding> $baseFindings - Base snapshot findings before the baseline.
+     * @param AnalyseCommandOptions $options - Supplies the baseline path and whether this run generates a new baseline instead.
+     * @param string $projectRoot - Current root used to resolve the baseline.
+     * @param string $baseRoot - Snapshot root used for finding identities.
+     * @param list<RunDiagnostic> $diagnostics - Receives any baseline error by reference.
+     *
+     * @return list<Finding> - Base findings minus baselined ones; unchanged when no baseline applies or applying it fails.
+     */
+    private function filterBaseBaseline(
+        array $baseFindings,
+        AnalyseCommandOptions $options,
+        string $projectRoot,
+        string $baseRoot,
+        array &$diagnostics,
+    ): array {
+        // An existing baseline hides accepted debt from the base side too, keeping the user's comparison symmetric.
+        if ($options->baseline->baselinePath !== null && $options->baseline->generateBaselinePath === null) {
+            try {
+                $baseFindings = (new BaselineApplication())->filterExisting(
+                    $projectRoot,
+                    $options->baseline->baselinePath,
+                    $baseFindings,
+                    DeclarationInventory::forFindings($baseRoot, $baseFindings),
+                );
+            } catch (BaselineException $exception) {
+                // If baseline filtering fails, report the error and compare the unfiltered base findings.
+                $diagnostics[] = new RunDiagnostic(
+                    type:    'baseline-error',
+                    message: $exception->getMessage(),
+                    path:    $options->baseline->baselinePath,
+                );
+            }
+        }
+
+        return $baseFindings;
+    }
+
+    /**
+     * Scans the requested paths that still exist at the base ref, using the same config as the current tree.
+     *
+     * @param string $baseRoot - Temporary snapshot directory.
+     * @param list<string> $baseAnalysisPaths - Requested paths, some of which may not exist in the snapshot.
+     * @param AnalyseCommandOptions $options - Supplies ignore behavior and project context settings.
+     * @param AnalysisConfig $config - Config shared by both sides.
+     * @param bool $shouldLoadProjectContext - Whether cross-file rules need units beyond the analysis targets.
+     *
+     * @return array{list<Finding>, list<SourceFile>} - Base findings and files for the suppression pass.
+     */
+    private function scanBaseSnapshot(
+        string $baseRoot,
+        array $baseAnalysisPaths,
+        AnalyseCommandOptions $options,
+        AnalysisConfig $config,
+        bool $shouldLoadProjectContext,
+    ): array {
+        $basePaths    = (new AnalysisFindingSupport())->existingSnapshotPaths($baseRoot, $baseAnalysisPaths);
+        $baseFindings = [];
+        $baseFiles    = [];
+
+
+        // Only parse and analyse the base snapshot when at least one requested path existed at the base ref.
+        if ($basePaths !== []) {
+            $baseSources = (new AnalysisSourceLoader())->load(
+                $baseRoot,
+                $basePaths,
+                $options->shouldIncludeIgnored,
+                $config->ignoredPathPatterns(),
+                $config->deepScanBudget(),
+            );
+            $baseRegistry            = RuleRegistry::defaults();
+            $baseProjectContextUnits = $shouldLoadProjectContext
+                ? $this->baseProjectContextUnits($baseRoot, $options, $config)
+                : $baseSources->analysisUnits;
+            $baseFindings = $baseRegistry->analyse($baseSources->analysisUnits, new RuleContext($baseRoot, $config), $baseProjectContextUnits);
+            $baseFindings = (new AnalysisFindingSupport())->filterProjectRuleFindingsToFiles(
+                $baseFindings,
+                $baseRegistry->enabledProjectRuleIds($config),
+                $baseSources->displayPaths(),
+            );
+            $baseFiles = $baseSources->discovery->files;
+        }
+
+        return [$baseFindings, $baseFiles];
     }
 
     /**

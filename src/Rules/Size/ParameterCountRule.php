@@ -88,35 +88,7 @@ final readonly class ParameterCountRule implements RuleInterface
                     continue;
                 }
 
-                $symbol = $this->resolveSymbol($node);
-                $band   = LimitBand::of($paramCount, $promotedCeiling);
-
-                $findings[] = new Finding(
-                    ruleId:  $definition->id,
-                    message: sprintf(
-                        'Promoted value-object constructor %s has %d parameters, above the value-object ceiling of %d.',
-                        $symbol,
-                        $paramCount,
-                        $promotedCeiling,
-                    ),
-                    filePath:         $analysisUnit->file->displayPath,
-                    line:             $node->getStartLine(),
-                    severity:         Severity::Advisory,
-                    pillar:           $definition->pillar,
-                    tier:             $definition->tier,
-                    confidence:       $definition->confidence,
-                    endLine:          $node->getEndLine() > 0 ? $node->getEndLine() : null,
-                    symbol:           $symbol,
-                    remediation:      LimitBand::advice($band, LimitBand::LOWER_PARAMETER, 'Split the value object, or group related parameters into nested value objects.'),
-                    secondaryPillars: $definition->secondaryPillars,
-                    metadata:         [
-                        'parameters' => $paramCount,
-                        'promotedConstructorMaxParameters' => $promotedCeiling,
-                        'findingKind' => 'promoted-ctor-ceiling',
-                        'thresholdType' => Severity::Advisory->value,
-                        LimitBand::KEY => $band,
-                    ],
-                );
+                $findings[] = $this->promotedConstructorFinding($node, $definition, $analysisUnit->file->displayPath, $paramCount, $promotedCeiling);
 
                 continue;
             }
@@ -176,6 +148,50 @@ final readonly class ParameterCountRule implements RuleInterface
         }
 
         return $findings;
+    }
+
+    /**
+     * Builds the advisory finding for a promoted value-object constructor whose parameter count is above the value-object ceiling.
+     *
+     * @param ClassMethod $node - Constructor above the configured ceiling.
+     * @param RuleDefinition $definition - Metadata shared with other parameter count findings.
+     * @param string $path - Display path for the finding.
+     * @param int $paramCount - Declared parameter count shown in the message and metadata.
+     * @param int $promotedCeiling - Configured value-object ceiling.
+     *
+     * @return Finding - Advisory for the constructor and its measured count.
+     */
+    private function promotedConstructorFinding(ClassMethod $node, RuleDefinition $definition, string $path, int $paramCount, int $promotedCeiling): Finding
+    {
+        $symbol = $this->resolveSymbol($node);
+        $band   = LimitBand::of($paramCount, $promotedCeiling);
+
+        return new Finding(
+            ruleId:  $definition->id,
+            message: sprintf(
+                'Promoted value-object constructor %s has %d parameters, above the value-object ceiling of %d.',
+                $symbol,
+                $paramCount,
+                $promotedCeiling,
+            ),
+            filePath:         $path,
+            line:             $node->getStartLine(),
+            severity:         Severity::Advisory,
+            pillar:           $definition->pillar,
+            tier:             $definition->tier,
+            confidence:       $definition->confidence,
+            endLine:          $node->getEndLine() > 0 ? $node->getEndLine() : null,
+            symbol:           $symbol,
+            remediation:      LimitBand::advice($band, LimitBand::LOWER_PARAMETER, 'Split the value object, or group related parameters into nested value objects.'),
+            secondaryPillars: $definition->secondaryPillars,
+            metadata:         [
+                'parameters' => $paramCount,
+                'promotedConstructorMaxParameters' => $promotedCeiling,
+                'findingKind' => 'promoted-ctor-ceiling',
+                'thresholdType' => Severity::Advisory->value,
+                LimitBand::KEY => $band,
+            ],
+        );
     }
 
     /**

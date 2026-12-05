@@ -23,15 +23,13 @@ use PhpParser\Node\Stmt\Trait_;
 use PhpParser\NodeFinder;
 
 /**
- * Flags a private class constant that nothing inside its own class ever reads, so the user can delete
- * genuinely dead declarations.
+ * Reports a private class constant that nothing in its own class, trait or enum reads, so the user can delete dead declarations.
  *
- * Runs per file: for each class, trait, or enum it collects the private constants and every in-scope
- * `self::`/`static::`/`$this::`/`ClassName::` fetch, then reports any private constant whose name is
- * never read. A dynamic fetch it cannot resolve (`self::{$name}`) makes every constant ambiguous, so
- * the whole class is skipped to keep findings high-confidence.
+ * Runs once per analysed file. A read counts when it sits in the declaring body or in a trait that body uses, declared in the same file.
+ * Used traits are followed through their own trait uses.
+ * A dynamic fetch such as `self::{$name}`, or a used trait that is missing from the file or declared twice, leaves the class unreported.
  */
-final readonly class UnusedPrivateConstantRule implements RuleInterface
+final class UnusedPrivateConstantRule implements RuleInterface
 {
     /**
      * Stable rule identifier for unused private constant findings.
@@ -57,51 +55,109 @@ final readonly class UnusedPrivateConstantRule implements RuleInterface
     }
 
     /**
-     * Reports each private constant that no in-scope read reaches, class by class.
+     * Reports each private constant that no read reaches in its own class, trait or enum, or in the same-file traits it uses.
      *
-     * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
-     * @param RuleContext  $ruleContext - Unused; the rule interface requires it, and this rule reads no options or project root.
+     * @param AnalysisUnit $analysisUnit - Parsed file containing the declarations and reads.
+     * @param RuleContext $ruleContext - Unused because the rule has no options.
      *
-     * @return list<Finding> - one finding per private constant unreferenced in its class-like; empty when none are dead.
+     * @return list<Finding> - One finding per unread private constant; a class with a dynamic fetch or unresolved trait reports none.
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
+        // Index this file's traits by lowercase name; a name declared twice maps to null, so classes using it go unreported.
+        $traits = [];
+        foreach (NodeIndex::nodesOf($analysisUnit, Trait_::class) as $trait) {
+            $name = $trait->namespacedName ?? $trait->name;
+            if ($name !== null) {
+                $key = $name->toLowerString();
+                $traits[$key] = array_key_exists($key, $traits) ? null : $trait;
+            }
+        }
+
         $definition = $this->definition();
-        $nodeFinder = new NodeFinder();
-        $classLikes = NodeIndex::nodesOfAny($analysisUnit, [Class_::class, Trait_::class, Enum_::class]);
-
         $findings = [];
+        foreach (NodeIndex::nodesOfAny($analysisUnit, [Class_::class, Trait_::class, Enum_::class]) as $classLike) {
+            if (!$classLike instanceof Class_ && !$classLike instanceof Trait_ && !$classLike instanceof Enum_) {
+                continue;
+            }
 
-
-        foreach ($classLikes as $classLike) {
-            /** @var Class_|Trait_|Enum_ $classLike - Class, trait, or enum selected by NodeIndex. */
             $privateConstants = $this->privateConstants($classLike);
-
-
             if ($privateConstants === []) {
                 continue;
             }
 
-            $usage = $this->constantUsage($nodeFinder, $classLike);
-
-            // A dynamic fetch we cannot resolve makes every constant ambiguous, so skip the whole class.
+            $usage = $this->constantUsage($classLike, $this->ownClassName($classLike));
+            // A dynamic fetch such as `self::{$name}` could read any constant, so the class reports nothing.
             if ($usage['hasDynamicReference']) {
                 continue;
             }
 
-            $findings = array_merge(
-                $findings,
-                $this->findingsForUnusedConstants(
-                    analysisUnit:      $analysisUnit,
-                    definition:        $definition,
-                    classLike:         $classLike,
-                    privateConstants:  $privateConstants,
-                    referencedNames:   $usage['referencedNames'],
-                ),
-            );
+            // Reads in used traits count too; a used trait that is missing, duplicated or holds a dynamic fetch leaves the class unreported.
+            $traitReads = $this->traitReads($this->usedTraits($classLike), $traits);
+            if ($traitReads !== null) {
+                array_push($findings, ...$this->findingsForUnusedConstants(
+                    $analysisUnit, $definition, $classLike, $privateConstants, $usage['referencedNames'] + $traitReads,
+                ));
+            }
         }
 
         return $findings;
+    }
+
+    /**
+     * Collects the constant names read inside the used traits, following traits that use further traits.
+     *
+     * @param list<string> $pending - Lowercase qualified names of the traits the class uses directly.
+     * @param array<string, Trait_|null> $traits - Traits declared in the file; null marks a name declared twice.
+     *
+     * @return array<string, true>|null - Constants read by these traits; null when a trait is missing, duplicated or holds a dynamic fetch.
+     */
+    private function traitReads(array $pending, array $traits): ?array
+    {
+        $visited = [];
+        $reads = [];
+        while ($pending !== []) {
+            $name = array_pop($pending);
+            // Read each trait once, which also stops a cycle of traits using each other from looping forever.
+            if (isset($visited[$name])) {
+                continue;
+            }
+            $visited[$name] = true;
+            $trait = $traits[$name] ?? null;
+            // A trait declared in another file, or twice in this one, cannot be read here, so the class stays unreported.
+            if ($trait === null) {
+                return null;
+            }
+
+            $usage = $this->constantUsage($trait, null);
+            if ($usage['hasDynamicReference']) {
+                return null;
+            }
+            $reads += $usage['referencedNames'];
+            array_push($pending, ...$this->usedTraits($trait));
+        }
+
+        return $reads;
+    }
+
+    /**
+     * Lists the traits a class, trait or enum pulls in with `use`, as resolved names for lookup in this file's trait index.
+     *
+     * @param Class_|Trait_|Enum_ $classLike - Owner of the trait uses.
+     *
+     * @return list<string> - Lowercase qualified trait names.
+     */
+    private function usedTraits(Class_|Trait_|Enum_ $classLike): array
+    {
+        $traits = [];
+        foreach ($classLike->getTraitUses() as $use) {
+            foreach ($use->traits as $name) {
+                $resolved = $name->getAttribute('resolvedName', $name);
+                $traits[] = strtolower($resolved instanceof Node\Name ? $resolved->toString() : $name->toString());
+            }
+        }
+
+        return $traits;
     }
 
     /**
@@ -134,22 +190,21 @@ final readonly class UnusedPrivateConstantRule implements RuleInterface
     /**
      * Collects literal own-class constant names read in scope and whether a dynamic fetch blocks precise findings.
      *
-     * @param NodeFinder          $nodeFinder - Walks the class-like body for constant fetches.
-     * @param Class_|Trait_|Enum_ $classLike - Owner whose private constants are being checked.
+     * @param Class_|Trait_|Enum_ $classLike - Declaration whose constant fetches are checked.
+     * @param string|null $ownClassName - Name for explicit own-class fetches, or null when summarizing an imported trait.
      *
      * @return array{referencedNames: array<string, true>, hasDynamicReference: bool} - Own-class names; true when a dynamic name blocks findings.
      */
-    private function constantUsage(NodeFinder $nodeFinder, Class_|Trait_|Enum_ $classLike): array
+    private function constantUsage(Class_|Trait_|Enum_ $classLike, ?string $ownClassName): array
     {
         $referencedNames      = [];
         $hasDynamicReference  = false;
-        $allNodes             = $nodeFinder->find($classLike->stmts, static fn(): bool => true);
-        $ownClassName         = $this->ownClassName($classLike);
+        $allNodes             = (new NodeFinder())->findInstanceOf($classLike->stmts, Expr\ClassConstFetch::class);
 
 
         foreach ($allNodes as $node) {
             // Only a fetch targeting this same class counts as an in-scope read.
-            if (!$node instanceof Expr\ClassConstFetch || !$this->refersToOwnClass($node->class, $ownClassName)) {
+            if (!$this->refersToOwnClass($node->class, $ownClassName)) {
                 continue;
             }
 
@@ -200,7 +255,7 @@ final readonly class UnusedPrivateConstantRule implements RuleInterface
      * @param array<string, Node\Const_>  $privateConstants - Private constants declared directly on the class-like.
      * @param array<string, true>         $referencedNames - Literal private-constant names read in scope.
      *
-     * @return list<Finding> - one finding per private constant whose name never appears in $referencedNames; empty when all are used.
+     * @return list<Finding> - Findings for unread private constants.
      */
     private function findingsForUnusedConstants(
         AnalysisUnit        $analysisUnit,

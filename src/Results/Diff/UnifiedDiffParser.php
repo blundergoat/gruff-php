@@ -6,8 +6,10 @@ namespace GruffPhp\Results\Diff;
 
 /**
  * Parses unified diff text into changed paths and new-side line ranges for diff-scoped analysis.
+ *
  * File and rename headers register paths; additions and delete-only hunk anchors contribute ranges.
  * Whole-file deletions keep the old path with an empty range list.
+ * Patch text piped to `--diff=-` can first be checked for at least one change, so text that is not a patch is refused.
  *
  * The resulting scope describes patch locations rather than when findings were introduced.
  */
@@ -30,9 +32,8 @@ final readonly class UnifiedDiffParser
         $currentNewLine = null;
         $isCurrentFileDeleted = false;
 
-        // Walk the patch line by line, splitting on any newline convention; an unsplittable diff walks
-        // nothing and an empty one walks a single empty line - either way the changed set comes out empty, as a clean run should show.
-        foreach (preg_split('/\R/', $diff) ?: [] as $line) {
+        // Git patches use LF or CRLF separators. Splitting on those bytes keeps UTF-8 paths and hunk text intact.
+        foreach (preg_split('/\r?\n/', $diff) ?: [] as $line) {
             // A `--- ` line opens a file's diff; note its old path in case the new side turns out to be a deletion.
             if ($this->hasConsumedOldFileHeader($line, $oldFile, $currentNewLine, $isCurrentFileDeleted)) {
                 continue;
@@ -82,6 +83,74 @@ final readonly class UnifiedDiffParser
     }
 
     /**
+     * Refuses non-empty stdin text that records no change, so an upstream error message piped into `--diff=-` cannot pass as a clean patch.
+     *
+     * A hunk header after a `---`/`+++` file pair counts as a change.
+     * So does a Git metadata line such as `rename to` after a `diff --git` header, which keeps a rename-only patch valid.
+     *
+     * @param string $diff - Patch text read from stdin.
+     *
+     * @return void - Returns nothing when the text is empty or records at least one change.
+     *
+     * @throws DiffException - When non-empty text records no change.
+     */
+    public function assertStdinPatch(string $diff): void
+    {
+        // A clean `git diff` prints nothing, so an empty pipe means there is no change to check.
+        // The character list leaves NUL out, so NUL bytes alone are refused rather than read as an empty patch.
+        if (trim($diff, " \t\n\r\v\f") === '') {
+            return;
+        }
+
+        $hasGitHeader = false;
+        $hasFilePair  = false;
+        $previousLine = '';
+        // Stop at the first change; text that never shows one is not a patch.
+        // Split on \n only: `\R` without the `u` flag also breaks at byte 0x85, which is inside UTF-8 path characters such as `ą`.
+        foreach (preg_split('/\r?\n/', $diff) ?: [] as $line) {
+            // The regex matches a hunk header such as `@@ -3,2 +3,4 @@` at the start of the line.
+            $isHunkHeader = preg_match('/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/', $line) === 1;
+            // A hunk after a file pair is a change, and so is a rename, mode change or binary file after a `diff --git` header.
+            if (($hasFilePair && $isHunkHeader) || ($hasGitHeader && $this->isGitMetadataChange($line))) {
+                return;
+            }
+
+            // A `diff --git` header starts a file whose ---/+++ pair or metadata lines follow.
+            if (str_starts_with($line, 'diff --git ')) {
+                $hasGitHeader = true;
+                $hasFilePair  = false;
+            } elseif (str_starts_with($line, '+++ ') && str_starts_with($previousLine, '--- ')) {
+                // A hunk only counts once both sides of the file pair name a path.
+                $hasFilePair = trim(substr($line, 4)) !== '' && trim(substr($previousLine, 4)) !== '';
+            }
+
+            $previousLine = $line;
+        }
+
+        throw new DiffException('Stdin did not contain a unified diff. Pipe the output of git diff, or nothing when there is no change.');
+    }
+
+    /**
+     * Reports whether one line after a `diff --git` header records a change that can appear without a text hunk.
+     *
+     * @param string $line - One patch line.
+     *
+     * @return bool - True for a new, deleted, renamed, copied or mode-changed file, or a binary file.
+     */
+    private function isGitMetadataChange(string $line): bool
+    {
+        // Each prefix names a line Git writes for a change that can appear without text hunks.
+        foreach (['new file mode ', 'deleted file mode ', 'new mode ', 'rename to ', 'copy to ', 'Binary files '] as $prefix) {
+            // One matching prefix is enough to mark the file changed.
+            if (str_starts_with($line, $prefix)) {
+                return true;
+            }
+        }
+
+        return $line === 'GIT binary patch';
+    }
+
+    /**
      * Handles the `--- ` line that opens a file's diff, stashing the old path so a following
      * `+++ /dev/null` deletion still knows which file the user removed.
      *
@@ -111,10 +180,10 @@ final readonly class UnifiedDiffParser
      * changed set so later findings know which path to attach to - even for a pure deletion.
      *
      * @param string                                  $line - Diff line under inspection this iteration.
-     * @param string|null                             $oldFile - Source path from the preceding `--- ` header (null if that side was `/dev/null`); cleared here once used.
+     * @param string|null                             $oldFile - Old path from the `--- ` header, null for `/dev/null`; cleared here once used.
      * @param string|null                             $currentFile - Set to the file this hunk targets; null only if neither side named a real path.
      * @param int|null                                $currentNewLine - Reset to null until a hunk header starts counting new-file lines.
-     * @param bool                                    $isCurrentFileDeleted - Set true when the destination is `/dev/null`, marking a file the user deleted.
+     * @param bool                                    $isCurrentFileDeleted - Set true for a `/dev/null` destination, a file the user deleted.
      * @param list<string>                            $changedFiles - Changed files collected so far.
      * @param array<string, list<ChangedLineRange>>   $changedLines - Changed ranges keyed by file.
      *

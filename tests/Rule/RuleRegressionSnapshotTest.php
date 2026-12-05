@@ -137,8 +137,11 @@ final class RuleRegressionSnapshotTest extends TestCase
 
         // 0.6.0 PR #14 fix (2026-11-25): line-anchored @return detection in docs.missing-return-tag adds the missed
         // ReturnDescriptionFixture::noReturnTagIsClean() finding (1947 -> 1948); unit count (163) is unchanged.
+        //
+        // 0.7.0 corrects TestDox titles and moves reflection findings to the access lines.
+        // setAccessible(true) counts as an access, so three reflection findings anchor on that line, two lines earlier.
         self::assertSame(
-            '1aa2070b0baf3028d35e4e9eb3b9af31c2aec674fed6366d4ae2d660f95b6df2',
+            '5df0f84c2f62b4840934e861dd46afd2237269827057536b44f86de802ceb659',
             hash('sha256', $json),
         );
     }

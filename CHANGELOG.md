@@ -2,6 +2,30 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
+## 0.7.0 - Unreleased
+
+### Added
+
+- Gruff suppression comments that name an unknown or retired rule ID now give a `suppression-unknown-rule` warning, including for files a previous scan cached and for each directive in a docblock. The run still passes; `hook --fail-on-diagnostics` exits `1` on it.
+
+### Changed
+
+- `size.method-length` counts code lines, including continuations in calls and literals. Guzzle went from 1 finding to 8 at the default limit. Existing baseline entries still match their declarations. Review the new findings before refreshing a baseline with `gruff-php analyse . --generate-baseline`.
+
+### Fixes
+
+- When enabled, `dead-code.unused-private-method` recognizes private methods called through another object typed as the same class, including a `self` parameter or property.
+- PHP source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
+- Config errors for 0.5 severity maps and retired rule selections show the full command to migrate to a new YAML file.
+- Piped patches keep UTF-8 paths and source text intact. `analyse` and `hook` read stdin with either `--diff -` or `--diff=-`.
+- Line-based checks such as `naming.short-variable`, `security.silent-catch` and `docs.missing-param-tag`, and baseline declaration lookups, no longer split lines inside UTF-8 characters such as Cyrillic `х` or `Å`.
+- Private constants read by same-file traits stay live. The unused-constant rule skips classes that use traits it cannot resolve in the file. The reflected-XSS rule accepts scalar comparison results, ternaries that choose between literal values, and calls that resolve to built-in length or count functions.
+- `test-quality.private-reflection` stays quiet for reflection metadata checks and points at the first access, such as `setAccessible(true)` or `getValue()`.
+- Short TestDox findings use PHPUnit's title casing and singular wording, and count the words of that title, so digits count as words and a snake_case name is not split at capital letters.
+- **A partial scan no longer reports unscanned baseline entries as resolved** - A scan of one file or folder used to count every reviewed finding in the files it did not read as resolved, so pruning the baseline after that scan dropped reviews that still applied. Only a whole-project scan, with no path or a path that resolves to the project root, now counts resolved findings; a scan such as `analyse src` reports 0 resolved. The baseline block's `staleEvaluation` reads `partial-scope` for such a scan; a diff scan keeps `not-evaluated-diff-scope`.
+- **Text piped to `--diff=-` that is not a patch now fails the run** - An upstream command that failed and printed an error instead of a diff used to exit `0` with nothing checked. `analyse` and `hook` now exit `2` with a `changed-region` diagnostic. An empty patch and a rename-only patch are still accepted.
+- **A staged scan refuses a file that also has unstaged edits** - `--diff=staged` matched the staged line numbers against the file on disk, so after you edited other lines of a staged file without staging them, a finding on the staged lines could move out of range and the check came back clean. It now exits `2` with one `changed-region` diagnostic naming the file, as gruff-go does; stage or stash the other edits, or use `--diff=working-tree`. The hook's `--diff=staged` refuses the same way, and an unstaged edit in a file you did not stage still blocks nothing.
+
 ## 0.6.0 - 2026-11-29
 
 Upgrading from `0.5.x`: every machine-readable contract changes at once, so all five gruff ports share one shape. [`UPGRADING.md`](UPGRADING.md) covers each migration and the way back: pin `0.5.*` and keep your pre-upgrade config and baseline.

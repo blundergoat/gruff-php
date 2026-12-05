@@ -253,6 +253,10 @@ final class TestQualityRulesTest extends TestCase
     {
         $defaultFindings = $this->analysePath('tests/Fixtures/TestQuality/testdox-readability.php');
         self::assertRuleCount(TestdoxReadabilityRule::ID, 1, $defaultFindings);
+        $preview = array_values(array_filter($defaultFindings, static fn(Finding $finding): bool => $finding->ruleId === TestdoxReadabilityRule::ID));
+        // The message quotes the TestDox title PHPUnit derives from testProcess, so the expected title comes from PHPUnit's own prettifier.
+        $title = (new \PHPUnit\Logging\TestDox\NamePrettifier())->prettifyTestMethodName('testProcess');
+        self::assertStringContainsString(sprintf('"%s" (1 word)', $title), $preview[0]->message);
 
         $registry = RuleRegistry::defaults();
         $config   = (new ConfigLoader(self::PROJECT_ROOT))->load(
@@ -265,6 +269,54 @@ final class TestQualityRulesTest extends TestCase
         );
 
         self::assertRuleCount(TestdoxReadabilityRule::ID, 1, $configuredFindings);
+    }
+
+    /**
+     * Verifies that reading class metadata through ReflectionClass, even under an import alias, is not reported as private access.
+     * Tests that read a property value or call setAccessible(true) on a member are still reported.
+     *
+     * @return void - Asserts findings only for testPropertyValue() and testLoopedProperties().
+     */
+    public function testReflectionClassMetadataDoesNotCountAsPrivateAccess(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'gruff-reflection-');
+        self::assertIsString($path);
+
+        try {
+            file_put_contents($path, <<<'PHP'
+<?php
+use PHPUnit\Framework\TestCase;
+use ReflectionClass as ClassInfo;
+final class ReflectionAccessTest extends TestCase
+{
+    public function testClassIsFinal(): void
+    {
+        $reflection = new ClassInfo(Subject::class);
+        self::assertTrue($reflection->isFinal());
+    }
+    public function testPropertyValue(): void
+    {
+        $property = (new ClassInfo(Subject::class))->getProperty('value');
+        $alias = $property;
+        self::assertNull($alias->getValue(new Subject()));
+    }
+    public function testLoopedProperties(): void
+    {
+        foreach ((new ClassInfo(Subject::class))->getProperties() as $property) {
+            $property->setAccessible(true);
+        }
+        self::assertTrue(true);
+    }
+}
+PHP);
+            $unit = (new PhpFileParser())->parse(new SourceFile($path, 'ReflectionAccessTest.php', SourceFile::TYPE_PHP));
+            $registry = RuleRegistry::defaults();
+            $findings = (new PrivateReflectionRule())->analyse($unit, new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry($registry)));
+
+            self::assertSame(['ReflectionAccessTest::testPropertyValue()', 'ReflectionAccessTest::testLoopedProperties()'], array_column($findings, 'symbol'));
+        } finally {
+            unlink($path);
+        }
     }
 
     /**

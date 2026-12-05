@@ -96,11 +96,11 @@ It also turns five more rules off by default, each too thinly judged right to es
 
 Four rules the table kept for repair are off by default after their repairs: `security.debug-mode-enabled` (3 findings left), `security.header-injection` (9 left), `security.silent-catch` (right on 13 of 25 after its repair) and `sensitive-data.pii-test-fixture` (35 of 47). The first two fall under their accepted rows' fewer-than-ten clause; the operator turned the other two off when their re-measures still failed. Their review records move to `shadow`, score-neutral, like the five above.
 
-Workspace evidence: .goat-flow/plans/0.6.0-precision-floor/evidence/m02/table-answers.json (search: acceptedRows),
-tables.json (search: php-003), table-recall.json (search: currentRightIds) and activation-approval-m94.json.
+Workspace evidence: the precision-floor plan's M02 table answers (search: acceptedRows),
+tables (search: php-003), table recall (search: currentRightIds) and the M94 activation approval.
 
 ## Reversibility
 
-A retired rule can return as a new, measured rule; `.goat-flow/plans/0.7.0-roadmap/rules-to-rebuild.md` in the workspace
+A retired rule can return as a new, measured rule; the rules-to-rebuild list in the workspace's 0.9.0 roadmap plan
 keeps its wrong shapes and what a rebuilt rule needs. A rule turned off comes back on by flipping `isEnabledByDefault`
 once a measurement on more findings puts it at half or better.

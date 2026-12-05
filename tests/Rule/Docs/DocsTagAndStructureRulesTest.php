@@ -190,22 +190,6 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
         $messages = array_values(array_unique(array_map(static fn ($finding): string => $finding->message, $findings)));
         sort($messages);
 
-        $ruleIds     = array_values(array_unique(array_map(static fn ($finding): string => $finding->ruleId, $findings)));
-        $severities  = array_values(array_unique(array_map(static fn ($finding): string => $finding->severity->value, $findings)));
-        $confidences = array_values(array_unique(array_map(static fn ($finding): string => $finding->confidence->value, $findings)));
-        $actions     = array_values(array_unique(array_map(
-            static fn ($finding): string => is_string($finding->metadata['remediationAction'] ?? null)
-                ? $finding->metadata['remediationAction']
-                : '',
-            $findings,
-        )));
-        $configurationKeys = array_values(array_unique(array_map(
-            static fn ($finding): string => is_string($finding->metadata['configurationKey'] ?? null)
-                ? $finding->metadata['configurationKey']
-                : '',
-            $findings,
-        )));
-
         $stableIdentities = [];
         // Retained user-facing defects keep their line-independent identities across fixture expansion.
         foreach ($findings as $finding) {
@@ -256,6 +240,39 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
             $messages,
         );
 
+        $this->assertRegexCommentMetadata($findings);
+
+        self::assertSame('784f88c1d188c09f', $stableIdentities['RegexCommentFixture::isUndocumentedRegexMatch()'] ?? null);
+        self::assertSame('71689c0f4f3d8560', $stableIdentities['RegexCommentFixture::isSeparatedRegexMatch()'] ?? null);
+        self::assertSame('05f644587976fa95', $stableIdentities['RegexCommentFixture::matchTheRouteUncommentedRegex()'] ?? null);
+
+        $this->assertRegexCommentLineClassification();
+    }
+
+    /**
+     * Checks that every regex-comment finding carries the rule ID, advisory severity, medium confidence and remediation details users see.
+     *
+     * @param list<Finding> $findings - Findings from the regex fixture.
+     * @return void - Asserts rule ID, severity, confidence and remediation fields.
+     */
+    private function assertRegexCommentMetadata(array $findings): void
+    {
+        $ruleIds     = array_values(array_unique(array_map(static fn ($finding): string => $finding->ruleId, $findings)));
+        $severities  = array_values(array_unique(array_map(static fn ($finding): string => $finding->severity->value, $findings)));
+        $confidences = array_values(array_unique(array_map(static fn ($finding): string => $finding->confidence->value, $findings)));
+        $actions     = array_values(array_unique(array_map(
+            static fn ($finding): string => is_string($finding->metadata['remediationAction'] ?? null)
+                ? $finding->metadata['remediationAction']
+                : '',
+            $findings,
+        )));
+        $configurationKeys = array_values(array_unique(array_map(
+            static fn ($finding): string => is_string($finding->metadata['configurationKey'] ?? null)
+                ? $finding->metadata['configurationKey']
+                : '',
+            $findings,
+        )));
+
         self::assertSame(
             [RegexCommentRule::ID],
             $ruleIds,
@@ -270,12 +287,6 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
         );
         self::assertSame([RemediationAction::Apply->value], $actions);
         self::assertSame(['rules.docs.regex-comment.options.functionNames'], $configurationKeys);
-
-        self::assertSame('784f88c1d188c09f', $stableIdentities['RegexCommentFixture::isUndocumentedRegexMatch()'] ?? null);
-        self::assertSame('71689c0f4f3d8560', $stableIdentities['RegexCommentFixture::isSeparatedRegexMatch()'] ?? null);
-        self::assertSame('05f644587976fa95', $stableIdentities['RegexCommentFixture::matchTheRouteUncommentedRegex()'] ?? null);
-
-        $this->assertRegexCommentLineClassification();
     }
 
     /**
@@ -388,7 +399,44 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
      */
     public function testPromotedConstructorDocumentationHasOneOwner(): void
     {
-        $source = <<<'PHP'
+        $source = $this->promotedConstructorFixture();
+
+        $findings = [
+            ...$this->analyseSourceRule($source, MissingPhpdocRule::ID),
+            ...$this->analyseSourceRule($source, MissingParamTagRule::ID),
+            ...$this->analyseSourceRule($source, MissingPropertyPhpdocRule::ID),
+        ];
+        $ownershipRows = array_map(static function (Finding $finding): string {
+            $subject = $finding->metadata['parameter'] ?? $finding->metadata['propertyName'] ?? '';
+
+            return sprintf(
+                '%s|%s|%s',
+                $finding->ruleId,
+                $finding->symbol ?? '',
+                is_string($subject) ? $subject : '',
+            );
+        }, $findings);
+        sort($ownershipRows);
+
+        self::assertSame(
+            [
+                'docs.missing-param-tag|PartialPromotions::__construct()|missingPromoted',
+                'docs.missing-param-tag|PromotedSkeleton::__construct()|promoted',
+                'docs.missing-param-tag|ProsePromotion::__construct()|promoted',
+                'docs.missing-phpdoc|NoDocPromotions::__construct()|',
+            ],
+            $ownershipRows,
+        );
+    }
+
+    /**
+     * Builds constructor fixtures with promotions, documentation skeletons and ordinary parameters.
+     *
+     * @return string - PHP source used for the ownership assertions.
+     */
+    private function promotedConstructorFixture(): string
+    {
+        return <<<'PHP'
 <?php
 final class NoDocPromotions
 {
@@ -449,33 +497,6 @@ final class OrdinarySkeleton
     }
 }
 PHP;
-
-        $findings = [
-            ...$this->analyseSourceRule($source, MissingPhpdocRule::ID),
-            ...$this->analyseSourceRule($source, MissingParamTagRule::ID),
-            ...$this->analyseSourceRule($source, MissingPropertyPhpdocRule::ID),
-        ];
-        $ownershipRows = array_map(static function (Finding $finding): string {
-            $subject = $finding->metadata['parameter'] ?? $finding->metadata['propertyName'] ?? '';
-
-            return sprintf(
-                '%s|%s|%s',
-                $finding->ruleId,
-                $finding->symbol ?? '',
-                is_string($subject) ? $subject : '',
-            );
-        }, $findings);
-        sort($ownershipRows);
-
-        self::assertSame(
-            [
-                'docs.missing-param-tag|PartialPromotions::__construct()|missingPromoted',
-                'docs.missing-param-tag|PromotedSkeleton::__construct()|promoted',
-                'docs.missing-param-tag|ProsePromotion::__construct()|promoted',
-                'docs.missing-phpdoc|NoDocPromotions::__construct()|',
-            ],
-            $ownershipRows,
-        );
     }
 
     /**

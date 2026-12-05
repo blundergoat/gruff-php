@@ -20,6 +20,74 @@ use PHPUnit\Framework\TestCase;
  */
 final class DeadCodeRulesTest extends TestCase
 {
+    /**
+     * Checks that private constants read through same-file traits, including an aliased trait that uses another trait, count as used.
+     * A class using a trait from another file gets no unused-constant findings, even with that file in the same scan.
+     *
+     * @return void - Asserts Page::UNUSED is the only unused private constant reported.
+     */
+    public function testOnlySameFileTraitsResolvePrivateConstantReads(): void
+    {
+        $ownerPath = tempnam(sys_get_temp_dir(), 'gruff-owner-');
+        $traitPath = tempnam(sys_get_temp_dir(), 'gruff-trait-');
+        self::assertIsString($ownerPath);
+        self::assertIsString($traitPath);
+
+        try {
+            file_put_contents($ownerPath, <<<'PHP'
+<?php
+namespace Fixture\Page;
+use Fixture\Limits\ReadLimits as ReadPageLimits;
+use Fixture\Limits\ExternalLimits;
+final class Page
+{
+    use ReadPageLimits;
+    private const LIMIT = 10;
+    private const MAX = 20;
+    private const UNUSED = 30;
+}
+
+final class ExternalPage
+{
+    use ExternalLimits;
+    private const LIMIT = 10;
+    private const UNUSED = 30;
+}
+
+namespace Fixture\Limits;
+trait ReadLimits
+{
+    use ReadMax;
+    public function minimum(): int { return self::LIMIT; }
+}
+trait ReadMax
+{
+    public function maximum(): int { return static::MAX; }
+}
+PHP);
+            file_put_contents($traitPath, <<<'PHP'
+<?php
+namespace Fixture\Limits;
+trait ExternalLimits
+{
+    public function minimum(): int { return self::LIMIT; }
+}
+PHP);
+            $owner = $this->parser->parse(new SourceFile($ownerPath, 'Page.php', SourceFile::TYPE_PHP));
+            $trait = $this->parser->parse(new SourceFile($traitPath, 'ReadLimits.php', SourceFile::TYPE_PHP));
+            $registry = RuleRegistry::defaults();
+            $config = \GruffPhp\Engine\Config\AnalysisConfig::fromRegistry($registry);
+            $context = new RuleContext(__DIR__ . '/../../..', $config);
+
+            $findings = $registry->analyse([$owner, $trait], $context);
+            $constants = array_values(array_filter($findings, static fn($finding) => $finding->ruleId === UnusedPrivateConstantRule::ID));
+            self::assertSame(['Page::UNUSED'], array_column($constants, 'symbol'));
+        } finally {
+            unlink($ownerPath);
+            unlink($traitPath);
+        }
+    }
+
     /** Parser used to load fixture files. */
     private PhpFileParser $parser;
 
@@ -47,6 +115,89 @@ final class DeadCodeRulesTest extends TestCase
         $symbols = array_map(static fn($finding) => $finding->symbol, $findings);
         self::assertContains('UnusedPrivateMethodFixture::unusedPrivate()', $symbols);
         self::assertContains('UnusedPrivateMethodFixture::alsoUnused()', $symbols);
+    }
+
+    /**
+     * Exercises typed peer calls alongside foreign, untyped and shadowed receivers.
+     *
+     * @return void - Only methods without a possible same-class call are reported.
+     */
+    public function testPrivateCallsThroughTypedPeers(): void
+    {
+        $source = <<<'PHP'
+<?php
+
+namespace Fixtures\DeadCode;
+
+use Fixtures\DeadCode\Money as Amount;
+use Other\Money as ForeignMoney;
+
+final class Money
+{
+    private ?self $previous = null;
+
+    public function __construct(private ?Amount $parent = null) {}
+
+    public function compare(self $other, Money $amount, ForeignMoney $foreign, $unknown): void
+    {
+        $other->raw();
+        array_map([$other, 'FORMATPEER'], [1]);
+        array_map([$foreign, 'foreignOnly'], [1]);
+        $amount->units();
+        $copy = clone $amount;
+        $copy->fromCopy();
+        $this->previous?->prior();
+        $this->parent?->original();
+        /** @var static $local */
+        $local = $unknown;
+        $local->formatted();
+        $foreign->foreignOnly();
+        $unknown->unknownOnly();
+        $local = $foreign;
+        $local->foreignOnly();
+        $shadow = fn (ForeignMoney $other) => $other->foreignOnly();
+    }
+
+    private function raw(): void {}
+    private function formatPeer(int $value): int { return $value; }
+    private function units(): void {}
+    private function fromCopy(): void {}
+    private function prior(): void {}
+    private function original(): void {}
+    private function formatted(): void {}
+    private function foreignOnly(): void {}
+    private function unknownOnly(): void {}
+    private function unused(): void {}
+}
+
+final class Dispatcher
+{
+    public function run(self $other, string $action): void
+    {
+        $other->{$action}();
+    }
+
+    private function possibleTarget(): void {}
+}
+
+final class CallbackDispatcher
+{
+    public function callback(self $other, string $action): callable
+    {
+        return [$other, $action];
+    }
+
+    private function possibleTarget(): void {}
+}
+PHP;
+        $unit = $this->parser->parse(new SourceFile('data://text/plain;base64,' . base64_encode($source), 'Money.php'));
+        $config = (new ConfigLoader(__DIR__ . '/../../..'))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', RuleRegistry::defaults());
+        $findings = (new UnusedPrivateMethodRule())->analyse($unit, new RuleContext(__DIR__ . '/../../..', $config));
+
+        self::assertSame(
+            ['Money::foreignOnly()', 'Money::unknownOnly()', 'Money::unused()'],
+            array_column($findings, 'symbol'),
+        );
     }
 
     /**

@@ -246,8 +246,8 @@ final readonly class ShortVariableRule implements RuleInterface
      */
     private function columnForName(AnalysisUnit $analysisUnit, Node $node, string $name): ?int
     {
-        // \R treats CRLF as one break, so line numbers agree with the parser's on CRLF files.
-        $lines = preg_split('/\R/', $analysisUnit->source);
+        // Split on LF or CRLF so line numbers match the parser's; \R would also split at byte 0x85 inside UTF-8 characters.
+        $lines = preg_split('/\r?\n/', $analysisUnit->source);
 
         if (!is_array($lines)) {
             return null;

@@ -329,7 +329,7 @@ rules:
         enabled: true
         threshold: 1000
         severity: error
-    # Method length (logical lines: statements, not blank or comment lines)
+    # Method length (code lines, with blank, comment-only and attribute-only lines excluded)
     size.method-length:
         enabled: true
         threshold: 70

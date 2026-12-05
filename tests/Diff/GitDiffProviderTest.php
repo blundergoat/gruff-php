@@ -130,6 +130,56 @@ final class GitDiffProviderTest extends TestCase
     }
 
     /**
+     * Verify staged mode refuses a staged file that was edited again without staging.
+     *
+     * @return void - Asserts DiffException naming Example.php as having unstaged edits.
+     */
+    public function testGitDiffProviderRefusesStagedFileWithUnstagedEdits(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+
+        try {
+            $this->initialiseRepository($tempDir);
+            file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 2;\n    }\n}\n");
+            $this->runGit($tempDir, 'add', 'Example.php');
+            file_put_contents($tempDir . '/Example.php', "<?php\n// unstaged\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 2;\n    }\n}\n");
+
+            $this->expectException(DiffException::class);
+            $this->expectExceptionMessage('because Example.php also has unstaged edits');
+
+            (new GitDiffProvider())->changedLines($tempDir, 'staged');
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify staged mode still runs when only a file outside the staged set has unstaged edits.
+     *
+     * @return void - Asserts the staged diff lists only Example.php, with changed ranges.
+     */
+    public function testGitDiffProviderAllowsUnstagedEditInAnotherFile(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+
+        try {
+            $this->initialiseRepository($tempDir);
+            file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 2;\n    }\n}\n");
+            $this->runGit($tempDir, 'add', 'Example.php');
+            file_put_contents($tempDir . '/DeleteMe.php', "<?php\n// unstaged\nfinal class DeleteMe {}\n");
+
+            $staged = (new GitDiffProvider())->changedLines($tempDir, 'staged');
+
+            self::assertSame(['Example.php'], $staged->changedFiles);
+            self::assertNotSame([], $staged->rangesFor('Example.php'));
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
      * Verify working tree mode includes untracked, unignored files.
      *
      * @return void - Asserts the new file is included without ranges and the ignored file is excluded.

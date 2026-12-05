@@ -17,6 +17,7 @@ use GruffPhp\Rules\Contracts\RuleInterface;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\FunctionLike;
+use PhpParser\Node\Name;
 use PhpParser\Node\Scalar;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
@@ -68,6 +69,14 @@ final class ReflectedXssRule implements RuleInterface
     private const NUMERIC_FORMATTERS = ['absint', 'number_format', 'number_format_i18n'];
 
     /**
+     * Length and count built-ins whose integer result cannot carry request text into HTML output.
+     *
+     * @var list<string> - Lowercase global function names; a same-named namespaced function does not match.
+     */
+    private const LENGTH_FUNCTIONS = ['count', 'sizeof', 'strlen'];
+
+
+    /**
      * Describes the rule for `list-rules` and for each finding it reports.
      *
      * @return RuleDefinition - warning-severity, medium-confidence security metadata plus the escaping false-positive shape
@@ -91,6 +100,7 @@ final class ReflectedXssRule implements RuleInterface
                                  ],
         );
     }
+
 
     /**
      * Checks echo, print, printf and vprintf for unescaped request input.
@@ -180,7 +190,7 @@ final class ReflectedXssRule implements RuleInterface
 
         $owningFunction = $this->enclosingFunctionLike($printedValue);
         $statements     = $owningFunction instanceof FunctionLike ? ($owningFunction->getStmts() ?? []) : $analysisUnit->statements;
-        $taintedLocals  = $this->localsHoldingRawRequestData(array_values($statements), $owningFunction, $printedValue->getStartFilePos(), $isJsonResponse);
+        $taintedLocals  = $this->localsHoldingRawRequestData(array_values($statements), $owningFunction, $printedValue, $isJsonResponse);
 
         // Without any tainted locals in scope, no variable reference can carry indirect request data.
         if ($taintedLocals === []) {
@@ -203,21 +213,24 @@ final class ReflectedXssRule implements RuleInterface
      *
      * @param list<Stmt>        $statements - Statements of the function, or of the file for top-level output.
      * @param FunctionLike|null $owningFunction - Function that holds the output; null for top-level code.
-     * @param int               $outputPosition - Byte offset of the printed value.
+     * @param Expr              $printedValue - Output expression that bounds the replay.
      * @param bool              $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
      *
      * @return array<string, true> - names of locals holding raw request data at the output; empty when none do
      */
-    private function localsHoldingRawRequestData(array $statements, ?FunctionLike $owningFunction, int $outputPosition, bool $isJsonResponse): array
+    private function localsHoldingRawRequestData(array $statements, ?FunctionLike $owningFunction, Expr $printedValue, bool $isJsonResponse): array
     {
+        $outputPosition = $printedValue->getStartFilePos();
         // Without a source position the order of assignments is unknown, so no local is trusted as tainted.
         if ($outputPosition < 0) {
             return [];
         }
 
         $taintedLocals = [];
-        $nodeFinder    = new NodeFinder();
-        $assignments   = $nodeFinder->find(
+        $taintWithoutScalarResults = [];
+        $nodeFinder = new NodeFinder();
+        $hasGoto = null;
+        $assignments = $nodeFinder->find(
             $statements,
             static fn(Node $candidate): bool => SecurityNodeHelper::isTaintTrackedAssignment($candidate)
                                                 && $candidate->getStartFilePos() >= 0
@@ -249,11 +262,33 @@ final class ReflectedXssRule implements RuleInterface
             // Raw request data on the right-hand side, such as `$name = $_GET['name']`, taints the local.
             if ($this->carriesRawRequestData($assignment->expr, $taintedLocals, $isJsonResponse)) {
                 $taintedLocals[$localName] = true;
+                $taintWithoutScalarResults[$localName] = true;
                 continue;
+            }
+
+            // $taintWithoutScalarResults also keeps locals built from request data by a comparison, count or literal ternary.
+            // Copying such a local, as in `$name = $length`, faces the same overwrite check below as the scalar write itself.
+            // A plain `=` of unrelated data drops the local from that set.
+            $dependsOnScalarResult = $this->carriesRawRequestData(
+                $assignment->expr, $taintWithoutScalarResults, $isJsonResponse, false,
+            );
+            if ($dependsOnScalarResult) {
+                $taintWithoutScalarResults[$localName] = true;
+            } elseif ($assignment instanceof Expr\Assign) {
+                unset($taintWithoutScalarResults[$localName]);
             }
 
             // Appending clean text with `.=` keeps whatever the local already held.
             if ($assignment instanceof Expr\AssignOp\Concat) {
+                continue;
+            }
+
+            // A scalar-result write clears raw data only as a plain statement beside the output in a function with no goto.
+            // A write inside a branch or loop may not have run, so the earlier raw value can still reach the output.
+            if ($dependsOnScalarResult && isset($taintedLocals[$localName])
+                && (!$this->isDirectOverwriteBefore($assignment, $printedValue)
+                    || ($hasGoto ??= $nodeFinder->findFirstInstanceOf($statements, Stmt\Goto_::class) !== null))
+            ) {
                 continue;
             }
 
@@ -269,15 +304,16 @@ final class ReflectedXssRule implements RuleInterface
      * @param Expr                $assignedValue - Right-hand side of the assignment.
      * @param array<string, true> $taintedLocals - Locals already holding raw request data; empty before the first tainting write.
      * @param bool                $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
+     * @param bool                $allowScalarResults - Whether a comparison, count or literal-choice ternary also counts as safe.
      *
-     * @return bool - true when a superglobal or tainted local reaches the value unescaped; false when each is made safe first
+     * @return bool - True when a superglobal or tainted local reaches the value unescaped.
      */
-    private function carriesRawRequestData(Expr $assignedValue, array $taintedLocals, bool $isJsonResponse): bool
+    private function carriesRawRequestData(Expr $assignedValue, array $taintedLocals, bool $isJsonResponse, bool $allowScalarResults = true): bool
     {
         // Check direct request superglobals on the right-hand side of the assignment first.
         foreach ($this->requestInputLeaves($assignedValue) as $requestInput) {
             // Unless an escaper or other neutraliser wraps it first.
-            if (!$this->isMadeSafeBefore($requestInput, $assignedValue, $isJsonResponse)) {
+            if (!$this->isMadeSafeBefore($requestInput, $assignedValue, $isJsonResponse, $allowScalarResults)) {
                 return true;
             }
         }
@@ -285,7 +321,9 @@ final class ReflectedXssRule implements RuleInterface
         // Copying a tainted local, such as `$label = 'Hi ' . $name`, carries its request data forward.
         foreach ($this->variableLeaves($assignedValue) as $variable) {
             // Unless an escaper or other neutraliser wraps it first.
-            if (is_string($variable->name) && isset($taintedLocals[$variable->name]) && !$this->isMadeSafeBefore($variable, $assignedValue, $isJsonResponse)) {
+            if (is_string($variable->name) && isset($taintedLocals[$variable->name])
+                && !$this->isMadeSafeBefore($variable, $assignedValue, $isJsonResponse, $allowScalarResults)
+            ) {
                 return true;
             }
         }
@@ -299,17 +337,20 @@ final class ReflectedXssRule implements RuleInterface
      * @param Node $requestValue   - Superglobal or tainted local inside the printed or assigned value.
      * @param Node $outerValue     - The printed or assigned value that bounds the climb.
      * @param bool $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
+     * @param bool $allowScalarResults - Whether a comparison, count or literal-choice ternary also counts as safe.
      *
-     * @return bool - True when a recognized safe wrapper is found before or at the bound; false otherwise.
+     * @return bool - True when a recognized safe wrapper is found before or at the bound.
      */
-    private function isMadeSafeBefore(Node $requestValue, Node $outerValue, bool $isJsonResponse): bool
+    private function isMadeSafeBefore(Node $requestValue, Node $outerValue, bool $isJsonResponse, bool $allowScalarResults = true): bool
     {
         $current = $requestValue;
         $child   = $requestValue;
 
         while ($current instanceof Node) {
-            // Stop as soon as an enclosing escaper, cast, probe, or JSON encoder neutralises the request value.
-            if ($current !== $requestValue && $this->makesValueSafe($current, $child, $isJsonResponse)) {
+            // Stop as soon as an enclosing escaper, cast, probe, JSON encoder or allowed scalar result neutralises the request value.
+            if ($current !== $requestValue && ($this->makesValueSafe($current, $child, $isJsonResponse)
+                || ($allowScalarResults && $this->returnsScalarResult($current, $child)))
+            ) {
                 return true;
             }
 
@@ -351,6 +392,101 @@ final class ReflectedXssRule implements RuleInterface
 
         // JSON text holds no markup a browser runs only when the response says it is JSON.
         return $isJsonResponse && $functionName === 'json_encode';
+    }
+
+    /**
+     * Reports whether an assignment is a plain statement in the same statement list as the output, so no branch or loop separates them.
+     *
+     * @param Expr\Assign $assignment - Candidate overwrite of a tainted local.
+     * @param Expr $printedValue - Value reaching the output.
+     *
+     * @return bool - True for a direct sibling write; false when the write is nested in a branch, loop or larger expression.
+     */
+    private function isDirectOverwriteBefore(Expr\Assign $assignment, Expr $printedValue): bool
+    {
+        $statement = $assignment->getAttribute('parent');
+        $output = $this->statementHolding($printedValue);
+
+        return $statement instanceof Stmt\Expression && $statement->expr === $assignment
+            && $output !== null && $statement !== $output
+            && $statement->getAttribute('parent') === $output->getAttribute('parent');
+    }
+
+    /**
+     * Reports whether a wrapper turns request data into a comparison result, a length or count, or a choice between two literals.
+     *
+     * @param Node $wrapper - Enclosing expression.
+     * @param Node $child - Expression the taint reached the wrapper through.
+     *
+     * @return bool - True when the wrapper returns a result without copying the input text.
+     */
+    private function returnsScalarResult(Node $wrapper, Node $child): bool
+    {
+        // `$_GET['debug'] ? 'on' : 'off'` prints only a literal; request data in a branch, or the `?:` shorthand, still reaches the output.
+        if ($wrapper instanceof Expr\Ternary) {
+            return $wrapper->cond === $child && $this->isLiteralChoice($wrapper->if) && $this->isLiteralChoice($wrapper->else);
+        }
+        if ($wrapper instanceof Expr\FuncCall) {
+            return $this->isLengthCall($wrapper);
+        }
+
+        return $wrapper instanceof Expr\BinaryOp\Equal || $wrapper instanceof Expr\BinaryOp\NotEqual
+            || $wrapper instanceof Expr\BinaryOp\Identical || $wrapper instanceof Expr\BinaryOp\NotIdentical
+            || $wrapper instanceof Expr\BinaryOp\Smaller || $wrapper instanceof Expr\BinaryOp\SmallerOrEqual
+            || $wrapper instanceof Expr\BinaryOp\Greater || $wrapper instanceof Expr\BinaryOp\GreaterOrEqual
+            || $wrapper instanceof Expr\BinaryOp\Spaceship;
+    }
+
+    /**
+     * Identifies explicitly written scalar choices with no interpolated value or constant lookup.
+     *
+     * @param Expr|null $choice - Branch of a ternary; null for the `?:` shorthand, which returns the tested value itself.
+     *
+     * @return bool - True for a string, numeric, boolean or null literal.
+     */
+    private function isLiteralChoice(?Expr $choice): bool
+    {
+        return $choice instanceof Scalar\String_ || $choice instanceof Scalar\Int_ || $choice instanceof Scalar\Float_
+            || ($choice instanceof Expr\ConstFetch && $this->isLiteralConstant($choice->name));
+    }
+
+    /**
+     * Checks the built-in true, false and null spellings after resolving any imported aliases.
+     *
+     * @param Name $name - Name in a constant expression.
+     *
+     * @return bool - True for a literal keyword.
+     */
+    private function isLiteralConstant(Name $name): bool
+    {
+        $resolved = $name->getAttribute('resolvedName', $name);
+
+        return $resolved instanceof Name && !$resolved->isRelative()
+            && in_array($resolved->toLowerString(), ['true', 'false', 'null'], true);
+    }
+
+    /**
+     * Reports whether a call is the global count(), sizeof() or strlen(), not a same-named function from the current namespace.
+     *
+     * @param Expr\FuncCall $call - Candidate resolved function call.
+     *
+     * @return bool - True for a recognized length or count built-in.
+     */
+    private function isLengthCall(Expr\FuncCall $call): bool
+    {
+        if (!$call->name instanceof Name || $call->isFirstClassCallable()) {
+            return false;
+        }
+        $resolved = $call->name->getAttribute('resolvedName');
+        if ($resolved instanceof Name) {
+            return in_array($resolved->toLowerString(), self::LENGTH_FUNCTIONS, true);
+        }
+        // An unqualified call in a namespace could use a function declared in another file.
+        if ($call->name->getAttribute('namespacedName') instanceof Name) {
+            return false;
+        }
+
+        return !$call->name->isRelative() && in_array($call->name->toLowerString(), self::LENGTH_FUNCTIONS, true);
     }
 
     /**
