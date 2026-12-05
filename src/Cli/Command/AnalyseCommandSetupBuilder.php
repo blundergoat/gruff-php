@@ -68,7 +68,10 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
-        $input->setArgument('paths', self::targetsForRoot($launchDirectory, $projectRoot, $positionalPaths));
+        // A file-only scan already has its target. An empty positional list must not add the launch directory to it.
+        if ($positionalPaths !== [] || $fileOptionPaths === []) {
+            $input->setArgument('paths', self::targetsForRoot($launchDirectory, $projectRoot, $positionalPaths));
+        }
         self::reanchorFileOptionForRoot($input, $launchDirectory, $projectRoot);
 
         // A baseline path means what the user typed from the launch directory, as the targets do.
@@ -135,7 +138,7 @@ final readonly class AnalyseCommandSetupBuilder
      * @param string       $projectRoot     - Root chosen by projectRootFromTargets().
      * @param list<string> $paths           - Scan targets as typed on the command line.
      *
-     * @return list<string> - Targets unchanged when both directories match; otherwise relative paths anchored to the launch directory.
+     * @return list<string> - Rebased targets, including the launch directory for an implicit scan when the project root is elsewhere.
      */
     public static function targetsForRoot(string $launchDirectory, string $projectRoot, array $paths): array
     {
@@ -143,6 +146,10 @@ final readonly class AnalyseCommandSetupBuilder
         // Paths the caller supplied already refer to the scan root when the command starts there.
         if ($launchDirectory === $projectRoot) {
             return $paths;
+        }
+
+        if ($paths === []) {
+            return [$launchDirectory];
         }
 
         return array_map(
@@ -248,26 +255,20 @@ final readonly class AnalyseCommandSetupBuilder
     /**
      * Choose a project root from the common ancestor of targets that realpath() can resolve.
      *
-     * Keep the launch directory when all resolved targets lie within it or no target resolves.
-     * For outside targets, use their common directory ancestor; a file contributes its containing directory.
+     * Look above the targets' common directory for their project marker. Unmarked local scans retain the launch directory.
      *
      * @param string       $launchDirectory - Working directory the command was started from.
-     * @param list<string> $paths           - CLI scan targets; empty or wholly unresolved lists use the launch directory.
+     * @param list<string> $paths           - CLI scan targets. An omitted operand scans the launch directory.
      *
      * @return string|null - Selected directory, or null when resolved targets have no common filesystem ancestor.
      */
     public static function projectRootFromTargets(string $launchDirectory, array $paths): ?string
     {
 
-        // With no operands, the launch directory is the project the caller asked to scan.
-        if ($paths === []) {
-            return $launchDirectory;
-        }
-
         $common = null;
 
         // Use existing targets to find the root that owns the scan and its config.
-        foreach ($paths as $path) {
+        foreach ($paths === [] ? ['.'] : $paths as $path) {
             $absolute = self::isAbsolutePath($path) ? $path : $launchDirectory . DIRECTORY_SEPARATOR . $path;
             $resolved = realpath($absolute);
 
@@ -295,12 +296,26 @@ final readonly class AnalyseCommandSetupBuilder
             }
         }
 
-        // Keep the launch directory when targets stay inside it or none resolve, so config, ignores, and baselines retain their anchor.
-        if ($common === null || self::isSameOrDescendant($common, $launchDirectory)) {
+        if ($common === null) {
             return $launchDirectory;
         }
 
-        return $common;
+        for ($directory = $common; ; $directory = dirname($directory)) {
+            // Worktrees have a .git file. A repository with its own metadata has a .git/HEAD file.
+            if (
+                ConfigLoader::hasProjectConfig($directory)
+                || is_file($directory . '/composer.json')
+                || is_file($directory . '/.git')
+                || is_file($directory . '/.git/HEAD')
+            ) {
+                return $directory;
+            }
+            if ($directory === dirname($directory)) {
+                break;
+            }
+        }
+
+        return self::isSameOrDescendant($common, $launchDirectory) ? $launchDirectory : $common;
     }
 
     /**

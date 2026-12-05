@@ -141,6 +141,8 @@ final class Money
     public function compare(self $other, Money $amount, ForeignMoney $foreign, $unknown): void
     {
         $other->raw();
+        array_map([$other, 'FORMATPEER'], [1]);
+        array_map([$foreign, 'foreignOnly'], [1]);
         $amount->units();
         $copy = clone $amount;
         $copy->fromCopy();
@@ -157,6 +159,7 @@ final class Money
     }
 
     private function raw(): void {}
+    private function formatPeer(int $value): int { return $value; }
     private function units(): void {}
     private function fromCopy(): void {}
     private function prior(): void {}
@@ -172,6 +175,16 @@ final class Dispatcher
     public function run(self $other, string $action): void
     {
         $other->{$action}();
+    }
+
+    private function possibleTarget(): void {}
+}
+
+final class CallbackDispatcher
+{
+    public function callback(self $other, string $action): callable
+    {
+        return [$other, $action];
     }
 
     private function possibleTarget(): void {}

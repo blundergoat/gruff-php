@@ -125,9 +125,9 @@ final class HookCommand extends Command
             return Command::INVALID;
         }
 
-        $projectRoot = getcwd();
+        $launchDirectory = getcwd();
         // Without a working directory the hook cannot resolve the operands supplied by the caller.
-        if ($projectRoot === false) {
+        if ($launchDirectory === false) {
             throw new RuntimeException('Unable to determine the current working directory.');
         }
 
@@ -139,7 +139,23 @@ final class HookCommand extends Command
             return Command::INVALID;
         }
 
-        $paths        = $this->paths($input);
+        $paths       = $this->paths($input);
+        $projectRoot = AnalyseCommandSetupBuilder::projectRootFromTargets($launchDirectory, $paths);
+        if ($projectRoot === null) {
+            $this->writeJson($output, $this->emptyReport(true, 'Scan targets do not share a filesystem root.'));
+
+            return Command::INVALID;
+        }
+        if ($launchDirectory !== $projectRoot) {
+            $paths = array_map(
+                static fn(string $path): string => AnalyseCommandSetupBuilder::pathForRoot($launchDirectory, $projectRoot, $path),
+                $paths === [] ? ['.'] : $paths,
+            );
+        }
+        $baseline = $this->stringOption($input, 'baseline');
+        if ($baseline !== null) {
+            $input->setOption('baseline', AnalyseCommandSetupBuilder::pathForRoot($launchDirectory, $projectRoot, $baseline));
+        }
         $changedScope = $this->providedStringOption($input, 'changed-scope') ?? DiffFindingFilter::SCOPE_SYMBOL;
         // Return a hook diagnostic when the requested width has no supported scope.
         if (!in_array($changedScope, [DiffFindingFilter::SCOPE_SYMBOL, DiffFindingFilter::SCOPE_HUNK, DiffFindingFilter::SCOPE_FILE], true)) {
@@ -251,7 +267,7 @@ final class HookCommand extends Command
             runAudit:          new HookRunAudit(
                                   mode:              $this->runMode($input),
                                   scope:             $this->runScope($input, $changedScope),
-                                  paths:             $paths,
+                                  paths:             $this->paths($input),
                                   analysedFiles:     $analysedFileCount,
                                   isBaselineApplied: $baselineResult['path'] !== null,
                                   baselinePath:      $baselineResult['path'],

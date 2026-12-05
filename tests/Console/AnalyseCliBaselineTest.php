@@ -18,6 +18,47 @@ use Symfony\Component\Process\Process;
 final class AnalyseCliBaselineTest extends CliTestCase
 {
     /**
+     * Replay a saved baseline from the parent and the source directory with an unreviewed file outside the scan.
+     *
+     * @return void - Checks that the CLI preserves the reviewed counts, root-relative baseline path and scan scope.
+     */
+    public function testLaunchDirectoryPreservesReviewedFindings(): void
+    {
+        $parent  = $this->tempDir();
+        $project = $parent . '/sample';
+        $analyse = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--format', 'json', '--fail-on', 'none', '--no-cache'];
+        try {
+            mkdir($project . '/src/.git', 0777, true);
+            file_put_contents($project . '/composer.json', '{"name":"local/sample"}');
+            file_put_contents($project . '/src/Sample.php', "<?php\nclass Sample { public function example() { return 1; } }\n");
+            $generate = new Process([...$analyse, '--generate-baseline', 'reviewed.json', 'src/Sample.php'], $project);
+            $generate->mustRun();
+            file_put_contents($project . '/Sibling.php', "<?php\nclass Sibling {}\n");
+
+            $launches = [
+                [$parent, ['sample/reviewed.json', 'sample/src/Sample.php']],
+                [$parent, ['sample/reviewed.json', '--file', 'sample/src/Sample.php']],
+                [$project . '/src', ['../reviewed.json']],
+            ];
+            foreach ($launches as [$directory, $operands]) {
+                $apply = new Process([...$analyse, '--baseline', ...$operands], $directory);
+                $apply->mustRun();
+                $baseline = $this->decodedJsonObjectAt($this->decodeJsonOutput($apply), 'baseline');
+                self::assertSame('reviewed.json', $baseline['path'] ?? null);
+                self::assertGreaterThan(0, $baseline['entries'] ?? 0);
+                self::assertSame($baseline['entries'], $baseline['unchangedFindings'] ?? null);
+                self::assertSame(0, $baseline['newFindings'] ?? null);
+
+                $hook = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook', '--fail-on-new', '--baseline', ...$operands], $directory);
+                $hook->mustRun();
+                self::assertSame([], $this->decodeJsonOutput($hook)['findings']);
+            }
+        } finally {
+            $this->removeDir($parent);
+        }
+    }
+
+    /**
      * Verify analyse command writes trend history file.
      *
      * @throws JsonException - When the CLI report or stored trend history is invalid JSON.

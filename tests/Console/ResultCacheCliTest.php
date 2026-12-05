@@ -131,6 +131,8 @@ final class ResultCacheCliTest extends CliTestCase
     {
         $project = self::PROJECT_ROOT . '/tests/runtime-gruff-cache-' . bin2hex(random_bytes(6));
         self::assertTrue(mkdir($project . '/src', 0777, true));
+        // This fixture is a separate application nested inside the analyser's test tree.
+        self::assertNotFalse(file_put_contents($project . '/composer.json', '{"name":"fixture/cache-budget"}'));
         self::assertNotFalse(file_put_contents($project . '/README.md', "Cache budget fixture.\n"));
         self::assertNotFalse(file_put_contents(
             $project . '/src/Danger.php',

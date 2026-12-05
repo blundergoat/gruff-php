@@ -300,12 +300,13 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             $name = $node->name instanceof Node\Identifier ? $node->name->toString() : $node->name->value;
             $calledNames[strtolower($name)] = true;
         } elseif ($node instanceof Expr\Array_) {
-            if (CallableReferenceResolver::hasUnresolvedSameClassCallableArrayMethod($node, $owner)) {
-                return false;
-            }
-            $name = CallableReferenceResolver::sameClassCallableArrayMethodName($node, $owner);
-            if ($name !== null) {
-                $calledNames[strtolower($name)] = true;
+            $parts = CallableReferenceResolver::callableArrayExpressions($node);
+            if ($parts !== null && (CallableReferenceResolver::isSameClassCallableTarget($parts['target'], $owner)
+                    || $this->isPeerReceiver($parts['target'], $owner, $peers))) {
+                if (!$parts['method'] instanceof Node\Scalar\String_) {
+                    return false;
+                }
+                $calledNames[strtolower($parts['method']->value)] = true;
             }
         }
 
