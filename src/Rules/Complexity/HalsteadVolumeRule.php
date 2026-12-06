@@ -55,7 +55,7 @@ final readonly class HalsteadVolumeRule implements RuleInterface
             defaultSeverity:   Severity::Advisory,
             confidence:        Confidence::Medium,
             severityThreshold: new SeverityThreshold(8000, Severity::Advisory),
-            // Off unless a project sets `enabled: true`: precision-floor M14 judged 10 of 18 findings worth acting on, under
+            // Off unless a project sets `enabled: true`: calibration judged 10 of 18 findings worth acting on, under
             // the 0.60 floor, and its not-worth findings are straight-line arithmetic, registration tables and option wiring,
             // whose volume no bounded repair removes.
             isEnabledByDefault: false,

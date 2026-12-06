@@ -18,6 +18,7 @@ use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Engine\Source\SourceFile;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
@@ -492,31 +493,34 @@ final class GitDiffProviderTest extends TestCase
     }
 
     /**
-     * Verify symbol scope keeps a signature-line finding when the changed hunk is inside the method body.
+     * Pin method, constant, property and enum-case ownership when the changed line lies inside a declaration.
      *
-     * @return void - Asserts the changed method's signature finding remains and the sibling's is suppressed.
+     * @param int       $changedLine - Line selected by the hook.
+     * @param list<int> $expected    - Finding anchors that belong to the edited declaration.
+     *
+     * @return void - Verifies retained member and class anchors and the corresponding suppression count.
      */
-    public function testDiffFindingFilterSymbolScopeKeepsSignatureFindingForChangedBody(): void
+    #[TestWith([11, [2, 9]])]
+    #[TestWith([14, [2, 13]])]
+    #[TestWith([17, [2, 16]])]
+    #[TestWith([21, [21]])]
+    public function testSymbolScopeKeepsFindingsOnTheEditedDeclarationAndItsClass(int $changedLine, array $expected): void
     {
-        $unit       = $this->analysisUnit('src/Example.php', $this->symbolScopeSource());
-        $diffResult = new DiffResult(
+        $path = 'src/Example.php';
+        $unit = $this->analysisUnit($path, $this->symbolScopeSource());
+        $diff = new DiffResult(
             active:       true,
             mode:         'explicit-ranges',
             base:         null,
-            changedLines: ['src/Example.php' => [new ChangedLineRange(11, 11)]],
-            changedFiles: ['src/Example.php'],
+            changedLines: [$path => [new ChangedLineRange($changedLine, $changedLine)]],
+            changedFiles: [$path],
             message:      'test',
         );
-        $findings   = [
-            $this->finding('src/Example.php', 4),
-            $this->finding('src/Example.php', 9),
-        ];
+        $findings = array_map(fn(int $line): Finding => $this->finding($path, $line), [2, 4, 9, 13, 16, 21, 22]);
+        $result   = (new DiffFindingFilter())->apply($findings, $diff, [$unit], DiffFindingFilter::SCOPE_SYMBOL);
 
-        $result = (new DiffFindingFilter())->apply($findings, $diffResult, [$unit], DiffFindingFilter::SCOPE_SYMBOL);
-
-        self::assertCount(1, $result->findings);
-        self::assertSame(9, $result->findings[0]->line);
-        self::assertSame(1, $result->suppressedCount);
+        self::assertSame($expected, array_map(static fn(Finding $finding): ?int => $finding->line, $result->findings));
+        self::assertSame(count($findings) - count($expected), $result->suppressedCount);
     }
 
     /**
@@ -747,7 +751,7 @@ PATCH,
     }
 
     /**
-     * Provide sibling-method source for symbol-scope filtering tests.
+     * Provide distinct declarations with multiline bodies and initializers for range selection.
      *
      * @return string - PHP source declaring one edited and one untouched sibling method for scope filtering
      */
@@ -766,6 +770,16 @@ final class Example
     {
         echo 'new';
     }
+    public const DEFAULTS = [
+        1,
+    ];
+    public array $values = [
+        2,
+    ];
+}
+enum Mode: string {
+    case Fast = 'fast';
+    case Slow = 'slow';
 }
 PHP;
     }

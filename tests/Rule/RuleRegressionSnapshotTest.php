@@ -82,7 +82,7 @@ final class RuleRegressionSnapshotTest extends TestCase
 
 
 
-        // M10 D23 (2026-09-25) removed one: synthetic-secrets.php's digit-free mixed-case alphabet run, since a
+        // The classification decision of 2026-09-25 removed one: synthetic-secrets.php's digit-free mixed-case alphabet run, since a
         // qualifying high-entropy literal now holds a letter and a digit.
 
 
@@ -116,10 +116,10 @@ final class RuleRegressionSnapshotTest extends TestCase
 
 
 
-        // Precision-floor M09 (2026-11-22): default scans no longer run test-quality.setup-bloat, and
+        // Since 2026-11-22: default scans no longer run test-quality.setup-bloat, and
         // complexity.maintainability-index is off by default.
 
-        // 0.6.0 M01 (2026-11-24): naming.abbreviation-allowlist exempts common 2-3 letter English words and universal
+        // Since 2026-11-24: naming.abbreviation-allowlist exempts common 2-3 letter English words and universal
         // technical terms (27 fixture hits such as $sum, $row, $out, $zip, $tag, $map, $ok, $one, $two, $ids, $ssl, $xml, $api).
 
         // 0.6.0 PR #14 fix (2026-11-25): docs.missing-return-tag now checks line-anchored @return tags instead of substring matches,

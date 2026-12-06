@@ -46,7 +46,7 @@ final class DisabledSslVerificationRule implements RuleInterface
             tier:            RuleTier::V01,
             defaultSeverity: Severity::Warning,
             confidence:      Confidence::High,
-            // Off unless a project sets `enabled: true`: precision-floor M02 found it right on its 1 judged finding, with the rest unresolved, too few
+            // Off unless a project sets `enabled: true`: calibration found it right on its 1 judged finding, with the rest unresolved, too few
             // to establish its precision floor, so it is off by default rather than deleted (ADR-034).
             isEnabledByDefault: false,
         );

@@ -48,8 +48,7 @@ Install as a project dev dependency:
 
 ```bash
 composer require --dev blundergoat/gruff-php
-vendor/bin/gruff-php init
-vendor/bin/gruff-php summary
+vendor/bin/gruff-php summary .
 ```
 
 From a source checkout:
@@ -63,12 +62,10 @@ php bin/gruff-php --help
 
 ## Quick Start
 
-```bash
-# Create the project config.
-vendor/bin/gruff-php init
+Run the first scan from your project root. Gruff uses its built-in defaults when the project has no configuration.
 
-# Review the current finding mix.
-vendor/bin/gruff-php summary
+```bash
+vendor/bin/gruff-php summary .
 
 # Explore without failing because of findings.
 vendor/bin/gruff-php analyse --fail-on none
@@ -167,7 +164,14 @@ vendor/bin/gruff-php analyse --profile security --no-baseline --fail-on warning
 
 ## Configuration
 
-Place `.gruff-php.yaml` in your project root. `analyse`, `report`, `dashboard`, `summary`, `hook`, and `check-ignore` pick it up automatically unless you pass `--config <path>` or `--no-config`. If `.gruff-php.yaml` is absent, legacy `.gruff.yaml` still loads. Unknown keys and unsupported rule options fail closed; run `vendor/bin/gruff-php migrate-config` to convert a `0.5` config without modifying the original file.
+To customize thresholds, optionally create `.gruff-php.yaml` in the project root.
+
+```bash
+vendor/bin/gruff-php init
+vendor/bin/gruff-php summary .
+```
+
+`analyse`, `report`, `dashboard`, `summary`, `hook`, and `check-ignore` load the file automatically unless you pass `--config <path>` or `--no-config`. If `.gruff-php.yaml` is absent, legacy `.gruff.yaml` still loads. Unknown keys and unsupported rule options fail closed; run `vendor/bin/gruff-php migrate-config` to convert a `0.5` config without modifying the original file.
 
 ```yaml
 schemaVersion: gruff-php.config.v0.1

@@ -53,7 +53,7 @@ final readonly class MaintainabilityIndexRule implements RuleInterface
             defaultSeverity:   Severity::Advisory,
             confidence:        Confidence::Low,
             severityThreshold: new SeverityThreshold(35, Severity::Advisory),
-            // Off by default since precision-floor M09: right on 8 of 14 judged findings on unseen code.
+            // Off by default after precision calibration: right on 8 of 14 judged findings on unseen code.
             isEnabledByDefault: false,
             falsePositiveShapes: [
                 [

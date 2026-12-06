@@ -14,6 +14,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixes
 
+- In symbol scope, editing a method no longer reports findings on untouched class constants, properties or enum cases. Editing a multiline initializer selects its declaration. Names declared together share one scope.
 - When enabled, `dead-code.unused-private-method` recognizes private method calls through another object of the same class, including branch assignments, by-reference captures, and local PHPDoc import aliases.
 - PHP source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
 - Config errors for 0.5 severity maps and retired rule selections show the full command to migrate to a new YAML file.

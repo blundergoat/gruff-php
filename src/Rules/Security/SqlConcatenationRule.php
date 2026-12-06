@@ -77,7 +77,7 @@ final class SqlConcatenationRule implements RuleInterface
             tier:                RuleTier::V01,
             defaultSeverity:     Severity::Warning,
             confidence:          Confidence::Medium,
-            // Off unless a project sets `enabled: true`: precision-floor M02 found it right on 4 of 11 judged findings, too few
+            // Off unless a project sets `enabled: true`: calibration found it right on 4 of 11 judged findings, too few
             // to establish its precision floor, so it is off by default rather than deleted (ADR-034).
             isEnabledByDefault: false,
             defaultOptions:      [

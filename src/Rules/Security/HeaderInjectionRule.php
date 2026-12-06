@@ -51,7 +51,7 @@ final class HeaderInjectionRule implements RuleInterface
             tier:            RuleTier::V01,
             defaultSeverity: Severity::Warning,
             confidence:      Confidence::Medium,
-            // Off unless a project sets `enabled: true`: precision-floor M02 left 9 findings across the corpus after its repair, fewer than the ten a
+            // Off unless a project sets `enabled: true`: calibration left 9 findings across the corpus after its repair, fewer than the ten a
             // precision floor needs, so it stays opt-in until more evidence exists (ADR-034).
             isEnabledByDefault: false,
             falsePositiveShapes: [
