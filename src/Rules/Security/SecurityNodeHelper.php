@@ -41,9 +41,11 @@ final class SecurityNodeHelper
         'env'                   => [['key']],
         'exec'                  => [['command']],
         'extract'               => [['array']],
+        'file'                  => [['filename']],
         'file_get_contents'     => [['filename']],
         'file_put_contents'     => [['filename'], ['data']],
         'fopen'                 => [['filename']],
+        'get_headers'           => [['url']],
         'getenv'                => [['name']],
         'glob'                  => [['pattern']],
         'header'                => [['header']],
@@ -66,6 +68,8 @@ final class SecurityNodeHelper
         'simplexml_load_string' => [['data']],
         // Microsoft documents `tsql`; the PHPStan stub bundled here declares `sql`. Neither is reflectable.
         'sqlsrv_query'          => [['conn'], ['sql', 'tsql']],
+        'strcasecmp'            => [['string1'], ['string2']],
+        'strcmp'                => [['string1'], ['string2']],
         'system'                => [['command']],
         'unlink'                => [['filename']],
         'unserialize'           => [['data'], ['options']],
@@ -135,6 +139,28 @@ final class SecurityNodeHelper
     }
 
     /**
+     * Gets a statically resolved function name and rejects namespace fallback.
+     * @param FuncCall $call - Candidate call or first-class callable.
+     * @return string|null - Lowercase resolved name, or null for a dynamic or ambiguous callee.
+     */
+    public static function resolvedFunctionName(FuncCall $call): ?string
+    {
+        if (!$call->name instanceof Name || $call->isFirstClassCallable()) {
+            return null;
+        }
+        $resolved = $call->name->getAttribute('resolvedName');
+        if ($resolved instanceof Name) {
+            return $resolved->toLowerString();
+        }
+        // An unqualified call in a namespace could use a function declared in another file.
+        if ($call->name->getAttribute('namespacedName') instanceof Name) {
+            return null;
+        }
+
+        return $call->name->isRelative() ? null : $call->name->toLowerString();
+    }
+
+    /**
      * Returns one call argument by its accepted parameter names or positional index.
      *
      * @param array<int|string, Node\Arg|Node\ArgPlaceholder|Node\VariadicPlaceholder> $args           - Call arguments; empty omits all parameters.
@@ -181,12 +207,13 @@ final class SecurityNodeHelper
      *
      * @param FuncCall $call - Function call whose argument is read from its mapped name or positional slot.
      * @param int $index - Zero-based parameter position the rule wants.
+     * @param string|null $functionName - Canonical name when the caller already resolved an alias.
      *
      * @return Expr|null - Argument value, or null when absent or represented only by a placeholder.
      */
-    public static function sinkArgumentValue(FuncCall $call, int $index): ?Expr
+    public static function sinkArgumentValue(FuncCall $call, int $index, ?string $functionName = null): ?Expr
     {
-        $functionName = self::globalFunctionName($call);
+        $functionName ??= self::globalFunctionName($call);
 
         $parameterNames = $functionName === null ? [] : (self::SINK_PARAMETERS[$functionName][$index] ?? []);
 
@@ -664,6 +691,24 @@ final class SecurityNodeHelper
         }
 
         return $construction instanceof Scalar\InterpolatedString ? array_values($construction->parts) : [$construction];
+    }
+
+    /**
+     * Proves that an expression yields a plain shell word from literals in the code.
+     *
+     * @param Expr $operand - Shell operand or assignment value.
+     * @return bool - True for a literal word or a full ternary whose two branches qualify.
+     */
+    public static function isPlainShellWordOrChoice(Expr $operand): bool
+    {
+        if ($operand instanceof Scalar\String_) {
+            // Accept a whole word with no whitespace, quotes or shell separators.
+            return preg_match('~\A[\w./:=+-]+\z~', $operand->value) === 1;
+        }
+
+        // Only the selected branch reaches the command.
+        return $operand instanceof Expr\Ternary && $operand->if !== null
+            && self::isPlainShellWordOrChoice($operand->if) && self::isPlainShellWordOrChoice($operand->else);
     }
 
     /**

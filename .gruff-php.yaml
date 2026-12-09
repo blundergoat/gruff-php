@@ -250,15 +250,9 @@ rules:
     # Forces PHP error display on via ini_set(display_errors, ...), leaking diagnostics in production.
     security.debug-mode-enabled:
         enabled: true
-    # Composer path repository
-    security.dependency-composer-path:
-        enabled: false
     # Composer install-time shell script
     security.dependency-composer-script:
         enabled: true
-    # Composer VCS repository
-    security.dependency-composer-vcs:
-        enabled: false
     # Disabled SSL verification
     security.disabled-ssl-verification:
         enabled: true

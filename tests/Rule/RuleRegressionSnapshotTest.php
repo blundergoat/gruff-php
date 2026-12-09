@@ -21,12 +21,6 @@ use GruffPhp\Rules\Docs\MissingReadmeRule;
 use GruffPhp\Rules\Docs\ParamCommentRule;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Rules\Security\DangerousFunctionCallRule;
-use GruffPhp\Rules\Security\DebugModeEnabledRule;
-use GruffPhp\Rules\Security\DependencyComposerPathRule;
-use GruffPhp\Rules\Security\DependencyComposerVcsRule;
-use GruffPhp\Rules\Security\DisabledSslVerificationRule;
-use GruffPhp\Rules\Security\HeaderInjectionRule;
-use GruffPhp\Rules\Security\SilentCatchRule;
 use GruffPhp\Rules\Security\SqlConcatenationRule;
 use GruffPhp\Rules\Security\UnsafeUnserializeRule;
 use GruffPhp\Rules\SensitiveData\DatabaseUrlPasswordRule;
@@ -73,7 +67,7 @@ final class RuleRegressionSnapshotTest extends TestCase
 
 
 
-        self::assertCount(163, $units);
+        self::assertCount(164, $units);
 
 
 
@@ -124,7 +118,10 @@ final class RuleRegressionSnapshotTest extends TestCase
 
         // 0.6.0 PR #14 fix (2026-11-25): docs.missing-return-tag now checks line-anchored @return tags instead of substring matches,
         // so ReturnDescriptionFixture::noReturnTagIsClean() (whose prose says "no @return tag at all") is now caught (+1 -> 1948).
-        self::assertCount(1948, $findings);
+        // 0.7.0 turns on security.debug-mode-enabled, security.disabled-ssl-verification and security.header-injection (+15, +6, +30)
+        // and adds three security rules, each firing once in the new Security/transport-and-token-checks.php unit (+3 -> 2002).
+        // The default-on silent-catch rule adds 16 findings to this fixture corpus.
+        self::assertCount(2018, $findings);
 
 
 
@@ -141,7 +138,7 @@ final class RuleRegressionSnapshotTest extends TestCase
         // 0.7.0 corrects TestDox titles and moves reflection findings to the access lines.
         // setAccessible(true) counts as an access, so three reflection findings anchor on that line, two lines earlier.
         self::assertSame(
-            '5df0f84c2f62b4840934e861dd46afd2237269827057536b44f86de802ceb659',
+            '8e3e1c4b81cd04b03c69492f34e72f503316dc2a08c33335cb8d38bbcfb734a6',
             hash('sha256', $json),
         );
     }
@@ -167,12 +164,6 @@ final class RuleRegressionSnapshotTest extends TestCase
                              MissingReadmeRule::ID,
                              ParamCommentRule::ID,
                              DangerousFunctionCallRule::ID,
-                             DebugModeEnabledRule::ID,
-                             DependencyComposerPathRule::ID,
-                             DependencyComposerVcsRule::ID,
-                             DisabledSslVerificationRule::ID,
-                             HeaderInjectionRule::ID,
-                             SilentCatchRule::ID,
                              SqlConcatenationRule::ID,
                              UnsafeUnserializeRule::ID,
                              DatabaseUrlPasswordRule::ID,

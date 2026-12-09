@@ -356,6 +356,238 @@ final class SecurityRulesTest extends TestCase
     }
 
     /**
+     * Checks SQL interval locals whose writes produce integers and locals that can be replaced with raw input.
+     * @return void - Asserts warnings for unproven operands and a possible SQL comment marker.
+     */
+    public function testSqlUsesOnlyProvenIntegerAssignments(): void
+    {
+        $unit = $this->parseSource(<<<'PHP'
+<?php
+function migrate(bool $replace): void
+{
+    global $wpdb;
+    $hours = (int) $_GET['hours'];
+    $minutes = (int) $_GET['minutes'];
+    $wpdb->query("UPDATE $wpdb->posts SET post_date = DATE_ADD(post_date, INTERVAL '$hours:$minutes' HOUR_MINUTE)");
+    $wpdb->query("UPDATE $wpdb->posts SET post_date = post_date-$hours");
+    $other = $replace ? $_GET['hours'] : 1;
+    $wpdb->query("UPDATE $wpdb->posts SET post_date = DATE_ADD(post_date, INTERVAL '$other' HOUR)");
+}
+function writeStatus(): void
+{
+    global $wpdb;
+    $code = (int) $_GET['code'];
+    updateCode($code);
+    $wpdb->query("UPDATE $wpdb->posts SET status = $code");
+}
+PHP, 'src/Migration.php');
+
+        self::assertSame([8, 10, 17], self::findingLines($this->findingsForRule($unit, SqlConcatenationRule::ID)));
+    }
+
+    /**
+     * Checks quoted SQL timestamps built from fixed date formats.
+     * @return void - Asserts warnings for a raw format, namespace shadowing, an unquoted insertion and a modified date.
+     */
+    public function testSqlQuotedTimestampRequiresGlobalFormatterAndFixedFormat(): void
+    {
+        $source = <<<'PHP'
+<?php
+namespace Fixture;
+function gmdate(string $format): string { return $format; }
+function migrate(string $initial): void
+{
+    global $wpdb;
+    $now = \gmdate('Y-m-d H:i:59');
+    $wpdb->query("UPDATE $wpdb->posts SET modified = '$now'");
+    $wpdb->query("UPDATE $wpdb->posts SET modified = $now");
+    $dynamic = \gmdate($_GET['format']);
+    $wpdb->query("UPDATE $wpdb->posts SET modified = '$dynamic'");
+    $shadowed = gmdate('Y-m-d');
+    $wpdb->query("UPDATE $wpdb->posts SET modified = '$shadowed'");
+    $edited = \gmdate('Y-m-d');
+    $edited[0] = $initial;
+    $wpdb->query("UPDATE $wpdb->posts SET modified = '$edited'");
+}
+PHP;
+        $path = tempnam(sys_get_temp_dir(), 'gruff-date-migration-');
+        self::assertIsString($path);
+        try {
+            file_put_contents($path, $source);
+            $unit = $this->parser->parse(new SourceFile($path, 'src/DateMigration.php', SourceFile::TYPE_PHP));
+            self::assertSame([9, 11, 13, 16], self::findingLines($this->findingsForRule($unit, SqlConcatenationRule::ID)));
+        } finally {
+            unlink($path);
+        }
+    }
+
+    /**
+     * Checks the fixed list used in a prepared option update and the boundaries that can change its query text.
+     * @return void - Asserts warnings for dynamic tokens, unresolved functions, and unsupported SQL or receivers.
+     */
+    public function testSqlAcceptsFixedPlaceholderListInWordPressPrepare(): void
+    {
+        $source = <<<'PHP'
+<?php
+namespace Fixture;
+function updateOptions(array $options): void
+{
+    global $wpdb;
+    $wpdb->query($wpdb->prepare("UPDATE $wpdb->options SET autoload = %s WHERE option_name IN (" . \implode(',', \array_fill(0, count($options), '%s')) . ')', $options));
+    $wpdb->query($wpdb->prepare("UPDATE options SET autoload = %s WHERE option_name IN (" . \implode($_GET['separator'], \array_fill(0, count($options), '%s')) . ')', $options));
+    $wpdb->query($wpdb->prepare("UPDATE options SET autoload = %s WHERE option_name IN (" . \implode(',', \array_fill(0, count($options), $_GET['placeholder'])) . ')', $options));
+    $wpdb->query($wpdb->prepare("UPDATE options SET autoload = %s WHERE option_name IN (" . implode(',', \array_fill(0, count($options), '%s')) . ')', $options));
+    $wpdb->query($wpdb->prepare("UPDATE options SET autoload = %s WHERE option_name IN (" . \implode(',', array_fill(0, count($options), '%s')) . ')', $options));
+    $wpdb->query("UPDATE options SET autoload = %s WHERE option_name IN (" . \implode(',', \array_fill(0, count($options), '%s')) . ')');
+    $wpdb->query($wpdb->prepare("UPDATE options SET autoload = %s WHERE option_name IN ('" . \implode(',', \array_fill(0, count($options), '%s')) . "')", $options));
+    $wpdb->query($wpdb->prepare("UPDATE options SET autoload = %s WHERE option_name IN (" . \implode(',', \array_fill(0, count($options), '%s')) . ')'));
+}
+function localReceiver($wpdb, array $options): void
+{
+    $wpdb->query($wpdb->prepare("UPDATE options SET autoload = %s WHERE option_name IN (" . \implode(',', \array_fill(0, count($options), '%s')) . ')', $options));
+}
+PHP;
+        $path = tempnam(sys_get_temp_dir(), 'gruff-sql-');
+        self::assertIsString($path);
+        file_put_contents($path, $source);
+
+        try {
+            $unit = (new PhpFileParser())->parse(new SourceFile($path, 'src/OptionUpdate.php', SourceFile::TYPE_PHP));
+            self::assertSame([7, 8, 9, 10, 11, 12, 13, 17], self::findingLines($this->findingsForRule($unit, SqlConcatenationRule::ID)));
+        } finally {
+            unlink($path);
+        }
+    }
+
+    /**
+     * Checks the integer conversion used by the WordPress comment-status update.
+     * @return void - Verifies which list producers and local uses keep a warning at the query.
+     */
+    public function testSqlAcceptsIntegerListsInUnquotedInClause(): void
+    {
+        $source = <<<'PHP'
+<?php
+namespace Fixture;
+function restoreComments(array $comments, string $status): void
+{
+    global $wpdb;
+    $ids = \implode(', ', \array_map('intval', $comments));
+    $wpdb->query($wpdb->prepare("UPDATE $wpdb->comments SET comment_approved = %s WHERE comment_ID IN ($ids)", $status));
+}
+PHP;
+        $controls = [
+            'raw items'           => str_replace("\\array_map('intval', \$comments)", '$comments', $source),
+            'dynamic callback'    => str_replace("'intval'", '$status', $source),
+            'other callback'      => str_replace("'intval'", "'strval'", $source),
+            'dynamic separator'   => str_replace("', '", '$status', $source),
+            'other separator'     => str_replace("', '", "' OR '", $source),
+            'unresolved map'      => str_replace('\array_map', 'array_map', $source),
+            'unresolved join'     => str_replace('\implode', 'implode', $source),
+            'offset write'        => str_replace('$wpdb->query(', '$ids[0] = $status; $wpdb->query(', $source),
+            'reference escape'    => str_replace('$wpdb->query(', '$alias = &$ids; $wpdb->query(', $source),
+            'call escape'         => str_replace('$wpdb->query(', 'revise($ids); $wpdb->query(', $source),
+            'alternate value'     => str_replace('$wpdb->query(', 'if ($status) $ids = $status; $wpdb->query(', $source),
+            'quoted position'     => str_replace('IN ($ids)', "IN ('\$ids')", $source),
+            'partial list'        => str_replace('IN ($ids)', 'IN ($ids, 0)', $source),
+            'another operand'     => str_replace('SET comment_approved = %s', 'SET comment_approved = $status', $source),
+        ];
+        $inline = str_replace('IN ($ids)', 'IN (" . \implode(\',\', \array_map(\'intval\', $comments)) . ")', $source);
+        $parser = new PhpFileParser();
+        $path = tempnam(sys_get_temp_dir(), 'gruff-sql-');
+        self::assertIsString($path);
+        $file = new SourceFile($path, 'src/RestoreComments.php', SourceFile::TYPE_PHP);
+
+        try {
+            foreach (['assigned list' => $source, 'inline list' => $inline, ...$controls] as $case => $fixture) {
+                file_put_contents($path, $fixture);
+                $unit = $parser->parse($file);
+                self::assertSame([], $unit->diagnostics, $case);
+                self::assertSame(isset($controls[$case]) ? [7] : [], self::findingLines($this->findingsForRule($unit, SqlConcatenationRule::ID)), $case);
+            }
+        } finally {
+            unlink($path);
+        }
+    }
+
+    /**
+     * Checks the literal column loop and changes that can expose a different name at the SQL sink.
+     * @return void - Asserts that the warning disappears only when the list and binding are fully visible.
+     */
+    public function testSqlAcceptsUnchangedIdentifiersFromLiteralLoop(): void
+    {
+        $source = <<<'PHP'
+<?php
+function cleanupLegacyColumns(): void
+{
+    global $wpdb;
+    $fields = ['legacy_flag', 'legacy_kind'];
+    $wpdb->hide_errors();
+    foreach ($fields as $column) {
+        $wpdb->query("ALTER TABLE $wpdb->options DROP $column");
+    }
+}
+PHP;
+        $controls = [
+            'request item'        => str_replace("'legacy_flag'", '$_GET[\'field\']', $source),
+            'non-identifier item' => str_replace("'legacy_flag'", "'legacy flag'", $source),
+            'spread item'         => str_replace("'legacy_flag'", '...$_GET[\'fields\']', $source),
+            'offset write'        => str_replace('$wpdb->hide_errors();', '$fields[0] = $_GET[\'field\'];', $source),
+            'list reference'      => str_replace('$wpdb->hide_errors();', '$alias = &$fields;', $source),
+            'escaped list'        => str_replace('$wpdb->hide_errors();', 'changeFields($fields);', $source),
+            'by-name write'       => str_replace('$wpdb->hide_errors();', 'extract($_GET);', $source),
+            'runtime array'       => str_replace(['$fields', '$wpdb->hide_errors();'], ['$http_response_header', 'file_get_contents($_GET[\'url\']);'], $source),
+            'conditional list'   => str_replace('$fields =', 'if (includeLegacyColumns()) $fields =', $source),
+            'reference loop'     => str_replace('as $column', 'as &$column', $source),
+            'rebound value'      => str_replace('$wpdb->query(', '$column = $_GET[\'field\']; $wpdb->query(', $source),
+            'read after loop'    => str_replace(["as \$column) {", "    }\n}"], ["as \$column) {}", "\n}"], $source),
+        ];
+        $quiet = $this->parseSource($source, 'src/Upgrade.php');
+        self::assertSame([], self::findingLines($this->findingsForRule($quiet, SqlConcatenationRule::ID)));
+
+        foreach ($controls as $case => $control) {
+            $unit = $this->parseSource($control, 'src/Upgrade.php');
+            self::assertSame([8], self::findingLines($this->findingsForRule($unit, SqlConcatenationRule::ID)), $case);
+        }
+    }
+
+    /**
+     * Checks shell arguments from an integer parameter and from paths that can replace its value.
+     * @return void - Checks that both shell rules preserve warnings for unproven arguments.
+     */
+    public function testShellKeepsIntegerParameterProofUntilAWriteOrAlias(): void
+    {
+        $source = <<<'PHP'
+<?php
+namespace App;
+use function extract as loadLocals;
+function sendSignal(int $pid, int $signal, int $overwritten, int &$aliased): void
+{
+    exec("kill -{$signal} " . (int) $pid . ' 2>/dev/null');
+    $overwritten = $_GET['signal'];
+    exec("kill -{$overwritten} " . (int) $pid);
+    exec("kill -{$aliased} " . (int) $pid);
+    exec("echo {$signal} " . (int) $pid);
+}
+function sendSignalWithBindings(int $pid, int $signal, array $options): void
+{
+    loadLocals($options);
+    exec("kill -{$signal} " . (int) $pid);
+}
+PHP;
+        $path = tempnam(sys_get_temp_dir(), 'gruff-int-');
+        self::assertIsString($path);
+
+        try {
+            self::assertNotFalse(file_put_contents($path, $source));
+            $unit = $this->parser->parse(new SourceFile($path, 'src/Signal.php', SourceFile::TYPE_PHP));
+            self::assertSame([8, 9, 15], self::findingLines($this->findingsForRule($unit, ProcessCommandConstructionRule::ID)));
+            self::assertSame([8, 9, 10, 15], self::findingLines($this->findingsForRule($unit, DangerousFunctionCallRule::ID)));
+        } finally {
+            unlink($path);
+        }
+    }
+
+    /**
      * Assert that the cumulative fixture reports the listed security rules without duplicate fingerprints.
      *
      * @return void - Asserts presence of the listed rule ids and uniqueness of finding fingerprints.

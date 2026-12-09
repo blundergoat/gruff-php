@@ -137,7 +137,7 @@ final readonly class ResultCache
     {
 
         // If the cache directory cannot be created, keep the scan usable without saved results.
-        if (!is_dir($this->cacheDir) && !mkdir($this->cacheDir, 0775, true) && !is_dir($this->cacheDir)) {
+        if (!is_dir($this->cacheDir) && !$this->createCacheDir()) {
             // Cache directory is absent and could not be created; skip persisting since the cache is best-effort.
             return;
         }
@@ -158,6 +158,24 @@ final readonly class ResultCache
         }
 
         file_put_contents($this->pathFor($key), $json, LOCK_EX);
+    }
+
+    /**
+     * Creates the cache directory, accepting that another process may create it first.
+     *
+     * Workers can race on the first cache write. If another worker creates the directory first, the cache write can proceed quietly.
+     *
+     * @return bool - True when the directory exists afterwards, whoever created it.
+     */
+    private function createCacheDir(): bool
+    {
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            return mkdir($this->cacheDir, 0775, true) || is_dir($this->cacheDir);
+        } finally {
+            restore_error_handler();
+        }
     }
 
     /**

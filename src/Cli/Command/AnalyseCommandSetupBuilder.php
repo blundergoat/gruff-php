@@ -300,7 +300,8 @@ final readonly class AnalyseCommandSetupBuilder
         }
 
         if ($common === null) {
-            return $launchDirectory;
+            // The launch project's config still applies to planned paths, such as a file checked before it has been created.
+            return self::nearestProjectRoot($launchDirectory) ?? $launchDirectory;
         }
 
         $launchRoot = self::nearestProjectRoot($launchDirectory);

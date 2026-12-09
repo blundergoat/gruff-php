@@ -85,6 +85,38 @@ final class InlineSuppressionCliTest extends CliTestCase
     }
 
     /**
+     * Exercises a literal shell choice alongside choices that can introduce uncontrolled words or shell separators.
+     *
+     * @return void - Asserts the two rejected sink locations after the rules' duplicate merge.
+     */
+    public function testLiteralShellChoiceIsQuietWithBothRulesEnabled(): void
+    {
+        $project = $this->writeProject();
+
+        try {
+            $source = <<<'PHP'
+                <?php
+                shell_exec('stty 2> ' . (DIRECTORY_SEPARATOR === '\\' ? 'NUL' : '/dev/null'));
+                shell_exec('stty 2> ' . (DIRECTORY_SEPARATOR === '\\' ? 'NUL' : $_GET['output']));
+                shell_exec('stty 2> ' . (DIRECTORY_SEPARATOR === '\\' ? "NUL\n" : '/dev/null'));
+                PHP;
+            self::assertNotFalse(file_put_contents($project . '/src/Db.php', $source));
+            $report = $this->decodeJsonOutput($this->scan($project, 'json'));
+            $shell = [];
+            foreach ($this->listAt($report, 'findings') as $finding) {
+                $finding = $this->decodedJsonObject($finding);
+                if (in_array($finding['ruleId'] ?? null, ['security.process-command-construction', 'security.dangerous-function-call'], true)) {
+                    $shell[] = [$finding['line'] ?? null, $finding['ruleId']];
+                }
+            }
+
+            self::assertSame([[3, 'security.process-command-construction'], [4, 'security.process-command-construction']], $shell);
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
      * Checks two text audit rows and the reasons and kinds collected from SARIF results that contain a suppression.
      *
      * @return void - Asserts selected text counts and the ordered SARIF suppression reasons.

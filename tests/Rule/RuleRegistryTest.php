@@ -34,9 +34,7 @@ use GruffPhp\Rules\Contracts\RuleInterface;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Security\DebugModeEnabledRule;
-use GruffPhp\Rules\Security\DependencyComposerPathRule;
 use GruffPhp\Rules\Security\DependencyComposerScriptRule;
-use GruffPhp\Rules\Security\DependencyComposerVcsRule;
 use GruffPhp\Rules\Security\DisabledSslVerificationRule;
 use GruffPhp\Rules\Security\ErrorSuppressionRule;
 use GruffPhp\Rules\Security\ExtractCompactUserInputRule;
@@ -117,8 +115,7 @@ final class RuleRegistryTest extends TestCase
             JwtTokenRule::ID,
             PiiTestFixtureRule::ID, PrivateKeyRule::ID,
             DangerousFunctionCallRule::ID, DebugModeEnabledRule::ID,
-            DependencyComposerPathRule::ID, DependencyComposerScriptRule::ID,
-            DependencyComposerVcsRule::ID,
+            DependencyComposerScriptRule::ID,
             DisabledSslVerificationRule::ID,
             ErrorSuppressionRule::ID, ExtractCompactUserInputRule::ID,
             HeaderInjectionRule::ID,
@@ -311,7 +308,7 @@ final class RuleRegistryTest extends TestCase
     /**
      * Verify default rule definitions keep stable reporting and config metadata.
      *
-     * @return void - Asserts 83 definitions and the expected hash of their sorted metadata.
+     * @return void - Asserts 84 definitions and the expected hash of their sorted metadata.
      */
     public function testDefaultRuleDefinitionsStayStable(): void
     {
@@ -342,7 +339,7 @@ final class RuleRegistryTest extends TestCase
         usort($definitions, static fn(array $left, array $right): int => $left['id'] <=> $right['id']);
         $json = json_encode($definitions, JSON_THROW_ON_ERROR);
 
-        self::assertCount(83, $definitions);
+        self::assertCount(84, $definitions);
 
 
 
@@ -356,7 +353,7 @@ final class RuleRegistryTest extends TestCase
 
 
         self::assertSame(
-            '4899004a57cf211d4581452c019bcd6bf7bae4a0b10b5451edab0b3013b9526c',
+            '72dc5c88d3f42cfed669c8cf800b029e5a5232ed2d89c36df25da6d4bd91a079',
             hash('sha256', $json),
         );
     }

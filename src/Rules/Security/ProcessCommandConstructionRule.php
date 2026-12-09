@@ -29,7 +29,7 @@ use PhpParser\Node\Stmt;
  *
  * Spliced values that cannot break out of their argument stay quiet:
  * - an escapeshellarg() result outside an open quote, backtick, or `$(...)` command substitution, or an `(int)` cast;
- * - a local the code only ever sets to its own plain words, such as `$mode = $isDir ? 'J' : 'H'`.
+ * - a ternary of plain words, or a local proved to hold only plain words or integers.
  *
  * @phpstan-type ShellFrame array{quote: string|null, parenDepth: int}
  * @phpstan-type ShellDelimiterState array{frames: list<ShellFrame>, isEscaped: bool, inBacktick: bool}
@@ -87,7 +87,7 @@ final class ProcessCommandConstructionRule implements RuleInterface
             falsePositiveShapes: [
                 [
                     'shape'      => 'A procedural command whose spliced value is constrained by an earlier allow-list or validator rather than escaped where it is spliced.',
-                    'mitigation' => 'Only escapeshellarg() and (int) operands count as escaped at the concatenation itself, so escape the value there or pass a proc_open() argv array.',
+                    'mitigation' => 'Use escapeshellarg(), an integer cast, a choice of plain literal words or a proc_open() argv array. The rule also accepts a local proven to hold only plain literal words.',
                 ],
             ],
         );
@@ -214,14 +214,22 @@ final class ProcessCommandConstructionRule implements RuleInterface
                     continue;
                 }
 
-                // An (int) cast, or escapeshellarg() outside an open quote or pending backslash escape, cannot break out of its argument.
+                // Plain words and integers cannot open shell syntax. Escaping only counts outside an open delimiter.
                 if ($operand instanceof Expr\Cast\Int_
+                    || ($operand instanceof Expr\Ternary && SecurityNodeHelper::isPlainShellWordOrChoice($operand))
                     || ($this->isShellSafeOperand($operand, $analysisUnit) && !$this->hasOpenQuoteOrPendingEscape($literalText))) {
                     continue;
                 }
 
-                // The scan accepts a local when it finds only assignments that select one of the code's plain words.
-                if (LocalAssignmentEvidence::onlyEverHolds($analysisUnit, $operand, fn(Expr $assigned): bool => $this->isPlainWordOrChoice($assigned), false)) {
+                // An integer parameter can initialise the proof, but later unaccepted writes still invalidate it.
+                if (LocalAssignmentEvidence::onlyEverHolds(
+                    $analysisUnit,
+                    $operand,
+                    static fn(Expr $assigned): bool => $assigned instanceof Expr\Cast\Int_ || $assigned instanceof Scalar\Int_
+                        || SecurityNodeHelper::isPlainShellWordOrChoice($assigned),
+                    false,
+                    acceptsIntegerParameter: true,
+                )) {
                     continue;
                 }
 
@@ -371,26 +379,6 @@ final class ProcessCommandConstructionRule implements RuleInterface
         if (count($frames) > 1) {
             array_pop($frames);
         }
-    }
-
-    /**
-     * Reports whether an assigned value is one plain word, or a ternary choosing between plain words.
-     *
-     * @param Expr $assigned - Right-hand side of an assignment to a spliced local.
-     *
-     * @return bool - True for letters, digits and _ . / : = + - only; a quote, backslash, space or shell character never qualifies.
-     */
-    private function isPlainWordOrChoice(Expr $assigned): bool
-    {
-        // Plain literal strings qualify only when every character is a safe word or flag character.
-        if ($assigned instanceof Scalar\String_) {
-            // Excluding whitespace, quotes, backslashes, and shell separators keeps the word from opening a quote or starting another command.
-            return preg_match('~^[\w./:=+-]+$~', $assigned->value) === 1;
-        }
-
-        // The ternary's condition picks a word but never reaches the command, so only its two arms decide.
-        return $assigned instanceof Expr\Ternary && $assigned->if !== null
-            && $this->isPlainWordOrChoice($assigned->if) && $this->isPlainWordOrChoice($assigned->else);
     }
 
     /**

@@ -11,11 +11,11 @@ This catalogue matches `php bin/gruff-php list-rules --format json`. Use that
 command for complete machine-readable metadata, including thresholds and
 options.
 
-Total rules: 83
+Total rules: 84
 
 ## False-positive guidance
 
-47 of the 83 rules publish `falsePositiveShapes`: a list of shapes the detector is
+48 of the 84 rules publish `falsePositiveShapes`: a list of shapes the detector is
 known to misfire on, each paired with the mitigation that answers it. Every rule at
 `medium` or `low` confidence carries at least one, because a heuristic rule owes the
 reader the cases where its heuristic is wrong. A rule that catalogues nothing omits
@@ -94,7 +94,7 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `maintainability` | 1 |
 | `modernisation` | 2 |
 | `naming` | 6 |
-| `security` | 18 |
+| `security` | 19 |
 | `sensitive-data` | 7 |
 | `size` | 6 |
 | `test-quality` | 18 |
@@ -289,40 +289,35 @@ array-iteration callable (`array_filter`, `array_map`, `array_walk`,
 Longer callback bodies and generic parameters on non-iteration closures
 still report.
 
-### `security` (18)
+### `security` (19)
 
 | Rule ID | Name | Severity | Confidence | Enabled By Default |
 | --- | --- | --- | --- | --- |
 | `security.dangerous-function-call` | Dangerous function calls | `warning` | `medium` | no |
-| `security.debug-mode-enabled` | Debug error display enabled | `warning` | `medium` | no |
-| `security.dependency-composer-path` | Composer path repository | `warning` | `medium` | no |
+| `security.debug-mode-enabled` | Debug error display enabled | `warning` | `medium` | yes |
 | `security.dependency-composer-script` | Composer install-time shell script | `warning` | `medium` | yes |
-| `security.dependency-composer-vcs` | Composer VCS repository | `warning` | `medium` | no |
-| `security.disabled-ssl-verification` | Disabled SSL verification | `warning` | `high` | no |
+| `security.disabled-ssl-verification` | Disabled SSL verification | `warning` | `high` | yes |
 | `security.error-suppression` | Error suppression operator | `warning` | `medium` | yes |
 | `security.extract-compact-user-input` | extract or compact on request data | `warning` | `medium` | yes |
-| `security.header-injection` | Header injection risk | `warning` | `medium` | no |
+| `security.header-injection` | Header injection risk | `warning` | `medium` | yes |
+| `security.jwt-verify-bypass` | JWT signature not verified | `warning` | `medium` | yes |
 | `security.permissive-cors` | Permissive CORS with credentials | `warning` | `medium` | yes |
+| `security.plaintext-transport-literal` | Plaintext HTTP endpoint | `warning` | `medium` | yes |
 | `security.process-command-construction` | Process command construction | `warning` | `medium` | yes |
 | `security.reflected-xss` | Reflected XSS sink | `warning` | `medium` | yes |
 | `security.request-controlled-url` | Request-controlled URL | `warning` | `medium` | yes |
-| `security.silent-catch` | Silent catch block | `warning` | `high` | no |
+| `security.silent-catch` | Silent catch block | `warning` | `high` | yes |
 | `security.sql-concatenation` | SQL string concatenation | `warning` | `medium` | no |
+| `security.timing-safe-comparison` | Digest compared without constant time | `warning` | `medium` | yes |
 | `security.unsafe-archive-extraction` | Unsafe archive extraction | `warning` | `medium` | yes |
 | `security.unsafe-unserialize` | Unsafe unserialize usage | `warning` | `medium` | no |
 | `security.unsafe-xml-loading` | Unsafe XML loading | `warning` | `medium` | yes |
 
-Nine security rules are off by default since 0.6.0 (ADR-034) because precision
-measurements either left too few findings to establish a floor or fell short of
-the 0.80 floor. Enable any of them with `rules.<id>.enabled: true`:
-
-- Too few judged findings to establish a floor: `security.dangerous-function-call`
-  (3/6), `security.disabled-ssl-verification` (1/1, rest unresolved),
-  `security.sql-concatenation` (4/11), `security.unsafe-unserialize` (2/8),
-  `security.dependency-composer-path` (0/2), `security.dependency-composer-vcs`
-  (0/2 actionable), `security.debug-mode-enabled` (3 remaining after repair),
-  and `security.header-injection` (9 remaining after repair).
-- Below the 0.80 floor after repair: `security.silent-catch` (13/25).
+From 0.7.0, `security.debug-mode-enabled`, `security.disabled-ssl-verification`,
+`security.header-injection` and `security.silent-catch` run by default.
+`security.dangerous-function-call`, `security.sql-concatenation` and
+`security.unsafe-unserialize` remain opt-in while their precision repairs are in progress.
+Enable them with `rules.<id>.enabled: true`.
 
 `security.sql-concatenation` no longer flags identifier-only
 interpolation through property fetches on receivers named in
@@ -341,7 +336,13 @@ arguments is not checked. `quoteString()` and `backquote()` count only
 outside an already open quote, because they supply their own, and none of
 the three counts in a construction passed through another call such as
 `sprintf()`, which can splice other values around it. Any other escaping
-helper still flags.
+helper still flags. A local also passes when it was assigned an integer
+literal or cast and every write preserves that proof. A possible write through
+a function argument or a preceding minus that could complete `--` keeps the warning.
+A quoted local also passes when every write uses the built-in `gmdate()` with a fixed format containing only numeric date fields and separators.
+An unquoted `IN (...)` list built with global `implode()` and `array_fill()` passes inside an unshadowed, allowlisted `$wpdb->prepare()` template when it joins literal `%s` placeholders with a literal comma and supplies separate binding arguments.
+An unquoted `IN (...)` list also passes when the global `array_map('intval', $items)` converts every item and the global `implode()` joins them with `','` or `', '`. The list can appear directly in the query or come from a function-local variable. Reassigning that variable from another source, passing it to another call, taking a reference or accessing a string offset keeps the warning.
+An unquoted `DROP` identifier can come from a by-value loop over a local list of literal names. The rule requires one preceding list assignment in the same block and checks that the list and loop value have no other uses.
 
 `security.process-command-construction` treats an `escapeshellarg()`
 operand and an `(int)` cast as escaped, including a concatenation inside
@@ -350,16 +351,20 @@ into the command reports. `escapeshellarg()` counts only outside an open
 shell quote, and a construction passed through another call such as
 `sprintf()` always reports. `escapeshellcmd()` is not an escaper here,
 because it leaves argument separators in place.
-A local the function only ever sets to plain words, such as `$mode = $isDirectory ? 'J' : 'H'`, also passes.
+A full ternary such as `$isDirectory ? 'J' : 'H'` also passes, inline or assigned to a local that only ever holds plain words.
+A by-value `int` parameter or an integer-cast local passes while its writes keep the value confined to plain words or integers.
 A word may hold letters, digits and `_ . / : = + -`; a space, quote or backslash reports, and so does a local passed to a call, written
 by `extract()`, `parse_str()`, `eval` or an include, or bound any way other than a plain assignment.
 
 `security.reflected-xss` counts WordPress's `esc_html()`, `esc_attr()`
 and `esc_url()` as HTML escapers alongside `htmlspecialchars()`, `e()`,
-URL encoders and numeric casts. `esc_url_raw()` still reports, because it
+URL encoders and numeric casts. A call that resolves to global `esc_textarea()`
+also counts as HTML escaping. `esc_url_raw()` still reports, because it
 does not encode for HTML output.
-Four more shapes carry no markup and stay quiet:
+A later output still reports an earlier raw value when a literal default is assigned in an alternate branch.
+Other shapes that carry no markup stay quiet:
 - a request value inside `isset()` or `empty()`;
+- calls that resolve to the built-in `count()`, `sizeof()`, `strlen()`, `substr_count()` or `strtotime()`;
 - the number argument of `absint()`, `number_format()` or `number_format_i18n()` (a tainted separator argument still reports);
 - `json_encode()` output after an earlier `header('Content-Type: application/json')` beside the output, unless a later header replaces it;
 - output after a top-level `if ('cli' !== PHP_SAPI) { throw ...; }` guard, or the same guard with `php_sapi_name()`, `exit` or `return`.
@@ -406,12 +411,30 @@ local flow proves the callee is a safe callable:
   empty non-public typed-callback property (keyed lookup with empty fallback or
   `array_merge()` with positional arguments) stay quiet.
 - **Execution calls and configuration:** built-in execution functions (`exec`,
-  `passthru`, `popen`, `proc_open`, `shell_exec`, `system`) with one plain string
-  literal command stay quiet; any dynamic command and every name in
-  `options.additionalFunctions` (appended case-insensitively to the built-in
-  list, never replacing it) still report. When `security.process-command-construction`
+  `passthru`, `popen`, `proc_open`, `shell_exec`, `system`) stay quiet with commands
+  made from literal text and inline choices of plain literal words. Dynamic commands
+  and `options.additionalFunctions` names outside the built-in list still report.
+  A fixed `kill` command also passes if the signal and process ID are proved integers.
+  When `security.process-command-construction`
   reports the same `exec`-family call, it reports once under that rule and logs a
   `duplicate` row in `suppressions` (FAMILY-CONTRACT.md section 13c).
+
+`security.timing-safe-comparison` reports an HMAC compared with `==`, `===`, `!=`, `!==`, `strcmp()` or `strcasecmp()`, and a hash compared that way when a name on either side carries a secret word such as `signature`, `password`, `session` or `csrf`.
+`key` and `token` are not secret words, because they name cache keys and pagination tokens far more often than secrets.
+The digest must be computed in the same function by `hash_hmac()` or `sodium_crypto_auth()`, or by `hash()`, `md5()`, `sha1()`, `crypt()` or `hash_final()`, possibly through an encoder such as `bin2hex()`, or returned by a function or same-class method the file declares.
+A checksum algorithm such as `hash('crc32c', ...)` never counts, and neither does a comparison with a constant. Compare with `hash_equals()`.
+
+`security.jwt-verify-bypass` reports `JWT::decode()` with a false verify flag (firebase/php-jwt 1.x), including a local set to `false` in any branch, lcobucci's `Configuration::forUnsecuredSigner()`, a `None` signer or algorithm, and namshi's `JWS::load($jwt, true)`.
+It also reports use of an lcobucci `parse()` or namshi `JWS::load()` result when the rule cannot see a check covering that use in the same function.
+A recognized lcobucci `assert()` must precede the use. A recognized boolean check must guard the use or stop execution on failure.
+A token passed only to a PSR-3 logger method, `error_log()` or `syslog()` stays quiet. A token returned or chained straight away reports, because the rule cannot see it verified.
+A no-argument `parser()` call on any object counts as lcobucci's parser, so another library's `parser()->parse()` result can report. A token read only inside a closure or arrow function stays quiet, because the rule does not follow it there.
+
+`security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches `curl_init()`, `CURLOPT_URL`, `file_get_contents()`, `fopen()`, `file()`, `readfile()` or `get_headers()`, a Guzzle client's request methods or `base_uri`, a PSR-7 `Request`, `SoapClient`, Symfony's HTTP client or Laravel's `Http` facade.
+A client counts when it is built with `new`, typed as a parameter or property, comes from `HttpClient::create()` or the facade, or sits in a function's local that only ever holds one of those. A cache's `get('http://...')` and a client in a variable outside any function stay quiet.
+The scheme and host must be written out together, in the URL or in a local, class constant or file constant that the URL starts with, so `'http://' . $host` stays quiet.
+The rule combines known text in concatenations. A URL whose host may be extended by unknown text stays quiet, such as `'http://api.example.com' . $path`.
+`localhost` and `.localhost` names, loopback, unspecified and link-local addresses, and the cloud metadata names `metadata` and `metadata.google.internal` stay quiet. `127.example.com` is a name, not an address, so it reports.
 
 Security rules that read an argument from a global function resolve it by
 the parameter name PHP declares, so `header(header: $target)` is analysed

@@ -46,19 +46,20 @@ use GruffPhp\Rules\Naming\ShortVariableRule;
 use GruffPhp\Rules\Naming\TestNamingConsistencyRule;
 use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Security\DebugModeEnabledRule;
-use GruffPhp\Rules\Security\DependencyComposerPathRule;
 use GruffPhp\Rules\Security\DependencyComposerScriptRule;
-use GruffPhp\Rules\Security\DependencyComposerVcsRule;
 use GruffPhp\Rules\Security\DisabledSslVerificationRule;
 use GruffPhp\Rules\Security\ErrorSuppressionRule;
 use GruffPhp\Rules\Security\ExtractCompactUserInputRule;
 use GruffPhp\Rules\Security\HeaderInjectionRule;
+use GruffPhp\Rules\Security\JwtVerifyBypassRule;
 use GruffPhp\Rules\Security\PermissiveCorsRule;
+use GruffPhp\Rules\Security\PlaintextTransportLiteralRule;
 use GruffPhp\Rules\Security\ProcessCommandConstructionRule;
 use GruffPhp\Rules\Security\ReflectedXssRule;
 use GruffPhp\Rules\Security\RequestControlledUrlRule;
 use GruffPhp\Rules\Security\SilentCatchRule;
 use GruffPhp\Rules\Security\SqlConcatenationRule;
+use GruffPhp\Rules\Security\TimingSafeComparisonRule;
 use GruffPhp\Rules\Security\UnsafeArchiveExtractionRule;
 use GruffPhp\Rules\Security\UnsafeXmlLoadingRule;
 use GruffPhp\Rules\Security\UnsafeUnserializeRule;
@@ -225,24 +226,6 @@ final class RuleRegistry
                             new JwtTokenRule(),
                             new PiiTestFixtureRule(),
                             new PrivateKeyRule(),
-                            new DangerousFunctionCallRule(),
-                            new DebugModeEnabledRule(),
-                            new DependencyComposerPathRule(),
-                            new DependencyComposerScriptRule(),
-                            new DependencyComposerVcsRule(),
-                            new DisabledSslVerificationRule(),
-                            new ErrorSuppressionRule(),
-                            new ExtractCompactUserInputRule(),
-                            new HeaderInjectionRule(),
-                            new PermissiveCorsRule(),
-                            new ProcessCommandConstructionRule(),
-                            new ReflectedXssRule(),
-                            new RequestControlledUrlRule(),
-                            new SilentCatchRule(),
-                            new SqlConcatenationRule(),
-                            new UnsafeArchiveExtractionRule(),
-                            new UnsafeXmlLoadingRule(),
-                            new UnsafeUnserializeRule(),
                             new DataProviderAnnotationRule(),
                             new EmptyDataProviderRule(),
                             new ExceptionTypeOnlyRule(),
@@ -261,8 +244,39 @@ final class RuleRegistry
                             new TestQualityNamingConsistencyRule(),
                             new TestdoxReadabilityRule(),
                             new TrivialSnapshotRule(),
+                            ...self::securityRules(),
                             ...self::documentationAndSizeRules(),
                         ]);
+    }
+
+    /**
+     * Supplies security rule instances for the built-in registry.
+     *
+     * @return list<RuleInterface> - The security portion of the default rule list.
+     */
+    private static function securityRules(): array
+    {
+        return [
+            new DangerousFunctionCallRule(),
+            new DebugModeEnabledRule(),
+            new DependencyComposerScriptRule(),
+            new DisabledSslVerificationRule(),
+            new ErrorSuppressionRule(),
+            new ExtractCompactUserInputRule(),
+            new HeaderInjectionRule(),
+            new JwtVerifyBypassRule(),
+            new PermissiveCorsRule(),
+            new PlaintextTransportLiteralRule(),
+            new ProcessCommandConstructionRule(),
+            new ReflectedXssRule(),
+            new RequestControlledUrlRule(),
+            new SilentCatchRule(),
+            new SqlConcatenationRule(),
+            new TimingSafeComparisonRule(),
+            new UnsafeArchiveExtractionRule(),
+            new UnsafeXmlLoadingRule(),
+            new UnsafeUnserializeRule(),
+        ];
     }
 
     /**

@@ -6,6 +6,7 @@ declare(strict_types=1);
 use GruffPhp\Cli\Application;
 use Symfony\Component\Console\Input\ArgvInput;
 
+// Composer proxies supply the project autoloader. Direct launches look for it in the checkout or the installation's vendor directory.
 $composerAutoloadPath = $GLOBALS['_composer_autoload_path'] ?? null;
 $autoloadCandidates   = [
     is_string($composerAutoloadPath) ? $composerAutoloadPath : null,

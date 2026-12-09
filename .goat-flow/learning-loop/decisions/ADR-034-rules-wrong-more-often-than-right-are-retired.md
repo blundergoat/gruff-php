@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-10-04
-**Updated:** 2026-10-14
+**Updated:** 2026-12-09
 **Author(s):** Claude, user direction
 **Ticket/Context:** precision-floor M19 under family lock M82. The operator ruled on 2026-10-04 that a rule right less than
 half the time is deleted, and accepted the gruff-php table with "Accept all (Recommended)".
@@ -98,6 +98,19 @@ Four rules the table kept for repair are off by default after their repairs: `se
 
 Workspace evidence: the precision-floor plan's M02 table answers (search: acceptedRows),
 tables (search: php-003), table recall (search: currentRightIds) and the M94 activation approval.
+
+## Security rules from 0.7.0, 2026-12-07
+
+Workspace ADR-012 changes this record for security rules. Few judged findings no longer keep a security rule off, and a
+security rule measured below its floor is repaired or deleted instead of turned off. Under its clause 4, gruff-php 0.7.0
+turns `security.debug-mode-enabled`, `security.disabled-ssl-verification` and `security.header-injection` back on by
+default without a new measurement, because each has few or no recorded wrong findings. The other security rules this
+record turns off, `security.dangerous-function-call`, `security.sql-concatenation`, `security.unsafe-unserialize` and
+`security.silent-catch`, stay off until a repair or a deletion under ADR-012 settles each one. The return condition
+under Reversibility no longer applies to security rules.
+
+M103 subsequently turned `security.silent-catch` back on following the M99 review. It also retired
+`security.dependency-composer-path` and `security.dependency-composer-vcs` after the operator approved their removal.
 
 ## Reversibility
 

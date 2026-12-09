@@ -69,11 +69,11 @@ final class ReflectedXssRule implements RuleInterface
     private const NUMERIC_FORMATTERS = ['absint', 'number_format', 'number_format_i18n'];
 
     /**
-     * Length and count built-ins whose integer result cannot carry request text into HTML output.
+     * Built-ins that return integers or false, so the result cannot carry request text into HTML output.
      *
      * @var list<string> - Lowercase global function names; a same-named namespaced function does not match.
      */
-    private const LENGTH_FUNCTIONS = ['count', 'sizeof', 'strlen'];
+    private const SCALAR_RESULT_FUNCTIONS = ['count', 'sizeof', 'strlen', 'substr_count', 'strtotime'];
 
 
     /**
@@ -225,7 +225,7 @@ final class ReflectedXssRule implements RuleInterface
      * @param bool              $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
      *
      * @param int $outputPosition - Byte position at which the output reads the variable.
-     * @return array<string, true> - names of locals holding raw request data at the output; empty when none do
+     * @return array<string, Expr> - Last raw writes that can reach the output.
      */
     private function localsHoldingRawRequestData(array $statements, ?FunctionLike $owningFunction, Expr $printedValue, bool $isJsonResponse, int $outputPosition): array
     {
@@ -235,41 +235,33 @@ final class ReflectedXssRule implements RuleInterface
         }
 
         $taintedLocals = [];
+        $alternateRawWrites = [];
         $taintWithoutScalarResults = [];
         $nodeFinder = new NodeFinder();
+        $sinkAncestorIds = SecurityNodeHelper::ancestorIdsWithin($printedValue, $owningFunction);
         $hasGoto = null;
-        $assignments = $nodeFinder->find(
-            $statements,
-            static fn(Node $candidate): bool => SecurityNodeHelper::isTaintTrackedAssignment($candidate)
-                                                && $candidate->getStartFilePos() >= 0
-                                                && $candidate->getEndFilePos() < $outputPosition,
-        );
-        usort(
-            $assignments,
-            static fn(Node $left, Node $right): int => [$left->getEndFilePos(), -$left->getStartFilePos()] <=> [$right->getEndFilePos(), -$right->getStartFilePos()],
-        );
 
-        // Replay each write in source order, so the set reflects what the locals hold when the output runs.
-        foreach ($assignments as $assignment) {
-            // The finder matched only `=` and `.=`, but the type check keeps the property reads below safe.
-            if (!($assignment instanceof Expr\Assign) && !($assignment instanceof Expr\AssignOp\Concat)) {
-                continue;
-            }
-
+        // Replay writes in evaluation order within the scope of the output.
+        foreach ($this->precedingAssignments($statements, $owningFunction, $outputPosition) as $assignment) {
             $localName = SecurityNodeHelper::assignmentTargetName($assignment);
             // A property or array element target, such as `$this->name = ...`, is outside local tracking.
             if ($localName === null) {
                 continue;
             }
 
-            // A write inside a nested closure changes the closure's own local, not the one printed here.
-            if ($this->enclosingFunctionLike($assignment) !== $owningFunction) {
+            // Raw request data on the right-hand side, such as `$name = $_GET['name']`, taints the local.
+            if ($this->carriesRawRequestData($assignment->expr, $taintedLocals, $isJsonResponse)) {
+                $taintedLocals[$localName] = $assignment;
+                unset($alternateRawWrites[$localName]);
+                $taintWithoutScalarResults[$localName] = true;
                 continue;
             }
 
-            // Raw request data on the right-hand side, such as `$name = $_GET['name']`, taints the local.
-            if ($this->carriesRawRequestData($assignment->expr, $taintedLocals, $isJsonResponse)) {
-                $taintedLocals[$localName] = true;
+            if ($this->copiesAlternateRawValue($assignment->expr, $alternateRawWrites)) {
+                $alternateRawWrites[$localName] = $assignment;
+                if ($assignment instanceof Expr\Assign) {
+                    unset($taintedLocals[$localName]);
+                }
                 $taintWithoutScalarResults[$localName] = true;
                 continue;
             }
@@ -300,17 +292,130 @@ final class ReflectedXssRule implements RuleInterface
                 continue;
             }
 
+            // Preserve the raw write for this output without inferring what later calls return from it.
+            $alternateRawWrites[$localName] = $this->rawWriteFromAlternateBranch(
+                $assignment,
+                $taintedLocals[$localName] ?? $alternateRawWrites[$localName] ?? null,
+                $sinkAncestorIds,
+            );
             unset($taintedLocals[$localName]);
         }
 
-        return $taintedLocals;
+        return $taintedLocals + array_filter($alternateRawWrites);
+    }
+
+    /**
+     * Follows conditional taint through plain string assembly without guessing what an arbitrary call returns.
+     * @param Expr $assignedValue - Value about to be assigned to a local.
+     * @param array<string, Expr|null> $rawWrites - Writes that can reach the sink from alternate branches.
+     * @return bool - True when the value copies or concatenates at least one such local.
+     */
+    private function copiesAlternateRawValue(Expr $assignedValue, array $rawWrites): bool
+    {
+        if ($assignedValue instanceof Expr\Variable) {
+            return is_string($assignedValue->name) && isset($rawWrites[$assignedValue->name]);
+        }
+
+        if ($assignedValue instanceof Expr\BinaryOp\Concat) {
+            return $this->copiesAlternateRawValue($assignedValue->left, $rawWrites) || $this->copiesAlternateRawValue($assignedValue->right, $rawWrites);
+        }
+
+        if ($assignedValue instanceof Scalar\InterpolatedString) {
+            foreach ($assignedValue->parts as $part) {
+                if ($part instanceof Expr && $this->copiesAlternateRawValue($part, $rawWrites)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Selects earlier writes in the sink's scope, ordered from inner to outer when assignments are nested.
+     * @param list<Stmt> $statements - Function or file statements.
+     * @param FunctionLike|null $owningFunction - Scope that owns the sink.
+     * @param int $outputPosition - Byte offset of the sink read.
+     * @return list<Expr\Assign|Expr\AssignOp\Concat> - Selected writes in evaluation order.
+     */
+    private function precedingAssignments(array $statements, ?FunctionLike $owningFunction, int $outputPosition): array
+    {
+        $writes = [];
+        foreach ((new NodeFinder())->find($statements, SecurityNodeHelper::isTaintTrackedAssignment(...)) as $candidate) {
+            if (($candidate instanceof Expr\Assign || $candidate instanceof Expr\AssignOp\Concat)
+                && $candidate->getStartFilePos() >= 0 && $candidate->getEndFilePos() < $outputPosition
+                && $this->enclosingFunctionLike($candidate) === $owningFunction) {
+                $writes[] = $candidate;
+            }
+        }
+        usort(
+            $writes,
+            static fn(Node $left, Node $right): int => [$left->getEndFilePos(), -$left->getStartFilePos()] <=> [$right->getEndFilePos(), -$right->getStartFilePos()],
+        );
+
+        return $writes;
+    }
+
+    /**
+     * Finds the raw write that a literal default in another arm leaves visible at the output.
+     *
+     * @param Expr\Assign $assignment - Later write that would otherwise clear taint.
+     * @param Expr|null $rawWrite - Earlier write of raw request data to the same local, when known.
+     * @param array<int, true> $sinkAncestorIds - Enclosing nodes of the output.
+     * @return Expr|null - The earlier write when it can still reach the output.
+     */
+    private function rawWriteFromAlternateBranch(Expr\Assign $assignment, ?Expr $rawWrite, array $sinkAncestorIds): ?Expr
+    {
+        $branch = $this->statementHolding($assignment)?->getAttribute('parent');
+        if ($rawWrite === null || !($branch instanceof Stmt\Else_ || $branch instanceof Stmt\ElseIf_)) {
+            return null;
+        }
+
+        $conditional = $branch->getAttribute('parent');
+        if (!$conditional instanceof Stmt\If_ || isset($sinkAncestorIds[spl_object_id($conditional)])) {
+            return null;
+        }
+
+        $assignedValue = $assignment->expr;
+        while ($assignedValue instanceof Expr\Assign) {
+            $assignedValue = $assignedValue->expr;
+        }
+        if (!$this->isLiteralChoice($assignedValue)) {
+            return null;
+        }
+
+        $rawAncestors = SecurityNodeHelper::ancestorIdsWithin($rawWrite, null);
+
+        return isset($rawAncestors[spl_object_id($conditional)]) && !isset($rawAncestors[spl_object_id($branch)])
+            && !$this->rawBranchReturns($rawWrite, $conditional)
+            ? $rawWrite
+            : null;
+    }
+
+    /**
+     * Checks whether the raw branch returns before a sink after the conditional.
+     * @param Expr $rawWrite - Origin of the raw value.
+     * @param Stmt\If_ $conditional - Conditional that contains the raw branch.
+     * @return bool - True when the raw value's branch ends with a direct return or exit.
+     */
+    private function rawBranchReturns(Expr $rawWrite, Stmt\If_ $conditional): bool
+    {
+        $child = $rawWrite;
+        while (($parent = $child->getAttribute('parent')) instanceof Node && $parent !== $conditional) {
+            $child = $parent;
+        }
+
+        $body = $child instanceof Stmt\ElseIf_ || $child instanceof Stmt\Else_ ? $child->stmts : $conditional->stmts;
+        $last = $body[array_key_last($body)] ?? null;
+
+        return $last instanceof Stmt\Return_ || ($last instanceof Stmt\Expression && $last->expr instanceof Expr\Exit_);
     }
 
     /**
      * Reports whether an assignment's right-hand side carries raw request data, directly or from another tainted local.
      *
      * @param Expr                $assignedValue - Right-hand side of the assignment.
-     * @param array<string, true> $taintedLocals - Locals already holding raw request data; empty before the first tainting write.
+     * @param array<string, true|Expr> $taintedLocals - Locals already holding raw request data.
      * @param bool                $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
      * @param bool                $allowScalarResults - Whether a comparison, count or literal-choice ternary also counts as safe.
      *
@@ -421,7 +526,7 @@ final class ReflectedXssRule implements RuleInterface
     }
 
     /**
-     * Reports whether a wrapper turns request data into a comparison result, a length or count, or a choice between two literals.
+     * Reports whether a wrapper produces a comparison result, a known scalar result, or a choice between two literals.
      *
      * @param Node $wrapper - Enclosing expression.
      * @param Node $child - Expression the taint reached the wrapper through.
@@ -435,7 +540,7 @@ final class ReflectedXssRule implements RuleInterface
             return $wrapper->cond === $child && $this->isLiteralChoice($wrapper->if) && $this->isLiteralChoice($wrapper->else);
         }
         if ($wrapper instanceof Expr\FuncCall) {
-            return $this->isLengthCall($wrapper);
+            return in_array(SecurityNodeHelper::resolvedFunctionName($wrapper), self::SCALAR_RESULT_FUNCTIONS, true);
         }
 
         return $wrapper instanceof Expr\BinaryOp\Equal || $wrapper instanceof Expr\BinaryOp\NotEqual
@@ -471,30 +576,6 @@ final class ReflectedXssRule implements RuleInterface
 
         return $resolved instanceof Name && !$resolved->isRelative()
             && in_array($resolved->toLowerString(), ['true', 'false', 'null'], true);
-    }
-
-    /**
-     * Reports whether a call is the global count(), sizeof() or strlen(), not a same-named function from the current namespace.
-     *
-     * @param Expr\FuncCall $call - Candidate resolved function call.
-     *
-     * @return bool - True for a recognized length or count built-in.
-     */
-    private function isLengthCall(Expr\FuncCall $call): bool
-    {
-        if (!$call->name instanceof Name || $call->isFirstClassCallable()) {
-            return false;
-        }
-        $resolved = $call->name->getAttribute('resolvedName');
-        if ($resolved instanceof Name) {
-            return in_array($resolved->toLowerString(), self::LENGTH_FUNCTIONS, true);
-        }
-        // An unqualified call in a namespace could use a function declared in another file.
-        if ($call->name->getAttribute('namespacedName') instanceof Name) {
-            return false;
-        }
-
-        return !$call->name->isRelative() && in_array($call->name->toLowerString(), self::LENGTH_FUNCTIONS, true);
     }
 
     /**
@@ -771,6 +852,10 @@ final class ReflectedXssRule implements RuleInterface
         // Only a function call can invoke one of the recognized HTML/URL/scalar escaping functions.
         if (!$node instanceof Expr\FuncCall) {
             return false;
+        }
+
+        if (SecurityNodeHelper::resolvedFunctionName($node) === 'esc_textarea') {
+            return true;
         }
 
         $functionName = SecurityNodeHelper::globalFunctionName($node);

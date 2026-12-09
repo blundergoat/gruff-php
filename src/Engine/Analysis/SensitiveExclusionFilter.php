@@ -41,9 +41,9 @@ final readonly class SensitiveExclusionFilter
     private const BUILT_IN_TEST_PATH_DIRECTORIES = ['test', 'tests', '__tests__', 'spec', 'testdata', 'fixtures', 'examples'];
 
     /**
-     * Matches a whole base name that marks a test file in any family language, e.g. `LoginTest.php` or `login.spec.ts`.
+     * Matches the shared test filename patterns even outside test directories, for example `LoginTest.php` or `login.spec.mts`.
      */
-    private const BUILT_IN_TEST_FILE_NAME_PATTERN = '/^(?:.*_test\.go|test_.*\.py|.*_test\.py|.*Test\.php|.*\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs))$/D';
+    private const BUILT_IN_TEST_FILE_NAME_PATTERN = '/^(?:.*_test\.go|test_.*\.py|.*_test\.py|.*Test\.php|.*\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts))$/D';
 
     /**
      * Hides one run's accepted findings and returns the rest with the audit rows a reviewer reads in the report.

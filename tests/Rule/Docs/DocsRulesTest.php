@@ -6,6 +6,8 @@ namespace GruffPhp\Tests\Rule\Docs;
 
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\RuleSettings;
+use GruffPhp\Engine\Parser\PhpFileParser;
+use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Rules\Docs\BarePhpdocTagsRule;
@@ -15,6 +17,7 @@ use GruffPhp\Rules\Docs\MissingReturnTagRule;
 use GruffPhp\Rules\Docs\ParamCommentRule;
 use GruffPhp\Rules\Docs\PhpdocTagText;
 use GruffPhp\Rules\Docs\ReturnCommentRule;
+use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
 
 /**
@@ -27,8 +30,9 @@ final class DocsRulesTest extends DocsRuleTestCase
     /**
      * Verify same-file ancestors, inheritdoc markers and Override attributes supply only the contracts they declare.
      * Confirm unmatched contracts still report findings and the return-tag message asks only for the tag.
+     * An ancestor declared inside an `if` block or a function body still counts; an ancestor in another file of the same scan does not.
      *
-     * @return void - Asserts inherited-tag exemptions, remaining findings, and the return-tag message.
+     * @return void - Asserts inherited-tag exemptions, remaining findings, the return-tag message, and both ancestor boundaries.
      */
     public function testInheritedContractsSatisfyReturnAndParamTags(): void
     {
@@ -85,6 +89,8 @@ final class DocsRulesTest extends DocsRuleTestCase
             'AuditedRepository::rename() has a docblock but no @return tag declaring its return contract.',
             $returnFindings[0]->message,
         );
+        $this->assertNestedAncestorSuppliesTags();
+        $this->assertAncestorInAnotherFileOfTheScanSuppliesNoTags();
     }
 
     /**
@@ -736,5 +742,158 @@ PHP;
         }
 
         return $messages;
+    }
+
+    /**
+     * Assert that an ancestor declared inside an `if` block or a function body excuses the return and param tags, because the
+     * ancestor lookup covers every class-like in the file, nested ones included, whether declared before or after the child.
+     *
+     * @return void - Fails unless only the class without an ancestor is reported by each rule.
+     */
+    private function assertNestedAncestorSuppliesTags(): void
+    {
+        $source = <<<'PHP'
+            <?php
+
+            namespace Fixture\Nested;
+
+            if (!class_exists(Base::class)) {
+                abstract class Base
+                {
+                    /**
+                     * @param int $limit - Most jobs to run.
+                     * @return int - Jobs that ran.
+                     */
+                    abstract public function run(int $limit): int;
+                }
+            }
+
+            final class Child extends Base
+            {
+                /**
+                 * Runs the queued jobs in batches.
+                 */
+                public function run(int $limit): int
+                {
+                    return $limit;
+                }
+            }
+
+            final class Worker implements Runner
+            {
+                /**
+                 * Runs the queued jobs on a worker.
+                 */
+                public function run(int $limit): int
+                {
+                    return $limit;
+                }
+            }
+
+            function registerRunner(): void
+            {
+                interface Runner
+                {
+                    /**
+                     * @param int $limit - Most jobs to run.
+                     * @return int - Jobs that ran.
+                     */
+                    public function run(int $limit): int;
+                }
+            }
+
+            final class Orphan
+            {
+                /**
+                 * Runs the queued jobs alone.
+                 */
+                public function run(int $limit): int
+                {
+                    return $limit;
+                }
+            }
+            PHP;
+
+        foreach ([MissingReturnTagRule::ID, MissingParamTagRule::ID] as $ruleId) {
+            $symbols = array_map(
+                static fn(Finding $finding): string => (string) $finding->symbol,
+                $this->analyseSourceRule($source, $ruleId),
+            );
+
+            self::assertSame(['Orphan::run()'], $symbols, $ruleId);
+        }
+    }
+
+    /**
+     * Assert that an ancestor in another file of the same scan excuses nothing, because each file's class list is its own.
+     *
+     * @return void - Fails unless the child in the second file is reported by the return and param rules.
+     */
+    private function assertAncestorInAnotherFileOfTheScanSuppliesNoTags(): void
+    {
+        $sources = [
+            'tests/Fixtures/Docs/inline-base.php' => <<<'PHP'
+                <?php
+
+                namespace Fixture\Split;
+
+                abstract class Base
+                {
+                    /**
+                     * Runs the queued jobs.
+                     *
+                     * @param int $limit - Most jobs to run.
+                     *
+                     * @return int - Jobs that ran.
+                     */
+                    abstract public function run(int $limit): int;
+                }
+                PHP,
+            'tests/Fixtures/Docs/inline-child.php' => <<<'PHP'
+                <?php
+
+                namespace Fixture\Split;
+
+                final class Child extends Base
+                {
+                    /**
+                     * Runs the queued jobs in batches.
+                     */
+                    public function run(int $limit): int
+                    {
+                        return $limit;
+                    }
+                }
+                PHP,
+        ];
+        $parser = new PhpFileParser();
+        $units  = [];
+        $paths  = [];
+
+        try {
+            foreach ($sources as $displayPath => $source) {
+                $path = tempnam(sys_get_temp_dir(), 'gruff-docs-');
+                self::assertIsString($path);
+                $paths[] = $path;
+                file_put_contents($path, $source);
+                $units[] = $parser->parse(new SourceFile($path, $displayPath));
+            }
+
+            $registry = RuleRegistry::defaults();
+            $findings = $registry->analyse($units, new RuleContext(__DIR__ . '/../../..', AnalysisConfig::fromRegistry($registry)));
+        } finally {
+            array_map(unlink(...), array_filter($paths, is_file(...)));
+        }
+
+        $reported = array_values(array_map(
+            static fn(Finding $finding): string => $finding->ruleId . ' ' . $finding->filePath . ' ' . $finding->symbol,
+            array_filter($findings, static fn(Finding $finding): bool => in_array($finding->ruleId, [MissingReturnTagRule::ID, MissingParamTagRule::ID], true)),
+        ));
+        sort($reported);
+
+        self::assertSame([
+            'docs.missing-param-tag tests/Fixtures/Docs/inline-child.php Child::run()',
+            'docs.missing-return-tag tests/Fixtures/Docs/inline-child.php Child::run()',
+        ], $reported);
     }
 }

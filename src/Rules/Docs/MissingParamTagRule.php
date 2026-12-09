@@ -13,13 +13,14 @@ use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
+use GruffPhp\Rules\Shared\NodeIndex;
 use PhpParser\Node;
 use PhpParser\Node\Expr\ArrowFunction;
 use PhpParser\Node\Expr\Closure;
 use PhpParser\Node\Expr\Variable;
+use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
-use PhpParser\NodeFinder;
 
 /**
  * Flags documented callable parameters that lack an `@param` tag so documentation stays aligned with signatures.
@@ -67,7 +68,7 @@ final readonly class MissingParamTagRule implements RuleInterface
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
         $definition        = $this->definition();
-        $nodeFinder        = new NodeFinder();
+        $classLikes        = NodeIndex::nodesOf($analysisUnit, ClassLike::class);
         $inheritanceHelper = new DocsInheritanceHelper();
 
         $findings = [];
@@ -91,8 +92,7 @@ final readonly class MissingParamTagRule implements RuleInterface
                 node:              $node,
                 hasContractDoc:    $hasContractDoc,
                 documentedParams:  $this->extractParamNames($docText),
-                statements:        $analysisUnit->statements,
-                nodeFinder:        $nodeFinder,
+                classLikes:        $classLikes,
                 inheritanceHelper: $inheritanceHelper,
             );
 
@@ -228,8 +228,7 @@ final readonly class MissingParamTagRule implements RuleInterface
      * @param ClassMethod|Function_|Closure|ArrowFunction $node              - Documented function-like being checked.
      * @param bool                                        $hasContractDoc    - Whether its docblock carries a contract rather than a skeleton.
      * @param list<string>                                $documentedParams  - Parameter names its own docblock already documents.
-     * @param list<Node\Stmt>                             $statements        - The unit's statements, searched for the overridden method.
-     * @param NodeFinder                                  $nodeFinder        - Shared finder reused across nodes.
+     * @param list<ClassLike>                             $classLikes        - The unit's class-likes, searched for the overridden method.
      * @param DocsInheritanceHelper                       $inheritanceHelper - Resolves same-file ancestors and inheritance markers.
      *
      * @return array<string, Node\Param> - Missing own or inherited tags, keyed by name in signature order; skeletons owe promoted parameters only.
@@ -238,8 +237,7 @@ final readonly class MissingParamTagRule implements RuleInterface
         ClassMethod|Function_|Closure|ArrowFunction $node,
         bool $hasContractDoc,
         array $documentedParams,
-        array $statements,
-        NodeFinder $nodeFinder,
+        array $classLikes,
         DocsInheritanceHelper $inheritanceHelper,
     ): array {
         $owing = [];
@@ -251,8 +249,8 @@ final readonly class MissingParamTagRule implements RuleInterface
             }
         }
 
-        // An inherited contract can discharge what is left; that lookup walks the file, so it runs only when needed.
-        $inherited = $owing === [] ? [] : $this->inheritedParamNames($node, $statements, $nodeFinder, $inheritanceHelper);
+        // An inherited contract can discharge what is left, so the ancestor lookup runs only while a tag is still owed.
+        $inherited = $owing === [] ? [] : $this->inheritedParamNames($node, $classLikes, $inheritanceHelper);
 
         return array_diff_key($owing, array_flip($inherited));
     }
@@ -263,16 +261,14 @@ final readonly class MissingParamTagRule implements RuleInterface
      * Without a resolved ancestor method, a valid marker covers every named parameter; non-method callables return none.
      *
      * @param ClassMethod|Function_|Closure|ArrowFunction $node              - Documented function-like with at least one undocumented parameter.
-     * @param list<Node\Stmt>                             $statements        - The unit's statements, searched for the overridden method.
-     * @param NodeFinder                                  $nodeFinder        - Shared finder reused across nodes.
+     * @param list<ClassLike>                             $classLikes        - The unit's class-likes, searched for the overridden method.
      * @param DocsInheritanceHelper                       $inheritanceHelper - Resolves same-file ancestors and inheritance markers.
      *
      * @return list<string> - Parameter names already covered by inheritance; empty when no inherited contract applies.
      */
     private function inheritedParamNames(
         ClassMethod|Function_|Closure|ArrowFunction $node,
-        array $statements,
-        NodeFinder $nodeFinder,
+        array $classLikes,
         DocsInheritanceHelper $inheritanceHelper,
     ): array {
         if (!$node instanceof ClassMethod || strtolower($node->name->toString()) === '__construct') {
@@ -280,7 +276,7 @@ final readonly class MissingParamTagRule implements RuleInterface
         }
 
         $ownNames        = array_map($this->paramName(...), $node->params);
-        $ancestorMethods = $inheritanceHelper->sameFileAncestorMethods($node, $statements, $nodeFinder);
+        $ancestorMethods = $inheritanceHelper->sameFileAncestorMethods($node, $classLikes);
         if ($ancestorMethods === []) {
             // With no same-file ancestor to inspect, an inheritance marker stands in for every named parameter.
             return $inheritanceHelper->hasInheritanceMarker($node) ? array_values(array_filter($ownNames, is_string(...))) : [];

@@ -6,14 +6,32 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Added
 
+- **Three new security rules, on by default** - `security.timing-safe-comparison` reports an HMAC, or a hash beside a secret-looking name such as `signature` or `password`, compared with `==`, `===`, `!=`, `!==`, `strcmp()` or `strcasecmp()` instead of `hash_equals()`. `security.jwt-verify-bypass` reports JWT decoding with signature verification turned off, and tokens parsed without verification that the same function uses beyond logging. `security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches cURL, a stream read such as `file_get_contents()`, or a Guzzle, Symfony or Laravel HTTP client. On Guzzle they report 3 findings, all from `security.timing-safe-comparison`; phpMyAdmin and Laravel's framework report none. Set `rules.<id>.enabled: false` to turn one off.
 - Gruff suppression comments that name an unknown or retired rule ID now give a `suppression-unknown-rule` warning, including for files a previous scan cached and for each directive in a docblock. The run still passes; `hook --fail-on-diagnostics` exits `1` on it.
 
 ### Changed
 
+- **BREAKING: Scans use the project root wherever you run them, so reviewed findings keep their baseline matches** - `analyse`, `report`, `summary`, `hook` and `check-ignore` read that root's config and default `gruff-baseline.json` and report paths from it: run from `src`, `analyse sample.php` reports `src/sample.php` instead of `sample.php`. There was no deprecation window, because the old root gave the same file a different path, and so a different baseline match, in each directory.
+  - The root is the project you run in: the nearest directory at or above it that holds `composer.json`, `.git`, `.gruff-php.yaml` or `.gruff.yaml`. For files outside that project, or when you run outside any project, it is the nearest such directory above the files. A directory tree with none of these files keeps the previous root.
+  - A baseline generated from a subdirectory with 0.6.0 no longer matches, so its findings come back as new. Run `analyse --generate-baseline` from the project root to replace it, then delete the old file. Paths given to `--config` and `--baseline` still resolve from the directory you run in.
+- `security.silent-catch` runs by default and reports empty catch blocks without a reason or a later read of the exception.
+- **`security.debug-mode-enabled`, `security.disabled-ssl-verification` and `security.header-injection` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. Guzzle, phpMyAdmin and Laravel's framework report none of them. Set `rules.<id>.enabled: false` to turn one off.
 - `size.method-length` counts code lines, including continuations in calls and literals. Guzzle went from 1 finding to 8 at the default limit. Existing baseline entries still match their declarations. Review the new findings before refreshing a baseline with `gruff-php analyse . --generate-baseline`.
+- **`analyse` is faster on long files where many method docblocks lack an `@return` or `@param` tag** - In median timings of five runs on one machine, Guzzle (164 files) took 1.68 s instead of 3.13 s and its 10,089-line `tests/Handler/CurlFactoryTest.php` took 0.44 s instead of 1.31 s, with identical findings and output.
+- **On Linux, a scan of two or more files runs in up to eight worker processes** - A first scan of a large project finishes several times sooner, with identical findings and output. In median timings of five runs on a 24-processor machine, Laravel's framework (3,230 files) took 2.94 s instead of 13.66 s and phpMyAdmin (1,299 files) took 0.95 s instead of 5.06 s; peak memory across all processes rose from 310 MiB to 423 MiB on the framework. gruff-php starts one worker per processor `nproc` reports, so `taskset -c 0` or `OMP_NUM_THREADS=1` keeps a scan in one process. Scans limited to a diff or to changed lines, macOS, Windows, and PHP without the `pcntl` and `posix` extensions still use one process.
+
+### Removed
+
+- **BREAKING:** Retired `security.dependency-composer-path` and `security.dependency-composer-vcs` after neither had an actionable finding in the release measurement. Run `gruff-php migrate-config --config .gruff-php.yaml --output .gruff-php.0.7.yaml` to remove the retired IDs.
 
 ### Fixes
 
+- `security.reflected-xss` recognizes WordPress's global `esc_textarea()` as HTML escaping.
+- The two shell rules accept commands with inline choices of plain literal words. `security.reflected-xss` accepts the integer returned by the built-in `substr_count()`.
+- `security.sql-concatenation` accepts proven integer locals in query strings. Both shell rules accept fixed `kill` calls with proven integer arguments.
+- `security.reflected-xss` accepts the scalar result of `strtotime()`. `security.sql-concatenation` accepts quoted timestamps from `gmdate()` with a proven numeric format.
+- `security.sql-concatenation` accepts literal comma-separated placeholders in a prepared WordPress `IN` list.
+- `security.sql-concatenation` accepts unquoted `DROP` identifiers read from a verified local list of literal names.
 - In symbol scope, editing a method no longer reports findings on untouched class constants, properties or enum cases. Editing a multiline initializer selects its declaration. Names declared together share one scope.
 - When enabled, `dead-code.unused-private-method` recognizes private method calls through another object of the same class, including branch assignments, by-reference captures, and local PHPDoc import aliases.
 - PHP source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.

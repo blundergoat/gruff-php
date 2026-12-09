@@ -66,6 +66,36 @@ final class NamingRulesTest extends NamingRuleTestCase
     }
 
     /**
+     * Short-variable columns are read from the parser's line, after CRLF line endings, a form feed and UTF-8 characters whose last byte
+     * is 0x85. PHP counts none of those bytes as a line break on its own.
+     *
+     * @return void - Asserts each finding's line and column; a split at byte 0x85 or at the form feed would read the wrong source line
+     *                and lose both columns.
+     */
+    public function testShortVariableColumnsFollowTheParserLineAfterUtf8AndCrlfLines(): void
+    {
+        $source = implode("\r\n", [
+            '<?php',
+            '',
+            "// \u{C5} and \u{105} each end in byte 0x85, and \f is a form feed.",
+            'function scale(int $w): int',
+            '{',
+            '    $q = $w * 2;',
+            '',
+            '    return $q;',
+            '}',
+            '',
+        ]);
+
+        $located = array_map(
+            static fn($finding): array => [$finding->metadata['variable'] ?? null, $finding->line, $finding->column],
+            $this->analyseSourceRule($source, ShortVariableRule::ID),
+        );
+
+        self::assertSame([['w', 4, 20], ['q', 6, 5]], $located);
+    }
+
+    /**
      * Standalone Helper and Util class names produce confusing-name findings.
      *
      * @return void - Asserts that Helper and Util appear among reported symbols.

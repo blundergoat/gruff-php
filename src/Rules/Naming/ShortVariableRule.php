@@ -77,13 +77,15 @@ final readonly class ShortVariableRule implements RuleInterface
     {
         $definition = $this->definition();
         $findings   = [];
+        // The first finding splits the source and later findings reuse the lines, so a file without findings is never split.
+        $sourceLines = null;
 
 
         foreach ((new FunctionLikeScopeWalker())->scopes($analysisUnit->statements) as $scope) {
             array_push(
                    $findings,
-                ...$this->parameterFindings($definition, $analysisUnit, $ruleContext, $scope),
-                ...$this->localVariableFindings($definition, $analysisUnit, $ruleContext, $scope),
+                ...$this->parameterFindings($definition, $analysisUnit, $ruleContext, $scope, $sourceLines),
+                ...$this->localVariableFindings($definition, $analysisUnit, $ruleContext, $scope, $sourceLines),
             );
         }
 
@@ -97,6 +99,7 @@ final readonly class ShortVariableRule implements RuleInterface
      * @param AnalysisUnit      $analysisUnit - Parsed unit supplying the display path and source for locations.
      * @param RuleContext       $ruleContext - Carries the accepted-abbreviation allowlist that suppresses matches.
      * @param FunctionLikeScope $scope - Function-like scope whose parameters, including promoted properties, are inspected.
+     * @param list<string>|null $sourceLines - The unit's source lines, split at the file's first finding and reused after it; null until then.
      *
      * @return list<Finding> - one finding per single-character parameter; empty when every name is long enough or allowed
      */
@@ -105,6 +108,7 @@ final readonly class ShortVariableRule implements RuleInterface
         AnalysisUnit      $analysisUnit,
         RuleContext       $ruleContext,
         FunctionLikeScope $scope,
+        ?array            &$sourceLines,
     ): array {
         $findings = [];
         $symbol   = $this->symbol($scope);
@@ -124,6 +128,7 @@ final readonly class ShortVariableRule implements RuleInterface
                 kind:         $param->flags === 0 ? 'parameter' : 'property',
                 name:         $param->var->name,
                 symbol:       $symbol,
+                sourceLines:  $sourceLines,
             );
 
 
@@ -142,6 +147,7 @@ final readonly class ShortVariableRule implements RuleInterface
      * @param AnalysisUnit      $analysisUnit - Parsed unit supplying the display path and source for locations.
      * @param RuleContext       $ruleContext - Carries the accepted-abbreviation allowlist that suppresses matches.
      * @param FunctionLikeScope $scope - Scope whose local variables, loop vars, and catch vars are read.
+     * @param list<string>|null $sourceLines - The unit's source lines, split at the file's first finding and reused after it; null until then.
      *
      * @return list<Finding> - Findings for single-character locals; project-allowed, loop-counter, catch, and throwaway names are skipped.
      */
@@ -150,6 +156,7 @@ final readonly class ShortVariableRule implements RuleInterface
         AnalysisUnit      $analysisUnit,
         RuleContext       $ruleContext,
         FunctionLikeScope $scope,
+        ?array            &$sourceLines,
     ): array {
         $findings  = [];
         $symbol    = $this->symbol($scope);
@@ -176,6 +183,7 @@ final readonly class ShortVariableRule implements RuleInterface
                 kind:         'variable',
                 name:         $name,
                 symbol:       $symbol,
+                sourceLines:  $sourceLines,
             );
 
 
@@ -197,6 +205,7 @@ final readonly class ShortVariableRule implements RuleInterface
      * @param string         $kind - Human label for the message, one of parameter, property, or variable.
      * @param string         $name - The identifier without its leading dollar; the value being judged short.
      * @param string         $symbol - Enclosing callable label shown in the message so the reader can locate it.
+     * @param list<string>|null $sourceLines - The unit's source lines, split at the file's first finding and reused after it; null until then.
      *
      * @return Finding|null - the finding for a reportable single-character name; null means the name is exempt, not an error
      */
@@ -208,6 +217,7 @@ final readonly class ShortVariableRule implements RuleInterface
         string         $kind,
         string         $name,
         string         $symbol,
+        ?array         &$sourceLines,
     ): ?Finding {
         if (strlen($name) > 1 || $name === '_') {
             // Multi-character names and the $_ throwaway placeholder are exempt from short-name findings.
@@ -228,7 +238,7 @@ final readonly class ShortVariableRule implements RuleInterface
             pillar:      $definition->pillar,
             tier:        $definition->tier,
             confidence:  $definition->confidence,
-            column:      $this->columnForName($analysisUnit, $node, $name),
+            column:      $this->columnForName($analysisUnit, $sourceLines, $node, $name),
             symbol:      $symbol,
             remediation: 'Use a descriptive name that communicates the variable\'s purpose.',
             metadata:    ['variable' => $name, 'identifierKind' => $kind],
@@ -238,22 +248,19 @@ final readonly class ShortVariableRule implements RuleInterface
     /**
      * Returns a best-effort 1-indexed column for a variable or parameter name.
      *
-     * @param AnalysisUnit $analysisUnit - Parsed unit whose raw source is scanned for the name's offset.
+     * @param AnalysisUnit      $analysisUnit - Parsed unit whose raw source is split into lines on the first call.
+     * @param list<string>|null $sourceLines - The unit's source lines, filled here on the first call; empty when the source could not be split.
      * @param Node         $node - Node whose start line selects which source line to search.
      * @param string       $name - Identifier without its dollar; matched as `$name` to find the column.
+     * @param-out list<string> $sourceLines - The split lines, or an empty list when the split failed; later findings reuse either.
      *
      * @return int|null - 1-indexed source column of the name; null when it cannot be located on the node's line
      */
-    private function columnForName(AnalysisUnit $analysisUnit, Node $node, string $name): ?int
+    private function columnForName(AnalysisUnit $analysisUnit, ?array &$sourceLines, Node $node, string $name): ?int
     {
         // Split on LF or CRLF so line numbers match the parser's; \R would also split at byte 0x85 inside UTF-8 characters.
-        $lines = preg_split('/\r?\n/', $analysisUnit->source);
-
-        if (!is_array($lines)) {
-            return null;
-        }
-
-        $line = $lines[$node->getStartLine() - 1] ?? null;
+        $sourceLines ??= preg_split('/\r?\n/', $analysisUnit->source) ?: [];
+        $line = $sourceLines[$node->getStartLine() - 1] ?? null;
         if ($line === null) {
             return null;
         }

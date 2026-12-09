@@ -104,6 +104,61 @@ PHP);
     }
 
     /**
+     * Keeps both raw values from the submitted branch visible after the alternate branch assigns defaults.
+     *
+     * @return void - Checks both direct outputs and keeps the later, guaranteed overwrites quiet.
+     */
+    public function testAlternateDefaultsPreserveRawRequestValues(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+if (isset($_POST['submitted'])) {
+    if ($encode) {
+        $color = $text = htmlspecialchars($_POST['color']);
+    } else {
+        $color = $text = $_REQUEST['color'];
+    }
+} else {
+    $color = $text = 'eecccc';
+}
+echo $text;
+echo '<div style="background-color:#' . $color . '">';
+$copy = $text;
+echo $copy;
+$text = htmlspecialchars($text);
+echo $text;
+if ($restoreDefault) {
+    $color = 'eecccc';
+    echo $color;
+}
+PHP);
+
+        self::assertSame([11, 12, 14], array_column($findings, 'line'));
+    }
+
+    /**
+     * Keeps a raw write on a returning branch from reaching an output after that branch.
+     * @return void - Asserts the output with a safe, reachable default stays quiet.
+     */
+    public function testReturningBranchDoesNotReachOutput(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+function title(bool $preview): void {
+    if ($preview) {
+        $label = $_GET['title'];
+        return;
+    } else {
+        $label = 'Untitled';
+    }
+    echo $label;
+}
+PHP);
+
+        self::assertSame([], $findings);
+    }
+
+    /**
      * Verifies that request data echoed through a userland strlen() or an import aliased as count() still reports.
      * Calls that resolve to the global strlen(), by leading backslash or use-function alias, stay quiet.
      *
@@ -235,12 +290,73 @@ function renderWordPress(): void
     echo esc_html($_GET['name']);
     echo '<a href="' . esc_url($_GET['next']) . '">';
     echo '<input value="' . esc_attr($_GET['page']) . '">';
+    echo '<textarea>' . esc_textarea($_GET['body']) . '</textarea>';
     echo esc_url_raw($_GET['next']);
 }
 PHP);
 
         self::assertCount(1, $findings);
-        self::assertSame(7, $findings[0]->line);
+        self::assertSame(8, $findings[0]->line);
+    }
+
+    /**
+     * Verify a namespaced function cannot pass as the global WordPress textarea escaper.
+     *
+     * @return void - Asserts one finding at the call to the local function.
+     */
+    public function testTextareaEscaperRequiresGlobalFunction(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+namespace App;
+function esc_textarea(string $text): string
+{
+    return $text;
+}
+echo \esc_textarea($_GET['body']);
+echo esc_textarea($_GET['body']);
+PHP);
+
+        self::assertCount(1, $findings);
+        self::assertSame(8, $findings[0]->line);
+    }
+
+    /**
+     * Verifies that a textarea row count stays quiet and that a same-named user function still reports.
+     *
+     * @return void - Asserts one finding for output from the local substr_count() function.
+     */
+    public function testSubstringCountReturnsAnInteger(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+namespace Fixture;
+function substr_count(string $value, string $needle): string { return $value; }
+$content = $_GET['content'];
+echo '<textarea rows="' . (\substr_count($content, "\n") + 1) . '">';
+echo substr_count($content, "\n");
+PHP);
+
+        self::assertSame([6], array_column($findings, 'line'));
+    }
+
+    /**
+     * Checks that a parsed timestamp carries no request text and a shadowed date parser can still carry it.
+     * @return void - Asserts the lookalike and the unrelated raw argument still report.
+     */
+    public function testParsedTimestampDoesNotReflectRequestText(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+namespace Fixture;
+function strtotime(string $text): string { return $text; }
+$date = $_GET['date'];
+printf('%s ago', human_time_diff(\strtotime($date)));
+echo strtotime($date);
+printf('%s %s', \strtotime($date), $_GET['label']);
+PHP);
+
+        self::assertSame([6, 7], array_column($findings, 'line'));
     }
 
     /**

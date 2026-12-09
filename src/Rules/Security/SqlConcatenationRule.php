@@ -28,7 +28,7 @@ use PhpParser\NodeFinder;
  *
  * Inspection unwraps prepare() templates and performs shallow assignment inspection for procedural query variables.
  * Allowlisted property fetches, such as $wpdb->prefix, are exempt when the local binding checks do not reject the receiver.
- * Direct (int), ->quoteString() and Util::backquote() operands are exempt; the quote escapers must sit outside an open quote.
+ * Integer casts, locals proved integer-only, and direct quote escapers can pass. Quote escapers require an unquoted position.
  */
 final class SqlConcatenationRule implements RuleInterface
 {
@@ -410,17 +410,27 @@ final class SqlConcatenationRule implements RuleInterface
     private function hasUnsafeDynamicPart(Expr $subject, array $safeReceivers, AnalysisUnit $analysisUnit): bool
     {
         $isEscaped = fn (Node $node): bool => $this->isEscapedOperand($node);
+        $wordpressTemplate = null;
         // Inspect every outermost concatenation and interpolated string outside an escaped operand.
         foreach (SecurityNodeHelper::outermostStringConstructions($subject, $isEscaped) as $construction) {
             $isDirect    = !SecurityNodeHelper::hasCallBetween($construction, $subject);
             $literalText = '';
-            foreach (SecurityNodeHelper::flattenedOperands($construction) as $part) {
+            $parts       = SecurityNodeHelper::flattenedOperands($construction);
+            foreach ($parts as $position => $part) {
                 if ($part instanceof Scalar\String_ || $part instanceof InterpolatedStringPart) {
                     $literalText .= $part->value;
                     continue;
                 }
 
-                if (!($isDirect && $this->isEscapedAt($part, $literalText))
+                if ($isDirect && self::isUnquotedInList($parts[$position - 1] ?? null, $parts[$position + 1] ?? null, $literalText)) {
+                    if ($this->isIntegerListOperand($part, $analysisUnit) || (self::isFixedPlaceholderList($part)
+                        && ($wordpressTemplate ??= $this->isWordPressPrepareTemplate($subject, $safeReceivers, $analysisUnit)))) {
+                        continue;
+                    }
+                }
+
+                if (!($isDirect && ($this->isEscapedAt($part, $literalText)
+                        || $this->isSafeLocalInterpolation($part, $literalText, $analysisUnit)))
                     && !($part instanceof Expr && $this->isSafeInterpolationPart($part, $safeReceivers, $analysisUnit))) {
                     return true;
                 }
@@ -428,6 +438,189 @@ final class SqlConcatenationRule implements RuleInterface
         }
 
         return false;
+    }
+
+    /**
+     * Recognises a joined integer list at the sink or in a local whose contents stay intact.
+     * @param Node $part - Operand occupying the complete SQL list.
+     * @param AnalysisUnit $analysisUnit - File containing the operand and its possible writes.
+     * @return bool - True when all items reach the sink as integer text separated by literal commas.
+     */
+    private function isIntegerListOperand(Node $part, AnalysisUnit $analysisUnit): bool
+    {
+        if ($part instanceof Expr\FuncCall) {
+            return self::joinsMappedIntegers($part);
+        }
+
+        return $part instanceof Expr\Variable
+            && LocalAssignmentEvidence::onlyEverHolds($analysisUnit, $part, self::joinsMappedIntegers(...), false);
+    }
+
+    /**
+     * Matches the built-in join and conversion used to restore WordPress comment statuses.
+     * @param Expr $listExpression - Expression producing the candidate list.
+     * @return bool - True when every element passes through intval before joining.
+     */
+    private static function joinsMappedIntegers(Expr $listExpression): bool
+    {
+        if (!$listExpression instanceof Expr\FuncCall) {
+            return false;
+        }
+        $join = self::positionalBuiltInArguments($listExpression, 'implode', 2);
+        if ($join === null || !$join[0] instanceof Scalar\String_ || !in_array($join[0]->value, [',', ', '], true)
+            || !$join[1] instanceof Expr\FuncCall) {
+            return false;
+        }
+
+        $map = self::positionalBuiltInArguments($join[1], 'array_map', 2);
+
+        return $map !== null && $map[0] instanceof Scalar\String_ && in_array(strtolower($map[0]->value), ['intval', '\\intval'], true);
+    }
+
+    /**
+     * Identifies a list assembled from a literal comma and repeated literal %s placeholders.
+     * @param Node $part - Dynamic operand spliced into a SQL construction.
+     * @return bool - True when the count controls repetition and cannot alter the generated tokens.
+     */
+    private static function isFixedPlaceholderList(Node $part): bool
+    {
+        if (!$part instanceof Expr\FuncCall) {
+            return false;
+        }
+
+        $join = self::positionalBuiltInArguments($part, 'implode', 2);
+        if ($join === null || !$join[0] instanceof Scalar\String_ || $join[0]->value !== ',' || !$join[1] instanceof Expr\FuncCall) {
+            return false;
+        }
+
+        $fill = self::positionalBuiltInArguments($join[1], 'array_fill', 3);
+
+        return $fill !== null && $fill[0] instanceof Scalar\Int_ && $fill[0]->value === 0
+            && $fill[2] instanceof Scalar\String_ && $fill[2]->value === '%s';
+    }
+
+    /**
+     * Reads fixed positional arguments of a resolved PHP built-in.
+     * @param Expr\FuncCall $call - Candidate call.
+     * @param string $name - Expected lowercase global function name.
+     * @param int $count - Required argument count.
+     * @return list<Expr>|null - Ordered argument values, or null for a different target, named arguments, or unpacking.
+     */
+    private static function positionalBuiltInArguments(Expr\FuncCall $call, string $name, int $count): ?array
+    {
+        if (SecurityNodeHelper::resolvedFunctionName($call) !== $name || count($call->args) !== $count) {
+            return null;
+        }
+
+        $values = [];
+        foreach ($call->args as $argument) {
+            if (!$argument instanceof Node\Arg || $argument->unpack || $argument->name !== null) {
+                return null;
+            }
+            $values[] = $argument->value;
+        }
+
+        return $values;
+    }
+
+    /**
+     * Checks the literal SQL on either side of the list.
+     * @param Node|null $before - Operand immediately before the list.
+     * @param Node|null $after - Operand immediately after the list.
+     * @param string $literalText - SQL literals through the preceding operand.
+     * @return bool - True for an unquoted list immediately between IN ( and ).
+     */
+    private static function isUnquotedInList(?Node $before, ?Node $after, string $literalText): bool
+    {
+        if ((!$before instanceof Scalar\String_ && !$before instanceof InterpolatedStringPart)
+            || (!$after instanceof Scalar\String_ && !$after instanceof InterpolatedStringPart)) {
+            return false;
+        }
+
+        // The last literal must end with IN and an opening parenthesis, with optional whitespace.
+        $opensList = preg_match('/\bIN\s*\(\s*\z/i', $before->value) === 1;
+        // The next literal must start with the closing parenthesis after optional whitespace.
+        $closesList = preg_match('/\A\s*\)/', $after->value) === 1;
+
+        return $opensList && $closesList && !SecurityNodeHelper::hasOpenQuote($literalText, '\'"`', true);
+    }
+
+    /**
+     * Checks whether the query text is the first argument of a recognized WordPress prepare call.
+     * @param Expr $subject - Query construction inspected for a generated list.
+     * @param list<string> $safeReceivers - Configured receiver names.
+     * @param AnalysisUnit $analysisUnit - File used to detect replacement receivers.
+     * @return bool - True for an allowlisted, unshadowed wpdb receiver with separate binding arguments.
+     */
+    private function isWordPressPrepareTemplate(Expr $subject, array $safeReceivers, AnalysisUnit $analysisUnit): bool
+    {
+        $argument = $subject->getAttribute('parent');
+        $prepare = $argument instanceof Node\Arg ? $argument->getAttribute('parent') : null;
+
+        return $argument instanceof Node\Arg && $argument->name === null && !$argument->unpack
+            && $prepare instanceof Expr\MethodCall && ($prepare->args[0] ?? null) === $argument
+            && count($prepare->args) >= 2 && SecurityNodeHelper::methodName($prepare) === 'prepare'
+            && $prepare->var instanceof Expr\Variable && $prepare->var->name === 'wpdb'
+            && in_array('wpdb', $safeReceivers, true) && !$this->isReceiverLocallyShadowed('wpdb', $prepare->var, $analysisUnit);
+    }
+
+    /**
+     * Proves a local integer, a quoted fixed-format UTC timestamp, or a literal DROP identifier from a loop.
+     * @param Node         $part        - Spliced operand from the SQL construction.
+     * @param string       $literalText - Literal SQL before the operand.
+     * @param AnalysisUnit $analysisUnit - File supplying the writes to the local.
+     * @return bool - True when every write preserves the operand's SQL boundary.
+     */
+    private function isSafeLocalInterpolation(Node $part, string $literalText, AnalysisUnit $analysisUnit): bool
+    {
+        // A leading minus on an integer must not complete a SQL line-comment marker.
+        if (!$part instanceof Expr\Variable || str_ends_with($literalText, '-')) {
+            return false;
+        }
+
+        $isQuoted = SecurityNodeHelper::hasOpenQuote($literalText, '\'"`', true);
+
+        // In an unquoted DROP position, require a simple identifier for every possible loop item.
+        if (!$isQuoted && preg_match('/\bDROP(?:\s+COLUMN)?\s+\z/i', $literalText) === 1
+            && LocalAssignmentEvidence::readsLiteralLoopItem($analysisUnit, $part, self::isLiteralIdentifier(...))) {
+            return true;
+        }
+
+        return LocalAssignmentEvidence::onlyEverHolds(
+            $analysisUnit,
+            $part,
+            static fn(Expr $assigned): bool => $assigned instanceof Expr\Cast\Int_ || $assigned instanceof Scalar\Int_
+                || ($isQuoted && self::isFixedUtcTimestamp($assigned)),
+            false,
+        );
+    }
+
+    /**
+     * Checks whether a written SQL identifier contains only ASCII letters, digits and underscores.
+     * @param Expr $identifier - Element from a proved literal list.
+     * @return bool - True for a string that begins with a letter or underscore and contains no syntax characters.
+     */
+    private static function isLiteralIdentifier(Expr $identifier): bool
+    {
+        // Require the whole literal to fit the identifier alphabet without quoting.
+        return $identifier instanceof Scalar\String_ && preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $identifier->value) === 1;
+    }
+
+    /**
+     * Identifies a gmdate call whose format emits only numbers and date or time separators.
+     * @param Expr $assigned - Right-hand side of a local assignment.
+     * @return bool - True for the global formatter with a fixed, numeric timestamp format.
+     */
+    private static function isFixedUtcTimestamp(Expr $assigned): bool
+    {
+        if (!$assigned instanceof Expr\FuncCall || SecurityNodeHelper::resolvedFunctionName($assigned) !== 'gmdate') {
+            return false;
+        }
+
+        $format = $assigned->args[0] ?? null;
+        // Only numeric date specifiers, digits and literal separators can survive this format check.
+        return count($assigned->args) === 1 && $format instanceof Node\Arg && !$format->unpack && $format->name === null
+            && $format->value instanceof Scalar\String_ && preg_match('~\A[YmdHis0-9 :\-]+\z~', $format->value->value) === 1;
     }
 
     /**

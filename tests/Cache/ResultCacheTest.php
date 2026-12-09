@@ -65,6 +65,23 @@ final class ResultCacheTest extends TestCase
     }
 
     /**
+     * Verify a failed cache write due to a blocked directory stays quiet, so it cannot add warnings to the scan report.
+     *
+     * @return void - Asserts no entry is stored; a PHP warning raised by the write fails the test.
+     */
+    public function testPutStaysQuietWhenTheCacheDirectoryCannotBeCreated(): void
+    {
+        // A regular file where the parent directory should be makes mkdir() fail.
+        self::assertNotFalse(file_put_contents($this->cacheDir, ''));
+        $resultCache = new ResultCache($this->cacheDir . '/cache');
+
+        $resultCache->put('unsaved', []);
+
+        self::assertDirectoryDoesNotExist($this->cacheDir . '/cache');
+        self::assertTrue(unlink($this->cacheDir));
+    }
+
+    /**
      * Verify all entries remain after writing beyond the configured cap.
      *
      * @return void - Asserts that the on-disk entry count equals the number written.

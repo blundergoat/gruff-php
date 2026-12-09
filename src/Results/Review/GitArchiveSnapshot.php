@@ -80,7 +80,7 @@ final readonly class GitArchiveSnapshot
 
             return $tempRoot;
         } catch (\Throwable $throwable) {
-
+            // Extraction can fail after creating files. Remove the incomplete snapshot and let the review report the original error.
             if (is_file($archivePath)) {
                 unlink($archivePath);
             }

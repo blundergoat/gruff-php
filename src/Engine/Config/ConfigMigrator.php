@@ -54,7 +54,9 @@ final class ConfigMigrator
         'naming.negative-boolean' => true,
         'naming.parameter-type-name' => true,
         'naming.suffix-hungarian' => true,
+        'security.dependency-composer-path' => true,
         'security.dependency-composer-unpinned' => true,
+        'security.dependency-composer-vcs' => true,
         'security.github-actions-risky-workflow' => true,
         'security.insecure-random' => true,
         'security.path-traversal-file-access' => true,
@@ -266,7 +268,7 @@ final class ConfigMigrator
             // Leaving selection.rules empty with no tier or pillar filter causes RuleSelection to run every rule in the registry.
             if ($selectionKey === 'rules' && $configuredRuleIds !== [] && $migratedRuleIds === [] && !$hasOtherIncludeSelectors) {
                 throw new ConfigException(
-                    'Every rule in selection.rules was retired in 0.6.0; leaving selection.rules empty would widen the scan to every rule. Choose replacement rules or remove selection.rules explicitly before migrating.',
+                    'Every rule in selection.rules was retired. Leaving selection.rules empty would widen the scan to every rule. Choose replacement rules or remove selection.rules explicitly before migrating.',
                 );
             }
 
@@ -312,7 +314,7 @@ final class ConfigMigrator
                 continue;
             }
 
-            // Drop verified retired rule IDs that no longer exist in the 0.6.0 registry.
+            // Drop retired rule IDs that no longer exist in the current registry.
             if (isset(self::RETIRED_RULE_IDS[$ruleId])) {
                 $removedCount++;
                 continue;

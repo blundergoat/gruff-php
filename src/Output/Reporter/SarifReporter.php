@@ -51,14 +51,14 @@ final readonly class SarifReporter
 
         // Backfill a minimal rule entry for any finding whose rule isn't built-in - the ??= operator leaves the
         // richer definitions from the first loop untouched, so no result points at a rule we never list.
-        $rendered = [...$report->findings, ...array_column($report->suppressedFindings(), 'finding')];
+        $sarifFindings = [...$report->findings, ...array_column($report->suppressedFindings(), 'finding')];
         // Rank once over every finding this document carries, as the baseline ranks its run; ranking one finding
         // at a time would give every occurrence of a variable symbol ordinal 1 and merge their code-scanning alerts.
         $ordinals = BaselineIdentity::assignOrdinals(
-            $rendered,
-            $this->projectRoot === null ? null : DeclarationInventory::forFindings($this->projectRoot, $rendered),
+            $sarifFindings,
+            $this->projectRoot === null ? null : DeclarationInventory::forFindings($this->projectRoot, $sarifFindings),
         );
-        foreach ($rendered as $finding) {
+        foreach ($sarifFindings as $finding) {
             $rules[$finding->ruleId] ??= [
                 'id' => $finding->ruleId,
                 'name' => $finding->ruleId,
@@ -114,7 +114,7 @@ final readonly class SarifReporter
             // invalid source bytes for U+FFFD so one invalid byte does not block the user's Code Scanning upload.
             return json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR) . PHP_EOL;
         } catch (JsonException $exception) {
-
+            // A non-finite score can still fail encoding. Return an error object so the consumer sees why the SARIF document is missing.
             return sprintf('{"error":"Unable to encode SARIF: %s"}%s', addslashes($exception->getMessage()), PHP_EOL);
         }
     }

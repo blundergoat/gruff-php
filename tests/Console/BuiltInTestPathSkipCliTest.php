@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Tests\Console;
 
+use GruffPhp\Engine\Analysis\SensitiveExclusionFilter;
 use Symfony\Component\Process\Process;
 
 /**
@@ -13,6 +14,19 @@ use Symfony\Component\Process\Process;
  */
 final class BuiltInTestPathSkipCliTest extends CliTestCase
 {
+    /**
+     * Checks that every port's test-file names apply here too, including the `.mts` and `.cts` scripts gruff-ts analyses.
+     *
+     * @return void - Asserts the classification of each sample path.
+     */
+    public function testTheTestFileNamesMatchTheFamilyList(): void
+    {
+        $paths = ['web/login.spec.mts' => true, 'web/keys.test.cts' => true, 'LoginTest.php' => true, 'web/login.mts' => false, 'web/login.spec.vue' => false];
+        foreach ($paths as $path => $expected) {
+            self::assertSame($expected, SensitiveExclusionFilter::isBuiltInTestPath($path), $path);
+        }
+    }
+
     /**
      * Checks which fixture paths retain the sample-key finding and which receive built-in audit rows.
      * The rows must identify the skipped paths and rule in the expected index order.

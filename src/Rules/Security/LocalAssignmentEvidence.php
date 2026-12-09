@@ -15,11 +15,12 @@ use PhpParser\Node\Stmt;
  * Proves that a local variable reaching a sink can only hold values its own function assigned in plain sight.
  *
  * Sink rules suppress findings for accepted forms, such as `$id = (int) $_POST['id']` reaching header().
- * Every write in the function, closures included, must be a plain assignment the rule accepts, with one before the sink.
+ * The initial value comes from an accepted assignment or, if the rule opts in, an int parameter.
+ * Every later write in the function or its closures must be a plain assignment the rule accepts.
  *
  * Any write the scan cannot follow refuses the proof, so the finding stays:
  * - a compound, by-reference, loop or destructuring write;
- * - a parameter, global, static, catch or closure-use binding;
+ * - another parameter, global, static, catch or closure-use binding;
  * - a variable-variable, extract(), parse_str(), eval() or an include.
  */
 final class LocalAssignmentEvidence
@@ -45,20 +46,24 @@ final class LocalAssignmentEvidence
      * @param Node                 $sinkOperand - Part of the sink's value, such as `$id` in `header('X-Id: ' . $id)`.
      * @param callable(Expr): bool $acceptsValue - Whether one assigned value is safe for this sink.
      * @param bool                 $mayPassToCalls - Whether the local may be passed to calls; a by-reference callee could write it unseen.
-     *
-     * @return bool - True when an accepted assignment comes before the sink and nothing else writes the local; false keeps the finding.
+     * @param bool                 $acceptsIntegerParameter - Whether an int parameter can provide the initial value.
+     * @return bool - True when an accepted source precedes the sink and all writes remain accepted.
      */
-    public static function onlyEverHolds(AnalysisUnit $analysisUnit, Node $sinkOperand, callable $acceptsValue, bool $mayPassToCalls): bool
-    {
+    public static function onlyEverHolds(
+        AnalysisUnit $analysisUnit,
+        Node $sinkOperand,
+        callable $acceptsValue,
+        bool $mayPassToCalls,
+        bool $acceptsIntegerParameter = false,
+    ): bool {
         $owningFunction = SecurityNodeHelper::enclosingFunctionLike($sinkOperand);
-        $isPlainLocal   = $sinkOperand instanceof Expr\Variable && is_string($sinkOperand->name) && $sinkOperand->name !== 'this'
-            && !in_array($sinkOperand->name, [...SecurityNodeHelper::userInputSuperglobals(), ...self::OTHER_SUPERGLOBALS], true);
         // File-scope code can be reached from anywhere, and extract() or an include can set any local, so neither proves anything.
-        if (!$isPlainLocal || !$owningFunction instanceof FunctionLike || self::hasByNameWriter($analysisUnit, $owningFunction)) {
+        if (!$sinkOperand instanceof Expr\Variable || !self::isPlainLocal($sinkOperand)
+            || !$owningFunction instanceof FunctionLike || self::hasByNameWriter($analysisUnit, $owningFunction)) {
             return false;
         }
 
-        $assignedBeforeSink = false;
+        $hasInitialValue = false;
         // Every occurrence of the name in the function decides, including ones after the sink that a loop could run first.
         foreach (NodeIndex::nodesOf($analysisUnit, Expr\Variable::class) as $occurrence) {
             // A variable in another function is a different local.
@@ -77,6 +82,12 @@ final class LocalAssignmentEvidence
             }
 
             $parent = $occurrence->getAttribute('parent');
+            // A non-reference, non-variadic int parameter starts with a PHP-checked value at the function boundary.
+            if ($acceptsIntegerParameter && $parent instanceof Node\Param && self::isIntegerParameter($parent, $owningFunction)) {
+                $hasInitialValue = true;
+                continue;
+            }
+
             // A plain assignment is the only write the rule can judge, by its assigned value.
             if ($parent instanceof Expr\Assign && $parent->var === $occurrence) {
                 // One unaccepted value, in any branch or loop pass, keeps the finding.
@@ -84,7 +95,7 @@ final class LocalAssignmentEvidence
                     return false;
                 }
 
-                $assignedBeforeSink = $assignedBeforeSink
+                $hasInitialValue = $hasInitialValue
                     || (SecurityNodeHelper::enclosingFunctionLike($parent) === $owningFunction && $parent->getEndFilePos() < $sinkOperand->getStartFilePos());
                 continue;
             }
@@ -95,7 +106,141 @@ final class LocalAssignmentEvidence
             }
         }
 
-        return $assignedBeforeSink;
+        return $hasInitialValue;
+    }
+
+    /**
+     * Proves a value comes from a by-value loop over an unchanged literal list.
+     * @param AnalysisUnit $analysisUnit - File supplying variable occurrences and scope operations.
+     * @param Expr\Variable $elementRead - Read of the element inside the loop body.
+     * @param callable(Expr): bool $acceptsItem - Rule-specific check for each literal list item.
+     * @return bool - True when every element and every use meets the proof.
+     */
+    public static function readsLiteralLoopItem(AnalysisUnit $analysisUnit, Expr\Variable $elementRead, callable $acceptsItem): bool
+    {
+        $scope = SecurityNodeHelper::enclosingFunctionLike($elementRead);
+        if (!self::isPlainLocal($elementRead) || !$scope instanceof FunctionLike || self::hasByNameWriter($analysisUnit, $scope)) {
+            return false;
+        }
+
+        $loop = self::loopBindingRead($elementRead);
+        if ($loop === null || $loop->byRef || !$loop->expr instanceof Expr\Variable || !self::isPlainLocal($loop->expr)) {
+            return false;
+        }
+
+        $list = self::unchangedLoopList($analysisUnit, $scope, $loop, $loop->expr, $elementRead);
+        if ($list === null || $list->items === []) {
+            return false;
+        }
+        foreach ($list->items as $item) {
+            if ($item->key !== null || $item->byRef || $item->unpack || !$acceptsItem($item->value)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Checks the loop's list and element names for any additional use.
+     * @param AnalysisUnit $analysisUnit - File containing the loop.
+     * @param FunctionLike $scope - Function owning both locals.
+     * @param Stmt\Foreach_ $loop - By-value iteration.
+     * @param Expr\Variable $listRead - List operand of the loop.
+     * @param Expr\Variable $elementRead - Element read in the sink.
+     * @return Expr\Array_|null - Literal initializer, or null when another use can affect either local.
+     */
+    private static function unchangedLoopList(
+        AnalysisUnit $analysisUnit,
+        FunctionLike $scope,
+        Stmt\Foreach_ $loop,
+        Expr\Variable $listRead,
+        Expr\Variable $elementRead,
+    ): ?Expr\Array_ {
+        $list = null;
+        foreach (NodeIndex::nodesOf($analysisUnit, Expr\Variable::class) as $use) {
+            if (!self::isWithin($use, $scope)) {
+                continue;
+            }
+            if (!is_string($use->name) || ($use->name === $elementRead->name && $use !== $elementRead && $use !== $loop->valueVar)) {
+                return null;
+            }
+
+            // An assigned list can only be written once and read by the iterator, so offsets and aliases cannot change it.
+            if ($use->name === $listRead->name && $use !== $listRead) {
+                $list = $list === null ? self::listAssignedBeforeLoop($use, $loop) : null;
+                if ($list === null) {
+                    return null;
+                }
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * Finds the loop binding that supplies the read inside its statement list.
+     * @param Expr\Variable $elementRead - Element used in the sink.
+     * @return Stmt\Foreach_|null - Loop in the read's own function, or null for another branch or scope.
+     */
+    private static function loopBindingRead(Expr\Variable $elementRead): ?Stmt\Foreach_
+    {
+        $child = $elementRead;
+        $parent = $child->getAttribute('parent');
+        while ($parent instanceof Node && !$parent instanceof FunctionLike) {
+            if ($parent instanceof Stmt\Foreach_ && $parent->valueVar instanceof Expr\Variable
+                && $parent->valueVar->name === $elementRead->name) {
+                return in_array($child, $parent->stmts, true) ? $parent : null;
+            }
+            $child = $parent;
+            $parent = $child->getAttribute('parent');
+        }
+
+        return null;
+    }
+
+    /**
+     * Accepts a statement assigning a literal list before the loop in the same statement list.
+     * @param Expr\Variable $use - Assignment target of the iterated local.
+     * @param Stmt\Foreach_ $loop - Iteration that can use the assignment.
+     * @return Expr\Array_|null - Assigned list when its statement precedes the loop directly in that body.
+     */
+    private static function listAssignedBeforeLoop(Expr\Variable $use, Stmt\Foreach_ $loop): ?Expr\Array_
+    {
+        $assignment = $use->getAttribute('parent');
+        if (!$assignment instanceof Expr\Assign || $assignment->var !== $use || !$assignment->expr instanceof Expr\Array_) {
+            return null;
+        }
+
+        $statement = $assignment->getAttribute('parent');
+
+        return $statement instanceof Stmt\Expression && $statement->getAttribute('parent') === $loop->getAttribute('parent')
+            && $statement->getEndFilePos() >= 0 && $statement->getEndFilePos() < $loop->getStartFilePos()
+            ? $assignment->expr : null;
+    }
+
+    /**
+     * Checks whether a sink reads a statically named local the runtime cannot populate.
+     * @param Expr\Variable $operand - Variable read at the sink.
+     * @return bool - True for a plain local variable that can be tracked by name.
+     */
+    private static function isPlainLocal(Expr\Variable $operand): bool
+    {
+        // An HTTP stream read can populate this local without a source assignment.
+        return is_string($operand->name) && !in_array($operand->name, ['this', 'http_response_header'], true)
+            && !in_array($operand->name, [...SecurityNodeHelper::userInputSuperglobals(), ...self::OTHER_SUPERGLOBALS], true);
+    }
+
+    /**
+     * Checks for a parameter whose own function receives it as an integer value.
+     * @param Node\Param   $parameter      - Parameter binding considered as a source of a spliced local.
+     * @param FunctionLike $owningFunction - Function containing the sink operand.
+     * @return bool - True for a plain int parameter of the same function.
+     */
+    private static function isIntegerParameter(Node\Param $parameter, FunctionLike $owningFunction): bool
+    {
+        return !$parameter->byRef && !$parameter->variadic && $parameter->type instanceof Node\Identifier
+            && $parameter->type->toLowerString() === 'int' && SecurityNodeHelper::enclosingFunctionLike($parameter) === $owningFunction;
     }
 
     /**
@@ -110,15 +255,29 @@ final class LocalAssignmentEvidence
     {
         // eval() and include hide writes from this scan; the listed calls are conservatively treated as by-name writers.
         foreach (NodeIndex::nodesOfAny($analysisUnit, [Expr\FuncCall::class, Expr\Eval_::class, Expr\Include_::class]) as $candidate) {
-            $writesByName = !$candidate instanceof Expr\FuncCall
-                || in_array(SecurityNodeHelper::globalFunctionName($candidate), self::BY_NAME_WRITERS, true);
-            // One candidate anywhere in the scanned subtree is enough to stop the local-value proof.
-            if ($writesByName && self::isWithin($candidate, $owningFunction)) {
+            if (self::writesLocalsByName($candidate) && self::isWithin($candidate, $owningFunction)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * Recognises potential by-name writes, including imported aliases for global writer functions.
+     * @param Node $candidate - Call, eval or include node selected by the index.
+     * @return bool - True when the operation can replace a variable in the current scope.
+     */
+    private static function writesLocalsByName(Node $candidate): bool
+    {
+        if (!$candidate instanceof Expr\FuncCall) {
+            return true;
+        }
+
+        $resolved = $candidate->name instanceof Node\Name ? $candidate->name->getAttribute('resolvedName') : null;
+
+        return in_array(SecurityNodeHelper::globalFunctionName($candidate), self::BY_NAME_WRITERS, true)
+            || ($resolved instanceof Node\Name && in_array($resolved->toLowerString(), self::BY_NAME_WRITERS, true));
     }
 
     /**
@@ -131,6 +290,11 @@ final class LocalAssignmentEvidence
      */
     private static function isHiddenWrite(Expr\Variable $occurrence, mixed $parent): bool
     {
+        // The whole-value proof does not follow offset uses, which can mutate or alias a string or array.
+        if ($parent instanceof Expr\ArrayDimFetch && $parent->var === $occurrence) {
+            return true;
+        }
+
         // $alias = &$id lets a later $alias = $_GET['x'] change the local, whichever side it is on.
         if ($parent instanceof Expr\AssignRef) {
             return true;
@@ -139,6 +303,10 @@ final class LocalAssignmentEvidence
         // Compound assignments change the local outside the plain-assignment sequence this scan accepts.
         if ($parent instanceof Expr\AssignOp) {
             return $parent->var === $occurrence;
+        }
+
+        if ($parent instanceof Expr\PreInc || $parent instanceof Expr\PreDec || $parent instanceof Expr\PostInc || $parent instanceof Expr\PostDec) {
+            return true;
         }
 
         // foreach ($_GET['ids'] as $id) binds the local to each element.

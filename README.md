@@ -26,7 +26,7 @@ Run it as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verific
 | Runtime | PHP `^8.3` |
 | Package | `blundergoat/gruff-php` |
 | Binary | `bin/gruff-php` from checkout; `vendor/bin/gruff-php` after install |
-| Rule catalogue | 83 rules across 10 pillars |
+| Rule catalogue | 84 rules across 10 pillars |
 | Primary config | `.gruff-php.yaml`; legacy `.gruff.yaml` is accepted when the primary file is absent |
 | Analysis schema | `gruff.analysis.v3` |
 | Baseline schema | `gruff.baseline.v3` |
@@ -202,7 +202,7 @@ Use `vendor/bin/gruff-php list-rules --format json` to inspect supported thresho
 
 ## Rules And Pillars
 
-The built-in catalogue contains 83 registry rules:
+The built-in catalogue contains 84 registry rules:
 
 | Pillar | Rules |
 | --- | ---: |
@@ -213,7 +213,7 @@ The built-in catalogue contains 83 registry rules:
 | `naming` | 6 |
 | `documentation` | 15 |
 | `modernisation` | 2 |
-| `security` | 18 |
+| `security` | 19 |
 | `sensitive-data` | 7 |
 | `test-quality` | 18 |
 

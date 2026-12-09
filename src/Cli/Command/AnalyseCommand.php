@@ -80,7 +80,15 @@ final class AnalyseCommand extends Command
      */
     private const SUPERSEDED_SPELLINGS = ['diff-vs' => '--diff-base'];
 
-
+    /**
+     * Takes the policy that sets how many worker processes a scan may use; tests pass one with fixed machine facts.
+     *
+     * @param ScanWorkerPolicy $scanWorkerPolicy - Decides the worker count for the per-file part of a streaming scan.
+     */
+    public function __construct(private readonly ScanWorkerPolicy $scanWorkerPolicy = new ScanWorkerPolicy())
+    {
+        parent::__construct();
+    }
 
     /**
      * Declares the paths, options, and help text specific to the gruff-php analyse command.
@@ -292,7 +300,11 @@ final class AnalyseCommand extends Command
         $discoverStart = hrtime(true);
 
         $ruleContext      = new RuleContext($projectRoot, $config);
-        $analysisPipeline = new AnalysisPipeline($registry, $branchReviewBuilder->projectContextUnits(...));
+        $analysisPipeline = new AnalysisPipeline(
+            $registry,
+            $branchReviewBuilder->projectContextUnits(...),
+            new FileScanWorkers($this->scanWorkerPolicy),
+        );
         $analysisRun      = $analysisPipeline->runAnalysis(
             projectRoot:        $projectRoot,
             options:            $options,

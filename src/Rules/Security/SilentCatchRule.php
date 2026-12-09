@@ -67,9 +67,6 @@ final class SilentCatchRule implements RuleInterface
             tier:            RuleTier::V01,
             defaultSeverity: Severity::Warning,
             confidence:      Confidence::High,
-            // Disabled by default because its post-repair precision remained below the required floor (ADR-034).
-
-            isEnabledByDefault: false,
         );
     }
 

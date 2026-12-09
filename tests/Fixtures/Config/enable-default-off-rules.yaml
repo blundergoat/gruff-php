@@ -6,10 +6,6 @@ rules:
         enabled: true
     security.debug-mode-enabled:
         enabled: true
-    security.dependency-composer-path:
-        enabled: true
-    security.dependency-composer-vcs:
-        enabled: true
     security.disabled-ssl-verification:
         enabled: true
     security.header-injection:

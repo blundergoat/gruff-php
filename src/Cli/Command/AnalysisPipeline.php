@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace GruffPhp\Cli\Command;
 
 use GruffPhp\Engine\Analysis\InlineSuppressionFilter;
-use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Engine\Analysis\SensitiveExclusionFilter;
 use GruffPhp\Engine\Analysis\SensitiveExclusionSummary;
 use GruffPhp\Engine\Cache\AnalysisFingerprint;
@@ -15,11 +14,7 @@ use GruffPhp\Cli\Application;
 use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Engine\Parser\AnalysisUnit;
-use GruffPhp\Engine\Parser\ParseDiagnostic;
 use GruffPhp\Engine\Parser\PhpFileParser;
-use GruffPhp\Engine\Source\SourceFile;
-use GruffPhp\Rules\Shared\NodeIndex;
-use GruffPhp\Rules\Size\SubstantiveLineCounter;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Rules\Shared\RuleRunnerObserver;
@@ -47,14 +42,16 @@ final class AnalysisPipeline
     private readonly Closure $projectContextUnitsResolver;
 
     /**
-     * Stores the rule registry and the project-context resolver used by the legacy pipeline.
+     * Stores the rule registry, the project-context resolver used by the legacy pipeline, and the streaming scan's worker runner.
      *
-     * @param RuleRegistry         $registry - Registry used to execute enabled rules.
-     * @param ProjectContextLoader $closure  - Supplies project rules with review context. A null diff means the comparison could not be resolved.
+     * @param RuleRegistry         $registry        - Registry used to execute enabled rules.
+     * @param ProjectContextLoader $closure         - Supplies the review context. The loader receives a null diff if the comparison failed.
+     * @param FileScanWorkers      $fileScanWorkers - Runs the per-file part of a streaming scan, in this process or in forked workers.
      */
     public function __construct(
-        private readonly RuleRegistry $registry,
-        Closure                       $closure,
+        private readonly RuleRegistry    $registry,
+        Closure                          $closure,
+        private readonly FileScanWorkers $fileScanWorkers = new FileScanWorkers(),
     ) {
         $this->projectContextUnitsResolver = $closure;
     }
@@ -226,20 +223,8 @@ final class AnalysisPipeline
     }
 
     /**
-     * Counts PHP inputs that reached structural analysis in the scoring denominator.
-     *
-     * @param SourceFile $file      - File accepted without fatal parse diagnostics.
-     * @param bool       $isBounded - Whether only the text-level checks ran on this file.
-     *
-     * @return int - 1 when the file enters the scoring denominator, 0 otherwise.
-     */
-    private static function evaluatedIncrement(SourceFile $file, bool $isBounded): int
-    {
-        return $file->isPhp() && !$isBounded ? 1 : 0;
-    }
-
-    /**
-     * Analyses and releases each parsed unit before loading the next, retaining findings and rule accumulator state.
+     * Streams the scan one file at a time in each process, retaining findings and any project-rule state.
+     * When workers share the files, their findings and diagnostics are still joined in input order.
      *
      * @param string                  $projectRoot        - Root for discovery, parsing, and the per-project result cache.
      * @param AnalyseCommandOptions   $options            - CLI options; gate the cache and whether ignored files load.
@@ -272,161 +257,42 @@ final class AnalysisPipeline
             $options->shouldIncludeIgnored,
             $config->ignoredPathPatterns(),
         );
-        $discoverParseNs   = hrtime(true) - $discoverStart;
-        $sourceDiagnostics = $discovery['diagnostics'];
-        $discoveryResult   = $discovery['discovery'];
-        $phpFileParser     = new PhpFileParser(registry: $this->registry);
+        $discoverParseNs = hrtime(true) - $discoverStart;
+        $discoveryResult = $discovery['discovery'];
+        $phpFileParser   = new PhpFileParser(registry: $this->registry);
 
         // Cached findings cannot replay the cross-file state collected by project rules, so those runs bypass the cache.
         // Runs larger than the entry cap bypass caching because the store cannot retain every file's result.
-
-
-
-
+        $hasProjectRules = $this->registry->hasEnabledProjectRules($config);
 
         $cacheable = !$options->noCache
-            && !$this->registry->hasEnabledProjectRules($config)
+            && !$hasProjectRules
             && ResultCache::canHoldRun(count($discoveryResult->files));
         $cache       = $cacheable ? ResultCache::forProject($projectRoot) : null;
         $fingerprint = $cacheable ? AnalysisFingerprint::forRun($this->registry, $config, Application::VERSION) : null;
 
         $this->registry->beginStreaming($ruleContext);
-        $findings       = [];
-        $parsedCount    = 0;
-        $evaluatedCount = 0;
-        $analyseStart   = hrtime(true);
-
-
-
-        // Walk the discovered inputs once, using a current cached result when it saves a parse.
-        foreach ($discoveryResult->files as $file) {
-
-
-            $cached = self::lookUpCachedFile($file, $cache, $fingerprint, $config);
-
-
-
-            // An empty cached findings list still confirms this file ran cleanly.
-            if ($cached['findings'] !== null) {
-                array_push($findings, ...$cached['findings']);
-                // A cache hit must still tell the caller when structural rules were skipped by the budget.
-                if ($cached['budgetDiagnostic'] !== null) {
-                    $sourceDiagnostics[] = self::runDiagnosticFor($cached['budgetDiagnostic'], $file);
-                }
-                $parsedCount++;
-
-                $evaluatedCount += self::evaluatedIncrement($file, $cached['budgetDiagnostic'] !== null);
-                continue;
-            }
-
-            $unit = $phpFileParser->parse($file, $config->deepScanBudget());
-            // Nonfatal budget limits still count toward coverage even when deep parsing is skipped.
-
-            if (!$unit->hasParseErrors()) {
-                $parsedCount++;
-                $evaluatedCount += self::evaluatedIncrement($file, $unit->isDeepScanBounded());
-            }
-            // Keep nonfatal budget notes as well as fatal parse errors visible in the run report.
-
-            foreach ($unit->diagnostics as $diagnostic) {
-                $sourceDiagnostics[] = self::runDiagnosticFor($diagnostic, $file);
-            }
-
-            $unitFindings = $this->registry->analyseUnit($unit, $ruleContext, $ruleRunnerObserver);
-            array_push($findings, ...$unitFindings);
-            // Cache units without fatal parse errors, including bounded scans whose text-level findings can be replayed.
-
-            if ($cache instanceof ResultCache && $cached['key'] !== null && !$unit->hasParseErrors()) {
-                $cache->put($cached['key'], $unitFindings);
-            }
-            NodeIndex::evictUnit($unit);
-            SubstantiveLineCounter::evictUnit($unit);
-            $unit->release();
-            unset($unit);
-        }
+        $analyseStart = hrtime(true);
+        $scanner      = new StreamedFileScanner($this->registry, $phpFileParser, $config, $ruleContext, $cache, $fingerprint);
+        // A worker cannot hand back what a project rule collects from its files, so those runs stay in this process.
+        $scan = $this->fileScanWorkers->scan($discoveryResult->files, $scanner->scan(...), $ruleRunnerObserver, !$hasProjectRules);
 
         // Trim once after all writes to avoid scanning the cache directory for every stored file.
         $cache?->finalizeRun();
 
-        array_push($findings, ...$this->registry->endStreaming($ruleContext, $ruleRunnerObserver));
+        $findings  = [...$scan['findings'], ...$this->registry->endStreaming($ruleContext, $ruleRunnerObserver)];
         $findings  = $this->registry->finalizeFindings($findings);
         $analyseNs = hrtime(true) - $analyseStart;
-
+        // Discovery notes come first, then each file's notes in input order.
+        $sourceDiagnostics = [...$discovery['diagnostics'], ...$scan['diagnostics']];
 
         return [
-            'sources' => new AnalysisSourceSet($discoveryResult, [], $sourceDiagnostics, $parsedCount, $evaluatedCount),
+            'sources' => new AnalysisSourceSet($discoveryResult, [], $sourceDiagnostics, $scan['parsedCount'], $scan['evaluatedCount']),
             'findings' => $findings,
             'discoverParseNs' => $discoverParseNs,
             'analyseNs' => $analyseNs,
             'projectContextUnits' => [],
         ];
-    }
-
-    /**
-     * Looks up cached findings and returns the key for a later cache write when one can be computed.
-     *
-     * Disabled caching or unreadable files return no key; null findings mean a miss, while an empty list is a hit.
-     * The budget check runs whenever a key is available, including on cache misses.
-     *
-     * @param SourceFile               $file        - Discovered file about to be analysed.
-     * @param ResultCache|null         $cache       - Live store for this run; null when the run is uncacheable.
-     * @param AnalysisFingerprint|null $fingerprint - Run identity the file key is derived from; null with no cache.
-     * @param AnalysisConfig           $config      - Effective config supplying the deep-scan budget.
-     *
-     * @return array{key: string|null, findings: list<Finding>|null, budgetDiagnostic: ParseDiagnostic|null} - State for replay or a later write.
-     */
-    private static function lookUpCachedFile(
-        SourceFile           $file,
-        ?ResultCache         $cache,
-        ?AnalysisFingerprint $fingerprint,
-        AnalysisConfig       $config,
-    ): array {
-        $miss = ['key' => null, 'findings' => null, 'budgetDiagnostic' => null];
-
-        // Unavailable caching or an unreadable input falls through to the source path, which owns diagnostics.
-        if (!$cache instanceof ResultCache || !$fingerprint instanceof AnalysisFingerprint || !is_readable($file->absolutePath)) {
-            return $miss;
-        }
-
-        $contents = file_get_contents($file->absolutePath);
-
-
-        // If a file disappears before it can be read, let source analysis report the failed input.
-        if (!is_string($contents)) {
-            return $miss;
-        }
-        // Cache entries hold findings only, so a PHP file with a NUL byte or a gruff directive skips the cache.
-        // Parsing it every run keeps the parser's diagnostics for that file in the output.
-        if ($file->isPhp() && (str_contains($contents, "\0") || PhpFileParser::mayContainGruffDirective($contents))) {
-            return $miss;
-        }
-
-        $cacheKey = $fingerprint->forFile($file->displayPath, $contents);
-
-        return [
-            'key' => $cacheKey,
-            'findings' => $cache->get($cacheKey),
-            'budgetDiagnostic' => PhpFileParser::deepScanBudgetDiagnostic($file, $contents, $config->deepScanBudget()),
-        ];
-    }
-
-    /**
-     * Lifts a parse-time diagnostic onto the run, so a bounded or broken file stays visible in the report.
-     *
-     * @param ParseDiagnostic $diagnostic - Diagnostic raised while parsing, or replayed from the cache.
-     * @param SourceFile      $file       - File the diagnostic belongs to; supplies the reported path.
-     *
-     * @return RunDiagnostic - The same note carrying the file's display path.
-     */
-    private static function runDiagnosticFor(ParseDiagnostic $diagnostic, SourceFile $file): RunDiagnostic
-    {
-        return new RunDiagnostic(
-            type:     $diagnostic->type,
-            message:  $diagnostic->message,
-            filePath: $file->displayPath,
-            line:     $diagnostic->line,
-            isFatal:  $diagnostic->isFatal,
-        );
     }
 
     /**

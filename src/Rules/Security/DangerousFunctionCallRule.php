@@ -36,7 +36,7 @@ use PhpParser\NodeFinder;
  * Local callable evidence (types, closures, guards, and `@var callable` annotations before the call) keeps safe callbacks quiet.
  *
  * Key boundaries applied during analysis:
- * - Built-in process calls (`exec`, `system`, `shell_exec`, etc.) whose command is a plain string literal are skipped.
+ * - Built-in process calls with literal command text or inline choices of plain literal words are skipped.
  * - Request superglobals reaching a dynamic callee outrank `is_callable()` guards at both function scope and top-level file scope.
  *
  * @phpstan-type CallableTrust array{
@@ -111,7 +111,7 @@ final class DangerousFunctionCallRule implements RuleInterface
             falsePositiveShapes: [
                 [
                     'shape' => 'A constrained internal wrapper that runs a command assembled from validated values through exec(), system(), or shell_exec().',
-                    'mitigation' => 'Only a built-in execution call whose command is one plain string literal is skipped; any other command, and every options.additionalFunctions name, still reports, so review the wrapper once and accept it.',
+                    'mitigation' => 'Built-in commands made from literal text and inline choices of plain literal words stay quiet. Unproven operands and configured function names outside the built-in list still report.',
                 ],
                 [
                     'shape' => 'A dynamic $callable() whose target is defined in another file, such as a container-resolved handler or an injected callable.',
@@ -170,7 +170,7 @@ final class DangerousFunctionCallRule implements RuleInterface
             $firstArg = SecurityNodeHelper::sinkArgumentValue($call, 0);
 
             // Flag built-in shell calls with dynamic commands and every configured additionalFunctions name.
-            if (in_array($name, $dangerousFunctions, true) && !$this->isFixedBuiltInCommand($name, $firstArg)) {
+            if (in_array($name, $dangerousFunctions, true) && !$this->isFixedBuiltInCommand($name, $firstArg, $analysisUnit)) {
                 $findings[] = $this->finding($analysisUnit, $call, $name);
             }
 
@@ -190,16 +190,69 @@ final class DangerousFunctionCallRule implements RuleInterface
     }
 
     /**
-     * Reports whether a built-in process call has a plain string-literal command argument.
+     * Reports whether all parts of a built-in process command come from literal text in the code.
      *
      * @param string $name - Lower-cased called function name.
      * @param Expr|null $firstArg - Command argument; a missing argument proves nothing.
+     * @param AnalysisUnit $analysisUnit - Unit that owns the command and its argument assignments.
      *
-     * @return bool - True when the name is built in and the command argument is a plain string literal.
+     * @return bool - True for fixed command text or a kill command with proven integer arguments.
      */
-    private function isFixedBuiltInCommand(string $name, ?Expr $firstArg): bool
+    private function isFixedBuiltInCommand(string $name, ?Expr $firstArg, AnalysisUnit $analysisUnit): bool
     {
-        return in_array($name, self::DANGEROUS_FUNCTIONS, true) && $firstArg instanceof Node\Scalar\String_;
+        if ($firstArg === null || !in_array($name, self::DANGEROUS_FUNCTIONS, true)) {
+            return false;
+        }
+
+        $operands = SecurityNodeHelper::flattenedOperands($firstArg);
+        foreach ($operands as $operand) {
+            if (!$operand instanceof Node\Scalar\String_
+                && !($operand instanceof Expr\Ternary && SecurityNodeHelper::isPlainShellWordOrChoice($operand))) {
+                return $this->isFixedSignalCommand($operands, $analysisUnit);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Proves the shell word boundaries of a kill command with an integer signal and process ID.
+     * @param list<Node>   $operands     - Command text and dynamic operands in source order.
+     * @param AnalysisUnit $analysisUnit - Parsed file supplying the operand assignments and parameter types.
+     * @return bool - True for a fixed kill command with only integer values in its signal and process ID positions.
+     */
+    private function isFixedSignalCommand(array $operands, AnalysisUnit $analysisUnit): bool
+    {
+        $first = $operands[0] ?? null;
+        if ((!$first instanceof Scalar\String_ && !$first instanceof Node\InterpolatedStringPart) || !str_starts_with($first->value, 'kill')) {
+            return false;
+        }
+
+        $template = '';
+        foreach ($operands as $operand) {
+            if ($operand instanceof Scalar\String_ || $operand instanceof Node\InterpolatedStringPart) {
+                // Only the scanner can insert the placeholder for a proven dynamic integer.
+                if (str_contains($operand->value, "\0")) {
+                    return false;
+                }
+                $template .= $operand->value;
+                continue;
+            }
+
+            if (!$operand instanceof Expr\Cast\Int_ && !LocalAssignmentEvidence::onlyEverHolds(
+                $analysisUnit,
+                $operand,
+                static fn(Expr $assigned): bool => $assigned instanceof Expr\Cast\Int_ || $assigned instanceof Scalar\Int_,
+                false,
+                acceptsIntegerParameter: true,
+            )) {
+                return false;
+            }
+            $template .= "\0";
+        }
+
+        // Allow only a literal kill command, numeric signal and PID words, and an optional fixed stderr redirection.
+        return preg_match('~\Akill[ \t]+-(?:[0-9]+|\x00)[ \t]+(?:[0-9]+|\x00)(?:[ \t]+2>/dev/null)?[ \t]*\z~', $template) === 1;
     }
 
     /**

@@ -37,6 +37,59 @@ final class PhpFileParserTest extends TestCase
     }
 
     /**
+     * Verify an over-budget file lexed in pieces reports the same directives as one lexed whole.
+     * @return void - The real comments on both sides of a string that crosses the first piece's end are reported at their lines, and lookalikes are not.
+     */
+    public function testSuppressionPiecesKeepLexerStateAndLines(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'gruff-pieces-');
+        self::assertIsString($path);
+        $code = "<?php\n// gruff:disable=example.first\n";
+        // The string opens in the last line of the first 256 KiB, so the first cut lands inside it and the piece must grow.
+        $code .= str_repeat("\$value = 1;\n", intdiv(262_144 - strlen($code), 12));
+        $code .= "\$text = 'open\n// gruff:disable=string.lookalike\nclose';\n// gruff:disable=example.second\n?>\n";
+        // Inline HTML runs past the grown piece's end, so the next piece must start outside PHP.
+        $html = str_repeat("<p>page</p>\n", intdiv(524_288 - strlen($code), 12) + 1000);
+        $source = $code . $html . "<p>page</p> // gruff:disable=html.lookalike\n<?php\n/* gruff:disable=example.third */\n";
+        $lineOf = static fn(string $marker): int => substr_count($source, "\n", 0, (int) strpos($source, $marker)) + 1;
+        try {
+            file_put_contents($path, $source);
+            $parser = new PhpFileParser(registry: \GruffPhp\Rules\RuleRegistry::defaults());
+            $unit = $parser->parse(new SourceFile($path, 'Example.php', SourceFile::TYPE_PHP),
+                ['enabled' => true, 'maxLines' => 1, 'maxBytes' => 1, 'override' => 'cli']);
+            $warnings = array_values(array_filter($unit->diagnostics, static fn($diagnostic) => $diagnostic->type === 'suppression-unknown-rule'));
+            self::assertGreaterThan(262_144, strpos($source, "'open") + 6);
+            self::assertSame([2, $lineOf('example.second'), $lineOf('example.third')], array_column($warnings, 'line'));
+        } finally {
+            unlink($path);
+        }
+    }
+
+    /**
+     * Keeps lexer state when a chunk ends on whitespace in a string's interpolated expression.
+     * @return void - Asserts only the comment outside the string produces a diagnostic.
+     */
+    public function testSuppressionPiecesKeepBracedInterpolationIntact(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'gruff-interpolation-');
+        self::assertIsString($path);
+        $prefix = "<?php\n\$values = [1];\n";
+        $prefix .= str_repeat("\$value = 1;\n", intdiv(262_144 - strlen($prefix), 12));
+        $source = $prefix . '$label = "value {$values[' . "\n0]}\n// gruff:disable=string.lookalike\n\";\n"
+            . "// gruff:disable=example.actual\n";
+        try {
+            file_put_contents($path, $source);
+            $parser = new PhpFileParser(registry: \GruffPhp\Rules\RuleRegistry::defaults());
+            $unit = $parser->parse(new SourceFile($path, 'Example.php', SourceFile::TYPE_PHP),
+                ['enabled' => true, 'maxLines' => 1, 'maxBytes' => 1, 'override' => 'cli']);
+            self::assertSame(['bounded-deep-scan', 'suppression-unknown-rule'], array_column($unit->diagnostics, 'type'));
+            self::assertSame('Unknown gruff rule ID "example.actual" in suppression comment.', $unit->diagnostics[1]->message);
+        } finally {
+            unlink($path);
+        }
+    }
+
+    /**
      * Checks that the valid fixture produces a populated analysis unit without parse errors.
      *
      * @return void - Asserts nonempty statements and tokens, a positive line count, and no parse errors.

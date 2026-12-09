@@ -66,8 +66,10 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
 
     /**
      * Verify the override-aware throws rule accepts inherited contracts but still requires local PHPDoc.
+     * An ancestor declared inside a conditional block still supplies the contract.
      *
-     * @return void - Asserts inherited throws contracts are accepted while the implementation without local PHPDoc is flagged.
+     * @return void - Asserts inherited throws contracts are accepted, including a conditionally declared ancestor, while the implementation
+     *                without local PHPDoc is flagged.
      */
     public function testOverrideAwareThrowsRuleUsesInheritedContractsButLocalPhpdocIsRequired(): void
     {
@@ -80,6 +82,48 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
         self::assertNotContains('OverrideDocumentedContract::inheritedThrows()', $missingPhpdocSymbols);
         self::assertNotContains('ImplementsDocumentedContract::inheritedThrows()', $missingThrowsSymbols);
         self::assertNotContains('OverrideDocumentedContract::inheritedThrows()', $missingThrowsSymbols);
+
+        $nestedAncestorThrows = $this->analyseSourceRule(<<<'PHP'
+            <?php
+
+            namespace Fixture\Nested;
+
+            if (!class_exists(Base::class)) {
+                abstract class Base
+                {
+                    /**
+                     * Runs the queued jobs.
+                     *
+                     * @throws \RuntimeException - When the queue is closed.
+                     */
+                    abstract public function run(): void;
+                }
+            }
+
+            final class Child extends Base
+            {
+                /**
+                 * Runs the queued jobs in batches.
+                 */
+                public function run(): void
+                {
+                    throw new \RuntimeException('closed');
+                }
+            }
+
+            final class Orphan
+            {
+                /**
+                 * Runs the queued jobs alone.
+                 */
+                public function run(): void
+                {
+                    throw new \RuntimeException('closed');
+                }
+            }
+            PHP, MissingThrowsTagRule::ID);
+
+        self::assertSame(['Orphan::run()'], array_map(static fn ($finding): ?string => $finding->symbol, $nestedAncestorThrows));
     }
 
     /**

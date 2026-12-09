@@ -24,6 +24,11 @@ use Throwable;
 final readonly class PhpFileParser
 {
     /**
+     * Initial target size for lexing suppression comments in an over-budget file. A piece can extend to a safe line boundary.
+     */
+    private const DIRECTIVE_PIECE_BYTES = 262_144;
+
+    /**
      * Parser instance reused across files in a parsing pass.
      */
     private Parser $parser;
@@ -50,7 +55,7 @@ final readonly class PhpFileParser
      *
      * @param array{enabled: bool, maxLines: int, maxBytes: int, override: string}|null $deepScanBudget - Null gives PHP files no structural limit.
      *
-     * @return AnalysisUnit - Retained contents with fatal read/parse diagnostics or a nonfatal budget notice; no diagnostics otherwise.
+     * @return AnalysisUnit - Retained contents and any read, parse, budget or suppression diagnostics.
      */
     public function parse(SourceFile $file, ?array $deepScanBudget = null): AnalysisUnit
     {
@@ -93,7 +98,7 @@ final readonly class PhpFileParser
         // Keep the file available for text rules and report that the configured limit skipped structural analysis.
         if ($budgetDiagnostic instanceof ParseDiagnostic) {
             $directivePrefix = $this->sourceThroughLastPossibleUnknownDirective($source);
-            return new AnalysisUnit($file, $source, [], [], [$budgetDiagnostic, ...$this->unknownSuppressionDiagnostics($directivePrefix)]);
+            return new AnalysisUnit($file, $source, [], [], [$budgetDiagnostic, ...$this->unknownSuppressionDiagnosticsInPieces($directivePrefix)]);
         }
 
         $directiveDiagnostics = $this->unknownSuppressionDiagnostics($source);
@@ -218,6 +223,85 @@ final readonly class PhpFileParser
         }
 
         return $diagnostics;
+    }
+
+    /**
+     * Warns about unknown rule IDs in an over-budget file while holding the tokens of only one piece of it at a time.
+     *
+     * Intermediate pieces end on a line where the next piece can resume in PHP code or inline HTML.
+     * A piece that ends inside a string, comment or heredoc is retried with a larger target size.
+     *
+     * @param string $source - Prefix of an over-budget PHP file, through its last line that may name an unknown ID.
+     *
+     * @return list<ParseDiagnostic> - One nonfatal warning per well-formed unregistered ID; empty without a registry or a directive marker.
+     */
+    private function unknownSuppressionDiagnosticsInPieces(string $source): array
+    {
+        if ($this->registry === null || !self::mayContainGruffDirective($source)) {
+            return [];
+        }
+
+        $diagnostics = [];
+        $length = strlen($source);
+        $start = $linesBefore = 0;
+        $lexerPrefix = '';
+        $size = self::DIRECTIVE_PIECE_BYTES;
+        while ($start < $length) {
+            $newline = $start + $size < $length ? strpos($source, "\n", $start + $size) : false;
+            $end = $newline === false ? $length : $newline + 1;
+            $tokens = PhpToken::tokenize($lexerPrefix . substr($source, $start, $end - $start));
+            $lastId = $tokens === [] ? T_WHITESPACE : $tokens[count($tokens) - 1]->id;
+            // A piece cut inside a string, comment or heredoc would lex differently on its own, so lex a longer piece instead.
+            if ($end < $length && !self::canSplitAfter($tokens, $lastId)) {
+                $size *= 2;
+                continue;
+            }
+
+            foreach ($tokens as $token) {
+                // Everything after `__halt_compiler()` is data, so neither this piece nor a later one holds more comments.
+                if ($token->id === T_HALT_COMPILER) {
+                    return $diagnostics;
+                }
+                // Only real comments count, so a directive-like string literal raises no warning.
+                if ($token->is([T_COMMENT, T_DOC_COMMENT])) {
+                    array_push($diagnostics, ...$this->unknownCommentIds(new PhpToken($token->id, $token->text, $token->line + $linesBefore)));
+                }
+            }
+            // Tokenize starts in inline HTML. Supply an opening tag when the next piece must resume in PHP code, without adding a line.
+            $lexerPrefix = in_array($lastId, [T_INLINE_HTML, T_CLOSE_TAG], true) ? '' : '<?php ';
+            $linesBefore += substr_count($source, "\n", $start, $end - $start);
+            $start = $end;
+            $size = self::DIRECTIVE_PIECE_BYTES;
+        }
+
+        return $diagnostics;
+    }
+
+    /**
+     * Checks whether a chunk ends at a token boundary outside string interpolation.
+     *
+     * @param array<PhpToken> $tokens - Tokens lexed from the beginning of the current chunk.
+     * @param int $lastId - Final token's PHP token ID.
+     *
+     * @return bool - True when the next chunk can resume in ordinary PHP or inline HTML.
+     */
+    private static function canSplitAfter(array $tokens, int $lastId): bool
+    {
+        if (!in_array($lastId, [T_WHITESPACE, T_OPEN_TAG, T_INLINE_HTML, T_CLOSE_TAG], true)) {
+            return false;
+        }
+
+        // Whitespace inside a braced interpolation has the same token ID as ordinary PHP whitespace.
+        $depth = 0;
+        foreach ($tokens as $token) {
+            if ($token->is([T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES]) || ($depth > 0 && $token->is('{'))) {
+                ++$depth;
+            } elseif ($depth > 0 && $token->is('}')) {
+                --$depth;
+            }
+        }
+
+        return $depth === 0;
     }
 
     /**
