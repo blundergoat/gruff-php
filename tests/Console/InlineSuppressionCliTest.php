@@ -117,6 +117,128 @@ final class InlineSuppressionCliTest extends CliTestCase
     }
 
     /**
+     * Checks whether the two shell rules can prove which executable and arguments reach exec().
+     *
+     * @return void - Asserts that a version query over a fixed list passes and unproved commands still report.
+     */
+    public function testVersionProbeRequiresAnUnchangedLiteralProgramList(): void
+    {
+        $project = $this->writeProject();
+
+        try {
+            $source = <<<'PHP'
+                <?php
+                function findProgram() {
+                    $names = ['php', '/usr/bin/php', 'C:\php\php.exe'];
+                    foreach ($names as $name) {
+                        exec("$name -v", $output, $status);
+                        if ($status === 0) { return $name; }
+                    }
+                }
+                function checkArgument($argument) {
+                    $names = ['php'];
+                    foreach ($names as $name) {
+                        exec("$name -v $argument");
+                    }
+                }
+                function checkList($candidate) {
+                    $names = ['php'];
+                    $names[] = $candidate;
+                    foreach ($names as $name) {
+                        exec("$name -v");
+                    }
+                }
+                function checkAlias() {
+                    $names = ['php'];
+                    foreach ($names as $name) {
+                        $alias = &$name;
+                        replaceName($alias);
+                        exec("$name -v");
+                    }
+                }
+                function iterateByReference() {
+                    $names = ['php'];
+                    foreach ($names as &$name) {
+                        exec("$name -v");
+                    }
+                }
+                function versionString() {
+                    $names = ['/usr/bin/php'];
+                    foreach ($names as $name) {
+                        exec($name . ' --version');
+                    }
+                }
+                PHP;
+            self::assertNotFalse(file_put_contents($project . '/src/Db.php', $source));
+            $command = 'security.process-command-construction';
+            $report  = $this->decodeJsonOutput($this->scan($project, 'json', [
+                '--include-rule=' . $command, '--include-rule=security.dangerous-function-call',
+            ]));
+            $findings = array_map($this->decodedJsonObject(...), $this->listAt($report, 'findings'));
+            self::assertSame([12, 19, 27, 33], array_column($findings, 'line'));
+            self::assertSame(array_fill(0, 4, $command), array_column($findings, 'ruleId'));
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Checks fixed executable lookups and retains warnings when the shell command can change.
+     *
+     * @return void - Asserts the precise warnings after both shell rules run and merge.
+     */
+    public function testLookupProbeRequiresAnUnchangedLiteralProgramList(): void
+    {
+        $project = $this->writeProject();
+
+        try {
+            $source = <<<'PHP'
+                <?php
+                function findBrowser() {
+                    $names = ['xdg-open', 'open', 'start'];
+                    foreach ($names as $name) {
+                        $status = (int) shell_exec("command -v $name; echo $?");
+                        if ($status === 0) { return $name; }
+                    }
+                }
+                function findWithInput($candidate) {
+                    $names = ['open'];
+                    $names[] = $candidate;
+                    foreach ($names as $name) {
+                        shell_exec("command -v $name; echo $?");
+                    }
+                }
+                function findWithExtraArgument($argument) {
+                    $names = ['open'];
+                    foreach ($names as $name) {
+                        shell_exec("command -v $name $argument; echo $?");
+                    }
+                }
+                function findWithNonWord() {
+                    $names = ['other program'];
+                    foreach ($names as $name) {
+                        shell_exec("command -v $name; echo $?");
+                    }
+                }
+                function openLink($url) {
+                    $browser = findBrowser();
+                    shell_exec("$browser $url");
+                }
+                PHP;
+            self::assertNotFalse(file_put_contents($project . '/src/Db.php', $source));
+            $command = 'security.process-command-construction';
+            $report  = $this->decodeJsonOutput($this->scan($project, 'json', [
+                '--include-rule=' . $command, '--include-rule=security.dangerous-function-call',
+            ]));
+            $findings = array_map($this->decodedJsonObject(...), $this->listAt($report, 'findings'));
+            self::assertSame([13, 19, 25, 30], array_column($findings, 'line'));
+            self::assertSame(array_fill(0, 4, $command), array_column($findings, 'ruleId'));
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
      * Checks two text audit rows and the reasons and kinds collected from SARIF results that contain a suppression.
      *
      * @return void - Asserts selected text counts and the ordered SARIF suppression reasons.

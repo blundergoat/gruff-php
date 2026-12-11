@@ -204,6 +204,9 @@ final class DangerousFunctionCallRule implements RuleInterface
             return false;
         }
 
+        if (LocalAssignmentEvidence::isLiteralExecutableProbe($analysisUnit, $firstArg, $name)) {
+            return true;
+        }
         $operands = SecurityNodeHelper::flattenedOperands($firstArg);
         foreach ($operands as $operand) {
             if (!$operand instanceof Node\Scalar\String_

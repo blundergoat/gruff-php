@@ -110,14 +110,60 @@ final class LocalAssignmentEvidence
     }
 
     /**
+     * Checks a fixed version query or executable lookup against the literal names in its enclosing loop.
+     *
+     * @param AnalysisUnit $analysisUnit - File containing the executable list and its uses.
+     * @param Expr         $command      - Complete command passed to the shell.
+     * @param string       $functionName - PHP shell function receiving the command.
+     * @return bool - True when the exact probe uses a program from an unchanged literal list.
+     */
+    public static function isLiteralExecutableProbe(AnalysisUnit $analysisUnit, Expr $command, string $functionName): bool
+    {
+        if (!in_array($functionName, ['exec', 'shell_exec'], true)) {
+            return false;
+        }
+
+        $parts    = SecurityNodeHelper::flattenedOperands($command);
+        $literals = array_map(static fn(Node $part): ?string => $part instanceof Node\Scalar\String_ || $part instanceof Node\InterpolatedStringPart
+            ? $part->value
+            : null, $parts);
+        $program = match ([$functionName, $literals]) {
+            ['exec', [null, ' -v']], ['exec', [null, ' --version']] => $parts[0],
+            ['shell_exec', ['command -v ', null, '; echo $?']]     => $parts[1],
+            default                                               => null,
+        };
+        if (!$program instanceof Expr\Variable) {
+            return false;
+        }
+
+        $executablePattern = $functionName === 'exec'
+            ? '~\A(?:[a-zA-Z0-9_./-]+|[a-zA-Z]:[\\\\](?:[a-zA-Z0-9_.-]+[\\\\])*[a-zA-Z0-9_.-]+)\z~'
+            : '~\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z~';
+
+        return self::readsLiteralLoopItem(
+            $analysisUnit,
+            $program,
+            static fn(Expr $name): bool =>
+                // Match executable words without whitespace or shell metacharacters.
+                $name instanceof Node\Scalar\String_ && preg_match($executablePattern, $name->value) === 1,
+            allowValueReturn: true,
+        );
+    }
+
+    /**
      * Proves a value comes from a by-value loop over an unchanged literal list.
-     * @param AnalysisUnit $analysisUnit - File supplying variable occurrences and scope operations.
-     * @param Expr\Variable $elementRead - Read of the element inside the loop body.
-     * @param callable(Expr): bool $acceptsItem - Rule-specific check for each literal list item.
+     * @param AnalysisUnit         $analysisUnit     - File supplying variable occurrences and scope operations.
+     * @param Expr\Variable        $elementRead      - Read of the element inside the loop body.
+     * @param callable(Expr): bool $acceptsItem      - Rule-specific check for each literal list item.
+     * @param bool                 $allowValueReturn - Whether the function may also return the selected item by value.
      * @return bool - True when every element and every use meets the proof.
      */
-    public static function readsLiteralLoopItem(AnalysisUnit $analysisUnit, Expr\Variable $elementRead, callable $acceptsItem): bool
-    {
+    public static function readsLiteralLoopItem(
+        AnalysisUnit $analysisUnit,
+        Expr\Variable $elementRead,
+        callable $acceptsItem,
+        bool $allowValueReturn = false,
+    ): bool {
         $scope = SecurityNodeHelper::enclosingFunctionLike($elementRead);
         if (!self::isPlainLocal($elementRead) || !$scope instanceof FunctionLike || self::hasByNameWriter($analysisUnit, $scope)) {
             return false;
@@ -128,7 +174,7 @@ final class LocalAssignmentEvidence
             return false;
         }
 
-        $list = self::unchangedLoopList($analysisUnit, $scope, $loop, $loop->expr, $elementRead);
+        $list = self::unchangedLoopList($analysisUnit, $scope, $loop, $loop->expr, $elementRead, $allowValueReturn);
         if ($list === null || $list->items === []) {
             return false;
         }
@@ -143,11 +189,12 @@ final class LocalAssignmentEvidence
 
     /**
      * Checks the loop's list and element names for any additional use.
-     * @param AnalysisUnit $analysisUnit - File containing the loop.
-     * @param FunctionLike $scope - Function owning both locals.
-     * @param Stmt\Foreach_ $loop - By-value iteration.
-     * @param Expr\Variable $listRead - List operand of the loop.
-     * @param Expr\Variable $elementRead - Element read in the sink.
+     * @param AnalysisUnit  $analysisUnit     - File containing the loop.
+     * @param FunctionLike  $scope            - Function owning both locals.
+     * @param Stmt\Foreach_ $loop             - By-value iteration.
+     * @param Expr\Variable $listRead         - List operand of the loop.
+     * @param Expr\Variable $elementRead      - Element read in the sink.
+     * @param bool          $allowValueReturn - Whether a direct return by value can read the element.
      * @return Expr\Array_|null - Literal initializer, or null when another use can affect either local.
      */
     private static function unchangedLoopList(
@@ -156,10 +203,15 @@ final class LocalAssignmentEvidence
         Stmt\Foreach_ $loop,
         Expr\Variable $listRead,
         Expr\Variable $elementRead,
+        bool $allowValueReturn,
     ): ?Expr\Array_ {
         $list = null;
         foreach (NodeIndex::nodesOf($analysisUnit, Expr\Variable::class) as $use) {
             if (!self::isWithin($use, $scope)) {
+                continue;
+            }
+            if ($allowValueReturn && $use->name === $elementRead->name && $use->getAttribute('parent') instanceof Stmt\Return_
+                && !$scope->returnsByRef() && SecurityNodeHelper::enclosingFunctionLike($use) === $scope) {
                 continue;
             }
             if (!is_string($use->name) || ($use->name === $elementRead->name && $use !== $elementRead && $use !== $loop->valueVar)) {

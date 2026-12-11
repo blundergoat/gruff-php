@@ -319,6 +319,8 @@ From 0.7.0, `security.debug-mode-enabled`, `security.disabled-ssl-verification`,
 `security.unsafe-unserialize` remain opt-in while their precision repairs are in progress.
 Enable them with `rules.<id>.enabled: true`.
 
+`security.unsafe-unserialize` accepts an options array with an effective `allowed_classes => false`. A later entry can replace that setting. The rule reports when a later unpacked array or computed key leaves the final setting unknown.
+
 `security.sql-concatenation` no longer flags identifier-only
 interpolation through property fetches on receivers named in
 `options.safeInterpolationReceivers` (default `['wpdb']`, so
@@ -338,7 +340,8 @@ the three counts in a construction passed through another call such as
 `sprintf()`, which can splice other values around it. Any other escaping
 helper still flags. A local also passes when it was assigned an integer
 literal or cast and every write preserves that proof. A possible write through
-a function argument or a preceding minus that could complete `--` keeps the warning.
+a function argument keeps the warning. The rule also checks for a preceding minus
+that could complete `--` in unquoted SQL, including when an integer cast appears inline.
 A quoted local also passes when every write uses the built-in `gmdate()` with a fixed format containing only numeric date fields and separators.
 An unquoted `IN (...)` list built with global `implode()` and `array_fill()` passes inside an unshadowed, allowlisted `$wpdb->prepare()` template when it joins literal `%s` placeholders with a literal comma and supplies separate binding arguments.
 An unquoted `IN (...)` list also passes when the global `array_map('intval', $items)` converts every item and the global `implode()` joins them with `','` or `', '`. The list can appear directly in the query or come from a function-local variable. Reassigning that variable from another source, passing it to another call, taking a reference or accessing a string offset keeps the warning.
@@ -356,12 +359,18 @@ A by-value `int` parameter or an integer-cast local passes while its writes keep
 A word may hold letters, digits and `_ . / : = + -`; a space, quote or backslash reports, and so does a local passed to a call, written
 by `extract()`, `parse_str()`, `eval` or an include, or bound any way other than a plain assignment.
 
+Both PHP shell rules accept an exec version query when a by-value loop picks the executable from an unchanged list of literal names or paths. The command must consist of the executable followed by a single space and -v or --version. A literal Windows drive path also qualifies here. A caller-supplied argument, a write to the list or an alias of the executable keeps the warning.
+The same proof covers a shell_exec lookup of the form `command -v <name>; echo $?` when the loop supplies a bare executable name.
+
 `security.reflected-xss` counts WordPress's `esc_html()`, `esc_attr()`
 and `esc_url()` as HTML escapers alongside `htmlspecialchars()`, `e()`,
 URL encoders and numeric casts. A call that resolves to global `esc_textarea()`
 also counts as HTML escaping. `esc_url_raw()` still reports, because it
 does not encode for HTML output.
 A later output still reports an earlier raw value when a literal default is assigned in an alternate branch.
+A literal `$_SERVER['SERVER_SOFTWARE']` read supplies server identification when the
+file shows only reads of the server array and has no include or other indirect write
+the rule recognizes. Request fields such as `HTTP_HOST` and dynamic keys still report.
 Other shapes that carry no markup stay quiet:
 - a request value inside `isset()` or `empty()`;
 - calls that resolve to the built-in `count()`, `sizeof()`, `strlen()`, `substr_count()` or `strtotime()`;
@@ -422,7 +431,8 @@ local flow proves the callee is a safe callable:
 `security.timing-safe-comparison` reports an HMAC compared with `==`, `===`, `!=`, `!==`, `strcmp()` or `strcasecmp()`, and a hash compared that way when a name on either side carries a secret word such as `signature`, `password`, `session` or `csrf`.
 `key` and `token` are not secret words, because they name cache keys and pagination tokens far more often than secrets.
 The digest must be computed in the same function by `hash_hmac()` or `sodium_crypto_auth()`, or by `hash()`, `md5()`, `sha1()`, `crypt()` or `hash_final()`, possibly through an encoder such as `bin2hex()`, or returned by a function or same-class method the file declares.
-A checksum algorithm such as `hash('crc32c', ...)` never counts, and neither does a comparison with a constant. Compare with `hash_equals()`.
+A checksum algorithm such as `hash('crc32c', ...)` never counts, and neither does a comparison with a constant.
+Use `hash_equals()` when available. Otherwise, use a maintained constant-time comparison implementation.
 
 `security.jwt-verify-bypass` reports `JWT::decode()` with a false verify flag (firebase/php-jwt 1.x), including a local set to `false` in any branch, lcobucci's `Configuration::forUnsecuredSigner()`, a `None` signer or algorithm, and namshi's `JWS::load($jwt, true)`.
 It also reports use of an lcobucci `parse()` or namshi `JWS::load()` result when the rule cannot see a check covering that use in the same function.

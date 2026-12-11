@@ -629,12 +629,21 @@ final class SqlConcatenationRule implements RuleInterface
      * @param Node   $part        - Operand of the construction.
      * @param string $literalText - Literal text spliced before it in the same construction.
      *
-     * @return bool - True for an (int) cast, or a recognised quote escaper outside any open single, double or backtick quote.
+     * @return bool - True when the cast or quote escaper preserves the SQL operand boundary.
      */
     private function isEscapedAt(Node $part, string $literalText): bool
     {
-        return $part instanceof Expr\Cast\Int_
-            || ($this->isEscapedOperand($part) && !SecurityNodeHelper::hasOpenQuote($literalText, '\'"`', true));
+        if (!$this->isEscapedOperand($part)) {
+            return false;
+        }
+
+        $isQuoted = SecurityNodeHelper::hasOpenQuote($literalText, '\'"`', true);
+        if ($part instanceof Expr\Cast\Int_) {
+            // A negative integer after a minus could start a line comment in unquoted SQL.
+            return $isQuoted || !str_ends_with($literalText, '-');
+        }
+
+        return !$isQuoted;
     }
 
     /**

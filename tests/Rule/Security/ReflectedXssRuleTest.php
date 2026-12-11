@@ -40,6 +40,48 @@ PHP);
         self::assertSame([4, 5], array_column($findings, 'line'));
     }
 
+    /**
+     * Distinguishes read-only server identification from request fields and an unknown key.
+     * @return void - Asserts only the sources that may come from the HTTP request.
+     */
+    public function testServerSoftwareIsMetadataInReadOnlyFiles(): void
+    {
+        $findings = $this->findingsForSource(<<<'PHP'
+<?php
+echo $_SERVER['SERVER_SOFTWARE'];
+$software = $_SERVER['SERVER_SOFTWARE'] ?? 'unknown';
+echo $software;
+printf('%s', $_SERVER['SERVER_SOFTWARE']);
+echo $_SERVER['HTTP_HOST'];
+echo $_SERVER[$field];
+echo $_SERVER['SERVER_SOFTWARE'], $_GET['theme'];
+PHP);
+
+        self::assertEqualsCanonicalizing([6, 7, 8], array_column($findings, 'line'));
+    }
+
+    /**
+     * Keeps the warning when local code can replace the server identification value.
+     * @return void - Asserts the reflected value for writes, aliases and includes.
+     */
+    public function testServerSoftwareKeepsWarningAfterPossibleOverwrite(): void
+    {
+        $beforeOutput = [
+            "\$_SERVER['SERVER_SOFTWARE'] = \$_GET['name'];",
+            "\$_SERVER = \$_GET['server'];",
+            "\$field = &\$_SERVER['SERVER_SOFTWARE'];",
+            "mutate(\$_SERVER['SERVER_SOFTWARE']);",
+            "\$GLOBALS['_SERVER'] = \$_GET['server'];",
+            "include __DIR__ . '/bootstrap.php';",
+            'extract($_GET);',
+        ];
+
+        foreach ($beforeOutput as $setup) {
+            $source = "<?php\n" . $setup . "\necho \$_SERVER['SERVER_SOFTWARE'];\n";
+            self::assertSame([3], array_column($this->findingsForSource($source), 'line'), $setup);
+        }
+    }
+
     /** Project root used to resolve fixtures. */
     private const PROJECT_ROOT = __DIR__ . '/../../..';
 

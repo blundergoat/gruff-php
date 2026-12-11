@@ -473,7 +473,8 @@ final class TimingSafeComparisonRule implements RuleInterface
             pillar:      Pillar::Security,
             tier:        RuleTier::V01,
             confidence:  Confidence::Medium,
-            remediation: 'Compare MACs, signatures and token digests with hash_equals() so the time taken does not reveal how many bytes matched.',
+            remediation: 'Compare MACs, signatures and token digests with hash_equals() when available. '
+                         . 'Otherwise, use a maintained constant-time comparison implementation.',
             metadata:    ['comparison' => $operator, 'digest' => $kind === self::MAC_DIGEST ? 'hmac' : 'hash'],
         );
     }

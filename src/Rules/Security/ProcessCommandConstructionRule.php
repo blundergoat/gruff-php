@@ -178,7 +178,9 @@ final class ProcessCommandConstructionRule implements RuleInterface
             }
 
             // Literal commands need no interpolation check; the helper decides whether a construction contains an unaccepted splice.
-            if ($commandArgument !== null && $this->splicesUnescapedValue($analysisUnit, $commandArgument)) {
+            if ($commandArgument !== null
+                && !LocalAssignmentEvidence::isLiteralExecutableProbe($analysisUnit, $commandArgument, $functionName)
+                && $this->splicesUnescapedValue($analysisUnit, $commandArgument)) {
                 $findings[] = $this->dynamicCommandFinding($analysisUnit, $functionCall, $functionName);
             }
         }

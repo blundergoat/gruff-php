@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace GruffPhp\Tests\Console;
 
+use GruffPhp\Cli\Command\AnalyseCommand;
+use GruffPhp\Cli\Command\AnalyseCommandSetupBuilder;
+use GruffPhp\Support\PathHelper;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\NullOutput;
 use Symfony\Component\Process\Process;
 
 /**
@@ -11,6 +16,7 @@ use Symfony\Component\Process\Process;
  *
  * Compares exit codes and timestamp-normalized stdout with flags before and after paths.
  * Also checks -- before a leading-dash path and rejection of an operand passed to init.
+ * Covers reanchoring of positional and file-option paths when the selected project root changes.
  */
 final class ArgumentOrderCliTest extends CliTestCase
 {
@@ -71,6 +77,55 @@ final class ArgumentOrderCliTest extends CliTestCase
 
         // Exit 2 is the family's usage exit; 1 would read to a CI gate as findings.
         self::assertSame(2, $process->getExitCode(), $process->getOutput() . $process->getErrorOutput());
+    }
+
+    /**
+     * Preserve Windows absolute operands when a resolved target selects another project root.
+     * @return void - Checks positional and file-option reanchoring, including drive-relative and ordinary relative paths.
+     */
+    public function testAnalyseSetupPreservesUncOperandsWhenTheRootChanges(): void
+    {
+        if (DIRECTORY_SEPARATOR !== '/') {
+            self::markTestSkipped('This test checks path classification without contacting a Windows share.');
+        }
+
+        $workspace = $this->tempDir();
+        $previousDirectory = getcwd();
+
+        try {
+            $launchDirectory = $workspace . '/launch';
+            $projectRoot = $workspace . '/project';
+            self::assertTrue(mkdir($launchDirectory));
+            self::assertTrue(mkdir($projectRoot));
+            self::assertNotFalse(file_put_contents($projectRoot . '/composer.json', '{}'));
+            self::assertNotFalse($previousDirectory);
+            self::assertTrue(chdir($launchDirectory));
+
+            $backslashUnc = '\\\\server\\share\\target.php';
+            $slashUnc = '//server/share/target.php';
+            self::assertTrue(PathHelper::isAbsolute($backslashUnc));
+            self::assertTrue(PathHelper::isAbsolute($slashUnc));
+
+            $absolute = [$backslashUnc, $slashUnc, 'C:\\work\\target.php', 'C:/work/target.php'];
+            $relative = ['C:target.php', 'target.php'];
+            $paths = [...$absolute, ...$relative];
+            $expected = [...$absolute, $launchDirectory . '/C:target.php', $launchDirectory . '/target.php'];
+            $input = new ArrayInput([
+                'paths' => [$projectRoot, ...$paths],
+                '--file' => $paths,
+                '--no-config' => true,
+            ], (new AnalyseCommand())->getDefinition());
+
+            (new AnalyseCommandSetupBuilder())->build($input, new NullOutput(), null);
+
+            self::assertSame([$projectRoot, ...$expected], $input->getArgument('paths'));
+            self::assertSame($expected, $input->getOption('file'));
+        } finally {
+            if ($previousDirectory !== false) {
+                chdir($previousDirectory);
+            }
+            $this->removeDir($workspace);
+        }
     }
 
     /**

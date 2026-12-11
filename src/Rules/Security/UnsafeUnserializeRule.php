@@ -84,7 +84,7 @@ final class UnsafeUnserializeRule implements RuleInterface
                 continue;
             }
 
-            // For this rule, a literal allowed_classes => false option suppresses the object-hydration finding.
+            // An effective disabling option suppresses the object-hydration finding.
             if ($this->hasAllowedClassesFalse($call)) {
                 continue;
             }
@@ -106,7 +106,7 @@ final class UnsafeUnserializeRule implements RuleInterface
     }
 
     /**
-     * Reports whether a literal options array contains allowed_classes => false.
+     * Reports whether a literal options array effectively sets allowed_classes to false.
      *
      * @param Expr\FuncCall $call - unserialize() call whose second argument is checked for an options array.
      *
@@ -121,15 +121,18 @@ final class UnsafeUnserializeRule implements RuleInterface
         }
 
 
-        foreach ($options->items as $item) {
-
-            if (!$item->key instanceof Scalar\String_) {
-                continue;
+        // A later entry can overwrite the string key, including through unpacking or a computed key.
+        foreach (array_reverse($options->items) as $item) {
+            if ($item->unpack) {
+                return false;
             }
 
-            if ($item->key->value === 'allowed_classes' && SecurityNodeHelper::isFalseLike($item->value)) {
-                // For this rule, allowed_classes => false suppresses the gadget-chain finding.
-                return true;
+            if ($item->key instanceof Scalar\String_) {
+                if ($item->key->value === 'allowed_classes') {
+                    return SecurityNodeHelper::isFalseLike($item->value);
+                }
+            } elseif ($item->key !== null && !$item->key instanceof Scalar\Int_ && !$item->key instanceof Scalar\Float_) {
+                return false;
             }
         }
 

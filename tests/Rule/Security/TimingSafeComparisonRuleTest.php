@@ -149,6 +149,31 @@ final class TimingSafeComparisonRuleTest extends TestCase
     }
 
     /**
+     * Checks the remediation on a digest comparison used when the built-in comparator is unavailable.
+     *
+     * @return void - Asserts the warning still reports and gives a usable alternative.
+     */
+    public function testFallbackWarningOffersAConstantTimeAlternative(): void
+    {
+        $findings = $this->findingsFor(<<<'PHP'
+<?php
+function verify(string $body, string $provided, string $key): bool
+{
+    $expected = hash_hmac('sha256', $body, $key);
+    if (function_exists('hash_equals')) {
+        return hash_equals($expected, $provided);
+    }
+    return $expected === $provided;
+}
+PHP);
+
+        self::assertCount(1, $findings);
+        self::assertSame(8, $findings[0]->line);
+        self::assertNotNull($findings[0]->remediation);
+        self::assertStringContainsString('maintained constant-time comparison implementation', $findings[0]->remediation);
+    }
+
+    /**
      * Analyses one source with the default registry and keeps this rule's findings.
      *
      * @param string $source - PHP source.

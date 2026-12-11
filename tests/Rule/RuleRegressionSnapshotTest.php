@@ -138,7 +138,7 @@ final class RuleRegressionSnapshotTest extends TestCase
         // 0.7.0 corrects TestDox titles and moves reflection findings to the access lines.
         // setAccessible(true) counts as an access, so three reflection findings anchor on that line, two lines earlier.
         self::assertSame(
-            '8e3e1c4b81cd04b03c69492f34e72f503316dc2a08c33335cb8d38bbcfb734a6',
+            '180e14d68319f96db54e74e8a965c1d725d53f82b2850122a98f024abfcb2d78',
             hash('sha256', $json),
         );
     }

@@ -344,19 +344,33 @@ final class SecurityRulesTest extends TestCase
     }
 
     /**
-     * Verify unserialize() with allowed_classes set to false is not reported.
+     * Checks that the final effective allowed_classes entry determines whether the rule reports.
      *
-     * @return void - Asserts that the guarded call yields no unsafe-unserialize findings.
+     * @return void - Asserts warnings on the calls whose options allow or may allow class hydration.
      */
-    public function testUnserializeAllowedClassesFalseIsNotFlagged(): void
+    public function testUnserializeUsesTheEffectiveAllowedClassesOption(): void
     {
-        $findings = $this->findingsForRule($this->safeUnserializeUnit(), UnsafeUnserializeRule::ID);
+        $source = <<<'PHP'
+<?php
+function restoreValues(string $serialized, array $defaults, string $optionName): void
+{
+    unserialize($serialized, ['allowed_classes' => false, 'allowed_classes' => true]);
+    unserialize($serialized, ['allowed_classes' => false, ...$defaults]);
+    unserialize($serialized, ['allowed_classes' => false, $optionName => true]);
+    unserialize($serialized, ['allowed_classes' => true, 'allowed_classes' => false]);
+    unserialize($serialized, [...$defaults, 'allowed_classes' => false]);
+    unserialize($serialized, [$optionName => true, 'allowed_classes' => false, 'max_depth' => 32]);
+    unserialize($serialized, ['allowed_classes' => false]);
+}
+PHP;
+        $unit     = $this->parseSource($source, 'tests/Fixtures/Security/inline-unserialize-options.php');
+        $findings = $this->findingsForRule($unit, UnsafeUnserializeRule::ID);
 
-        self::assertSame([], $findings);
+        self::assertSame([4, 5, 6], array_column($findings, 'line'));
     }
 
     /**
-     * Checks SQL interval locals whose writes produce integers and locals that can be replaced with raw input.
+     * Checks whether inline casts and local integers preserve their SQL operand boundary.
      * @return void - Asserts warnings for unproven operands and a possible SQL comment marker.
      */
     public function testSqlUsesOnlyProvenIntegerAssignments(): void
@@ -380,9 +394,16 @@ function writeStatus(): void
     updateCode($code);
     $wpdb->query("UPDATE $wpdb->posts SET status = $code");
 }
+function writeOffset(string $offset): void
+{
+    global $wpdb;
+    $wpdb->query("UPDATE $wpdb->posts SET status = status-" . (int) $offset);
+    $wpdb->query("UPDATE $wpdb->posts SET status = status - " . (int) $offset);
+    $wpdb->query("UPDATE $wpdb->posts SET status = 'stamp-" . (int) $offset . "'");
+}
 PHP, 'src/Migration.php');
 
-        self::assertSame([8, 10, 17], self::findingLines($this->findingsForRule($unit, SqlConcatenationRule::ID)));
+        self::assertSame([8, 10, 17, 22], self::findingLines($this->findingsForRule($unit, SqlConcatenationRule::ID)));
     }
 
     /**
@@ -1018,27 +1039,6 @@ final class PromotedXmlPropertyReceiverFixture
 }
 PHP,
             'tests/Fixtures/Security/inline-xml-property-receivers.php',
-        );
-    }
-
-    /**
-     * Parse the safe-unserialize fixture into an analysis unit.
-     *
-     * @return AnalysisUnit - unit whose unserialize call is guarded by allowed_classes => false, so the rule must not flag it
-     */
-    private function safeUnserializeUnit(): AnalysisUnit
-    {
-
-        return $this->parseSource(
-            <<<'PHP'
-<?php
-
-function restoreUserState(string $serialized): void
-{
-    unserialize($serialized, ['allowed_classes' => false]);
-}
-PHP,
-            'tests/Fixtures/Security/inline-safe-unserialize.php',
         );
     }
 

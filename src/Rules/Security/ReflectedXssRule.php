@@ -112,8 +112,9 @@ final class ReflectedXssRule implements RuleInterface
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
-        $findings         = [];
-        $commandLineGuard = $this->commandLineGuard($analysisUnit);
+        $findings            = [];
+        $commandLineGuard    = $this->commandLineGuard($analysisUnit);
+        $allowServerSoftware = $this->hasReadOnlyServerSoftware($analysisUnit);
 
 
         // Inspect every echo statement in the file for unescaped request data.
@@ -128,7 +129,7 @@ final class ReflectedXssRule implements RuleInterface
             // Check each comma-separated expression passed to echo.
             foreach ($echo->exprs as $echoedValue) {
                 // One raw request value is enough to report the echo once.
-                if ($this->printsRawRequestData($echoedValue, $analysisUnit, $isJsonResponse)) {
+                if ($this->printsRawRequestData($echoedValue, $analysisUnit, $isJsonResponse, $allowServerSoftware)) {
                     $findings[] = $this->xssFinding($analysisUnit, $echo->getStartLine(), 'echo');
                     break;
                 }
@@ -140,7 +141,8 @@ final class ReflectedXssRule implements RuleInterface
             $isJsonResponse = $this->answersWithJson($this->statementHolding($print), $analysisUnit);
 
             // Flag print when it is reachable from web requests and outputs raw request data.
-            if (!$this->runsOnlyFromCommandLine($print, $commandLineGuard) && $this->printsRawRequestData($print->expr, $analysisUnit, $isJsonResponse)) {
+            if (!$this->runsOnlyFromCommandLine($print, $commandLineGuard)
+                && $this->printsRawRequestData($print->expr, $analysisUnit, $isJsonResponse, $allowServerSoftware)) {
                 $findings[] = $this->xssFinding($analysisUnit, $print->getStartLine(), 'print');
             }
         }
@@ -159,7 +161,8 @@ final class ReflectedXssRule implements RuleInterface
             // Check every argument because either the format string or a substituted value may carry raw request data.
             foreach ($call->args as $argument) {
                 // One raw request argument is enough to report the call once.
-                if ($argument instanceof Node\Arg && $this->printsRawRequestData($argument->value, $analysisUnit, $isJsonResponse)) {
+                if ($argument instanceof Node\Arg
+                    && $this->printsRawRequestData($argument->value, $analysisUnit, $isJsonResponse, $allowServerSoftware)) {
                     $findings[] = $this->xssFinding($analysisUnit, $call->getStartLine(), $functionName);
                     break;
                 }
@@ -176,12 +179,18 @@ final class ReflectedXssRule implements RuleInterface
      * @param AnalysisUnit $analysisUnit   - Parsed file whose top-level statements supply assignments for output outside a function.
      * @param bool         $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
      *
+     * @param bool         $allowServerSoftware - Whether the file only reads server metadata.
      * @return bool - True when a direct source or tracked local lacks a recognized safe wrapper; false when none is found.
      */
-    private function printsRawRequestData(Expr $printedValue, AnalysisUnit $analysisUnit, bool $isJsonResponse): bool
+    private function printsRawRequestData(
+        Expr $printedValue,
+        AnalysisUnit $analysisUnit,
+        bool $isJsonResponse,
+        bool $allowServerSoftware,
+    ): bool
     {
         // First check direct request superglobals such as $_GET['name'] inside the printed expression.
-        foreach ($this->requestInputLeaves($printedValue) as $requestInput) {
+        foreach ($this->requestInputLeaves($printedValue, $allowServerSoftware) as $requestInput) {
             // Flag immediately when any direct superglobal reaches the sink without escaping or casting.
             if (!$this->isMadeSafeBefore($requestInput, $printedValue, $isJsonResponse)) {
                 return true;
@@ -192,7 +201,7 @@ final class ReflectedXssRule implements RuleInterface
         $statements     = $owningFunction instanceof FunctionLike ? ($owningFunction->getStmts() ?? []) : $analysisUnit->statements;
         $hasInlineAssignment = (new NodeFinder())->findFirst($printedValue, SecurityNodeHelper::isTaintTrackedAssignment(...)) !== null;
         $taintedLocals = $hasInlineAssignment ? [] : $this->localsHoldingRawRequestData(
-            array_values($statements), $owningFunction, $printedValue, $isJsonResponse, $printedValue->getStartFilePos(),
+            array_values($statements), $owningFunction, $printedValue, $isJsonResponse, $printedValue->getStartFilePos(), $allowServerSoftware,
         );
         foreach ($this->variableLeaves($printedValue) as $variable) {
             $parent = $variable->getAttribute('parent');
@@ -204,7 +213,7 @@ final class ReflectedXssRule implements RuleInterface
             // An assignment inside the output expression can change which variables still contain request data at each read.
             if ($hasInlineAssignment) {
                 $taintedLocals = $this->localsHoldingRawRequestData(
-                    array_values($statements), $owningFunction, $printedValue, $isJsonResponse, $variable->getStartFilePos(),
+                    array_values($statements), $owningFunction, $printedValue, $isJsonResponse, $variable->getStartFilePos(), $allowServerSoftware,
                 );
             }
             // Report a local variable only when it can still hold unescaped request data at the output site.
@@ -225,9 +234,17 @@ final class ReflectedXssRule implements RuleInterface
      * @param bool              $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
      *
      * @param int $outputPosition - Byte position at which the output reads the variable.
+     * @param bool $allowServerSoftware - Whether the file only reads server metadata.
      * @return array<string, Expr> - Last raw writes that can reach the output.
      */
-    private function localsHoldingRawRequestData(array $statements, ?FunctionLike $owningFunction, Expr $printedValue, bool $isJsonResponse, int $outputPosition): array
+    private function localsHoldingRawRequestData(
+        array $statements,
+        ?FunctionLike $owningFunction,
+        Expr $printedValue,
+        bool $isJsonResponse,
+        int $outputPosition,
+        bool $allowServerSoftware,
+    ): array
     {
         // Without a source position the order of assignments is unknown, so no local is trusted as tainted.
         if ($outputPosition < 0) {
@@ -250,7 +267,7 @@ final class ReflectedXssRule implements RuleInterface
             }
 
             // Raw request data on the right-hand side, such as `$name = $_GET['name']`, taints the local.
-            if ($this->carriesRawRequestData($assignment->expr, $taintedLocals, $isJsonResponse)) {
+            if ($this->carriesRawRequestData($assignment->expr, $taintedLocals, $isJsonResponse, $allowServerSoftware)) {
                 $taintedLocals[$localName] = $assignment;
                 unset($alternateRawWrites[$localName]);
                 $taintWithoutScalarResults[$localName] = true;
@@ -270,7 +287,7 @@ final class ReflectedXssRule implements RuleInterface
             // Copying such a local, as in `$name = $length`, faces the same overwrite check below as the scalar write itself.
             // A plain `=` of unrelated data drops the local from that set.
             $dependsOnScalarResult = $this->carriesRawRequestData(
-                $assignment->expr, $taintWithoutScalarResults, $isJsonResponse, false,
+                $assignment->expr, $taintWithoutScalarResults, $isJsonResponse, $allowServerSoftware, false,
             );
             if ($dependsOnScalarResult) {
                 $taintWithoutScalarResults[$localName] = true;
@@ -417,14 +434,21 @@ final class ReflectedXssRule implements RuleInterface
      * @param Expr                $assignedValue - Right-hand side of the assignment.
      * @param array<string, true|Expr> $taintedLocals - Locals already holding raw request data.
      * @param bool                $isJsonResponse - Whether the response is JSON, so json_encode() output counts as safe.
+     * @param bool                $allowServerSoftware - Whether the file only reads server metadata.
      * @param bool                $allowScalarResults - Whether a comparison, count or literal-choice ternary also counts as safe.
      *
      * @return bool - True when a superglobal or tainted local reaches the value unescaped.
      */
-    private function carriesRawRequestData(Expr $assignedValue, array $taintedLocals, bool $isJsonResponse, bool $allowScalarResults = true): bool
+    private function carriesRawRequestData(
+        Expr $assignedValue,
+        array $taintedLocals,
+        bool $isJsonResponse,
+        bool $allowServerSoftware,
+        bool $allowScalarResults = true,
+    ): bool
     {
         // Check direct request superglobals on the right-hand side of the assignment first.
-        foreach ($this->requestInputLeaves($assignedValue) as $requestInput) {
+        foreach ($this->requestInputLeaves($assignedValue, $allowServerSoftware) as $requestInput) {
             // Unless an escaper or other neutraliser wraps it first.
             if (!$this->isMadeSafeBefore($requestInput, $assignedValue, $isJsonResponse, $allowScalarResults)) {
                 return true;
@@ -879,18 +903,99 @@ final class ReflectedXssRule implements RuleInterface
     }
 
     /**
+     * Checks whether the file only reads server fields before treating the server identification string as metadata.
+     * @param AnalysisUnit $analysisUnit - Parsed file supplying every visible access to the server array.
+     * @return bool - True when a literal SERVER_SOFTWARE read is present and the file supplies no possible overwrite.
+     */
+    private function hasReadOnlyServerSoftware(AnalysisUnit $analysisUnit): bool
+    {
+        $foundMetadata = false;
+        foreach (NodeIndex::nodesOf($analysisUnit, Expr\Variable::class) as $variable) {
+            if (!is_string($variable->name) || $variable->name === 'GLOBALS') {
+                return false;
+            }
+            if ($variable->name !== '_SERVER') {
+                continue;
+            }
+            $access = $this->serverField($variable);
+            if ($access === null || !$this->readsServerField($access)) {
+                return false;
+            }
+            $foundMetadata = $foundMetadata || $this->identifiesServerSoftware($access);
+        }
+        if (!$foundMetadata || NodeIndex::nodesOfAny($analysisUnit, [Expr\Include_::class, Expr\Eval_::class]) !== []) {
+            return false;
+        }
+        foreach (NodeIndex::nodesOf($analysisUnit, Expr\FuncCall::class) as $call) {
+            if ((SecurityNodeHelper::resolvedFunctionName($call) ?? SecurityNodeHelper::globalFunctionName($call)) === 'extract') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Finds the direct field access for a server-array variable.
+     * @param Expr\Variable $variable - Superglobal variable to inspect.
+     * @return Expr\ArrayDimFetch|null - The direct access, or null when the entire array is used.
+     */
+    private function serverField(Expr\Variable $variable): ?Expr\ArrayDimFetch
+    {
+        $parent = $variable->getAttribute('parent');
+
+        return $parent instanceof Expr\ArrayDimFetch && $parent->var === $variable ? $parent : null;
+    }
+
+    /**
+     * Checks whether the field is the literal server identification key.
+     * @param Expr\ArrayDimFetch $field - Direct field of the server array.
+     * @return bool - True for SERVER_SOFTWARE with an exact string key.
+     */
+    private function identifiesServerSoftware(Expr\ArrayDimFetch $field): bool
+    {
+        return $field->dim instanceof Scalar\String_ && $field->dim->value === 'SERVER_SOFTWARE';
+    }
+
+    /**
+     * Recognizes field reads that cannot write the server array or take a reference to a field.
+     * @param Expr\ArrayDimFetch $field - Field access found in the file.
+     * @return bool - True for a direct value operation, an output sink or the value of a plain assignment.
+     */
+    private function readsServerField(Expr\ArrayDimFetch $field): bool
+    {
+        $parent = $field->getAttribute('parent');
+        if ($parent instanceof Node\Arg) {
+            $call = $parent->getAttribute('parent');
+
+            return !$parent->byRef && $call instanceof Expr\FuncCall
+                && in_array(SecurityNodeHelper::resolvedFunctionName($call), self::PRINTF_SINKS, true);
+        }
+
+        return $parent instanceof Stmt\Echo_ || $parent instanceof Expr\Print_
+            || $parent instanceof Expr\BinaryOp || $parent instanceof Expr\Cast
+            || ($parent instanceof Expr\Assign && $parent->expr === $field);
+    }
+
+    /**
      * Lists the request superglobals, such as `$_GET`, inside an expression.
      *
      * @param Node $expression - Printed or assigned value to search.
+     * @param bool $allowServerSoftware - Whether the file only reads server metadata.
      *
      * @return list<Expr\Variable> - request superglobal variables found; empty when the expression reads no request input
      */
-    private function requestInputLeaves(Node $expression): array
+    private function requestInputLeaves(Node $expression, bool $allowServerSoftware): array
     {
         $requestInputs = [];
 
         // Filter the expression's variable leaves down to PHP request superglobals (`$_GET`, `$_POST`, etc.).
         foreach ($this->variableLeaves($expression) as $variable) {
+            if ($allowServerSoftware && $variable->name === '_SERVER') {
+                $field = $this->serverField($variable);
+                if ($field !== null && $this->identifiesServerSoftware($field)) {
+                    continue;
+                }
+            }
             // Keep only statically named request superglobals; ordinary local variables are checked separately.
             if (is_string($variable->name) && in_array($variable->name, SecurityNodeHelper::userInputSuperglobals(), true)) {
                 $requestInputs[] = $variable;

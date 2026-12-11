@@ -344,12 +344,14 @@ final readonly class AnalyseCommandSetupBuilder
      *
      * @param string $path - Path as typed on the command line; empty is treated as relative.
      *
-     * @return bool - True for a POSIX path such as /srv/app or a Windows path such as C:\app.
+     * @return bool - True for a POSIX absolute path, a drive-absolute path, or a UNC path.
      */
     private static function isAbsolutePath(string $path): bool
     {
-        // A Windows absolute path is a drive letter, a colon, then either slash: C:\app or C:/app.
-        return $path !== '' && ($path[0] === '/' || preg_match('#^[A-Za-z]:[\\\\/]#', $path) === 1);
+        return str_starts_with($path, '/')
+            || str_starts_with($path, '\\\\')
+            // A drive letter requires a slash after the colon to be absolute.
+            || preg_match('#^[A-Za-z]:[\\\\/]#', $path) === 1;
     }
 
     /**

@@ -26,6 +26,12 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixes
 
+- The PHP shell rules accept fixed executable lookups over an unchanged list of literal names. Commands with caller-supplied arguments still report.
+- `security.timing-safe-comparison` gives an alternative when the runtime lacks `hash_equals()`.
+- `security.sql-concatenation` checks whether an inline integer cast can complete a line-comment marker in unquoted SQL.
+- `security.unsafe-unserialize` reports when a later array entry overrides `allowed_classes => false` or leaves the effective setting unknown.
+- The PHP shell rules accept version queries for executables selected from a fixed list of literal paths or names. Commands with caller-supplied arguments still report.
+- `security.reflected-xss` accepts read-only `$_SERVER['SERVER_SOFTWARE']` as server identification. Request header fields still report.
 - `security.reflected-xss` recognizes WordPress's global `esc_textarea()` as HTML escaping.
 - The two shell rules accept commands with inline choices of plain literal words. `security.reflected-xss` accepts the integer returned by the built-in `substr_count()`.
 - `security.sql-concatenation` accepts proven integer locals in query strings. Both shell rules accept fixed `kill` calls with proven integer arguments.
