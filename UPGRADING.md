@@ -3,6 +3,10 @@
 How to move a project between `gruff-php` lines, what each move breaks, and how to go back.
 Every break below is the one this port's own `CHANGELOG.md` records; nothing here is a plan.
 
+## Refresh your config after upgrading
+
+After upgrading `gruff-php` with Composer, save a copy of `.gruff-php.yaml` and run `vendor/bin/gruff-php init --force` from the project root. The command keeps ignored paths and resets rule settings to the shipped defaults. Review the config diff and reapply any rule overrides you still need before committing it.
+
 ## What is stable across `0.5.x`
 
 - Rule identifiers. A released `ruleId` keeps its meaning; it is not renamed or repurposed inside a line.
