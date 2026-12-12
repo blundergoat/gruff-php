@@ -1,4 +1,6 @@
-# AGENTS.md - instructions v1.5.3 / goat-flow 1.19.0 (2026-11-23)
+# AGENTS.md - instructions v1.5.3 (2026-11-23)
+
+<!-- goat-flow version: 1.20.0 -->
 gruff-php is an opinionated PHP code-quality analyzer; its mission is to govern AI-generated code so a human can verify, trust, and sign off on it (legible, secure, genuinely tested). Current invariant: keep app claims and commands grounded in real source/config files.
 
 ## Truth Order
