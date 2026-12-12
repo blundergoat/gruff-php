@@ -22,7 +22,7 @@ Run it as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verific
 
 | Field | Value |
 | --- | --- |
-| Current source | `0.7.0-dev` |
+| Current source | `0.7.0` |
 | Runtime | PHP `^8.3` |
 | Package | `blundergoat/gruff-php` |
 | Binary | `bin/gruff-php` from checkout; `vendor/bin/gruff-php` after install |

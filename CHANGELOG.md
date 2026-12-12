@@ -2,7 +2,7 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
-## 0.7.0 - Unreleased
+## 0.7.0 - 2026-12-12
 
 ### Added
 
