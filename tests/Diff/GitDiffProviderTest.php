@@ -75,6 +75,7 @@ final class GitDiffProviderTest extends TestCase
 
     /**
      * Use Git's repository-relative stdin paths when scanning a nested package that has a same-named file at the repository root.
+     * A `git diff --relative` patch, whose paths start at the directory Git ran in, selects the same package file.
      *
      * @return void - Only the package file and its own changed line are selected.
      */
@@ -100,6 +101,7 @@ final class GitDiffProviderTest extends TestCase
             self::assertSame([9], array_column($parsed['lines']['Inside.php'], 'startLine'));
             self::assertSame([], $provider->parseStdinPatch($package, $rootChange)['files']);
             self::assertSame(['Inside.php'], $provider->parseStdinPatch($package, $plainPatch)['files']);
+            $this->assertRelativeGitDiffSelectsPackageFile($tempDir, $package);
         } finally {
             $this->removeDir($tempDir);
         }
@@ -867,6 +869,98 @@ PHP;
         file_put_contents($tempDir . '/DeleteMe.php', "<?php\nfinal class DeleteMe {}\n");
         $this->runGit($tempDir, 'add', 'Example.php', 'DeleteMe.php');
         $this->runGit($tempDir, 'commit', '-m', 'initial');
+    }
+
+    /**
+     * Assert that a `git diff --relative` patch selects the package's file from the package and from its subfolder.
+     * The repository root holds a same-named file, so the path alone cannot say which file a patch means.
+     *
+     * @param string $repository - Fixture repository root.
+     * @param string $package - Nested package directory inside the repository.
+     *
+     * @return void - Asserts the selected paths and the package's changed line, then restores the launch directory.
+     */
+    private function assertRelativeGitDiffSelectsPackageFile(string $repository, string $package): void
+    {
+        mkdir($package . '/src');
+        mkdir($repository . '/src');
+        file_put_contents($repository . '/src/Inside.php', "<?php\n");
+        file_put_contents($package . '/src/Inside.php', "<?php\n\n\n");
+        $this->runGit($repository, 'add', '.');
+        // The root edit lands on line 2 and the package edit on line 4, so a selected range shows which file the patch was read as.
+        file_put_contents($repository . '/src/Inside.php', "// root edit\n", FILE_APPEND);
+        file_put_contents($package . '/src/Inside.php', "// package edit\n", FILE_APPEND);
+        $gitDiff = static fn(string $directory, string ...$arguments): string
+            => (new Process(['git', 'diff', ...$arguments], $directory))->mustRun()->getOutput();
+        $provider = new GitDiffProvider();
+        $previousDirectory = getcwd();
+        self::assertIsString($previousDirectory);
+
+        try {
+            self::assertTrue(chdir($package));
+            $parsed = $provider->parseStdinPatch($package, $gitDiff($package, '--relative'));
+            self::assertSame(['src/Inside.php'], $parsed['files']);
+            self::assertSame([4], array_column($parsed['lines']['src/Inside.php'], 'startLine'));
+            // Git's default diff of the root file alone names the same path, and must not select the package's file.
+            self::assertSame([], $provider->parseStdinPatch($package, $gitDiff($package, '--no-relative', '--', ':/src/Inside.php'))['files']);
+            $parsed = $provider->parseStdinPatch($package, $gitDiff($package, '--no-relative'));
+            self::assertSame([4], array_column($parsed['lines']['src/Inside.php'], 'startLine'));
+
+            self::assertTrue(chdir($package . '/src'));
+            $fromSubfolder = $gitDiff($package . '/src', '--relative');
+            self::assertSame(['src/Inside.php'], $provider->parseStdinPatch($package, $fromSubfolder)['files']);
+            // With the repository root as the project, the same patch selects the file by its path from that root.
+            self::assertSame(['package/src/Inside.php'], $provider->parseStdinPatch($repository, $fromSubfolder)['files']);
+            $this->assertRelativeGitDiffMatchesContentPerFile($repository, $package, $gitDiff);
+        } finally {
+            chdir($previousDirectory);
+        }
+    }
+
+    /**
+     * Assert that a relative patch is matched to the package by the content it records for each file, on disk or staged.
+     *
+     * @param string $repository - Fixture repository root.
+     * @param string $package - Nested package directory inside the repository, which is also the launch directory.
+     * @param \Closure(string, string...): string $gitDiff - Runs `git diff` in a directory and returns the patch.
+     *
+     * @return void - Asserts which files each patch selects for the package. Leaves the package as the launch directory.
+     */
+    private function assertRelativeGitDiffMatchesContentPerFile(string $repository, string $package, \Closure $gitDiff): void
+    {
+        self::assertTrue(chdir($package));
+        mkdir($package . '/gen');
+        mkdir($repository . '/gen');
+        $edited = [$repository . '/src/Twin.php', $package . '/src/Twin.php', $package . '/src/Staged.php', $package . '/src/Only.php'];
+        $edited[] = $package . '/gen/a.php';
+        // Twin.php starts identical in both places and gets the same edit; the root's Staged.php shares only its name.
+        foreach ($edited as $file) {
+            file_put_contents($file, "<?php\n");
+        }
+        file_put_contents($repository . '/src/Staged.php', "<?php\n// root\n");
+        // The root already holds, under the name the package deletes, the content the package's a.php is about to get.
+        file_put_contents($repository . '/gen/b.php', "<?php\n// edit\n");
+        file_put_contents($package . '/gen/b.php', "<?php\n// b\n");
+        $this->runGit($repository, 'add', '.');
+        foreach ($edited as $file) {
+            file_put_contents($file, "// edit\n", FILE_APPEND);
+        }
+        unlink($package . '/gen/b.php');
+        $this->runGit($package, 'add', 'src/Staged.php', 'src/Only.php');
+        $stagedOnly = $gitDiff($package, '--relative', '--cached', '--', 'src/Only.php');
+        file_put_contents($package . '/src/Staged.php', "// later\n", FILE_APPEND);
+        file_put_contents($package . '/src/Only.php', "// later\n", FILE_APPEND);
+        $provider = new GitDiffProvider();
+        $selected = static fn(string $patch): array => $provider->parseStdinPatch($package, $patch)['files'];
+        // The deleted b.php records no content, so the root file at its name cannot stand in for the package's edit.
+        self::assertSame(['gen/a.php', 'gen/b.php'], $selected($gitDiff($package, '--relative', '--', 'gen')));
+        // A staged file edited again no longer holds the patch's content on disk, but Git's index does.
+        self::assertSame(['src/Staged.php'], $selected($gitDiff($package, '--relative', '--cached', '--', 'src/Staged.php')));
+        // Once the index moves on too, no content matches anywhere, and the only directory holding the file decides.
+        $this->runGit($package, 'add', 'src/Only.php');
+        self::assertSame(['src/Only.php'], $selected($stagedOnly));
+        // Identical files with identical edits tie, and a tie reads the patch as Git's default: the root file, outside the package.
+        self::assertSame([], $selected($gitDiff($package, '--relative', '--', 'src/Twin.php')));
     }
 
     /**

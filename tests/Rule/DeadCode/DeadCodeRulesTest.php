@@ -264,6 +264,133 @@ PHP);
     }
 
     /**
+     * Checks that `constant()` lookups and classes using a trait keep the private constants they read out of the findings.
+     * A computed lookup name or a dynamic fetch in a class using the trait withholds every finding for that declaration.
+     *
+     * @return void - Asserts Direct::DEAD and Capped::SPARE are the only unused private constants reported.
+     */
+    public function testConstantLookupsAndTraitUsersKeepPrivateConstantsLive(): void
+    {
+        $symbols = $this->unusedPrivateConstants(<<<'PHP'
+<?php
+namespace Fixture\Lookup;
+final class Limits
+{
+    private const MAX = 10;
+    private const SPARE = 11;
+    public function byName(string $name): int { return constant(self::class . '::' . $name); }
+}
+
+final class Direct
+{
+    private const LIMIT = 5;
+    private const NAMED = 6;
+    private const LATE = 8;
+    private const DEAD = 7;
+    public function limit(): int { return constant('\Fixture\Lookup\Direct::LIMIT') + constant('self::NAMED') + \constant('static::LATE'); }
+    public function other(): string { return strtoupper(constant('PHP_VERSION')) . constant('Fixture\Lookup\Limits::DEAD'); }
+}
+
+trait Capped
+{
+    private const CAP = 3;
+    private const DEPTH = 4;
+    private const SPARE = 5;
+}
+trait Framed
+{
+    use Capped;
+}
+final class Page
+{
+    use Capped;
+    public function cap(): int { return self::CAP; }
+}
+final class Sheet
+{
+    use Framed;
+    public function depth(): int { return static::DEPTH; }
+}
+
+trait Tagged
+{
+    private const TAG = 'tag';
+}
+final class Label
+{
+    use Tagged;
+    public function value(string $name): string { return self::{$name}; }
+}
+PHP);
+
+        self::assertSame(['Direct::DEAD', 'Capped::SPARE'], $symbols);
+    }
+
+    /**
+     * Checks the shapes where a read is easy to credit to the wrong owner or to miss: an imported function name, a nested class,
+     * another object of the same class, traits that use each other, a trait from another file, and a trait declared twice.
+     *
+     * @return void - Asserts the four dead constants are reported and no constant that PHP can read is.
+     */
+    public function testPrivateConstantReadsAreCreditedToTheScopeThatMakesThem(): void
+    {
+        $symbols = $this->unusedPrivateConstants(<<<'PHP'
+<?php
+namespace Fixture\Shapes;
+use function constant as fetch;
+use function strtoupper as constant;
+final class Imported
+{
+    private const READ = 1;
+    private const DEAD = 2;
+    public function read(): int { return fetch('self::READ') + fetch('self::dead'); }
+    public function shout(string $word): string { return constant($word); }
+}
+final class Outer
+{
+    private const MAX = 1;
+    public function make(): object
+    {
+        return new class {
+            private const MAX = 2;
+            public function max(): int { return self::MAX + \constant('self::MAX'); }
+        };
+    }
+}
+final class Peer
+{
+    private const LIMIT = 3;
+    private const SPARE = 4;
+    public function same(self $other): bool { return $other::LIMIT === 3; }
+}
+final class Holder
+{
+    private const KEPT = 5;
+    public static function read(string $key): mixed { $owner = self::class; return $owner::{$key}; }
+}
+trait LoopA { use LoopB; private const LOOP_DEAD = 7; }
+trait LoopB { use LoopA; }
+trait Local { private const HIDDEN = 8; }
+final class Blend { use Local; use \Elsewhere\Thing; }
+PHP);
+
+        self::assertSame(['Imported::DEAD', 'Outer::MAX', 'Peer::SPARE', 'LoopA::LOOP_DEAD'], $symbols);
+
+        // Either declaration of Middle may be the live one, so Page may read Base::CAP through it.
+        self::assertSame([], $this->unusedPrivateConstants(<<<'PHP'
+<?php
+namespace Fixture\Twice;
+trait Base { private const CAP = 6; }
+if (PHP_VERSION_ID > 0) { trait Middle { use Base; } } else { trait Middle {} }
+final class Page
+{
+    use Middle;
+    public function cap(): int { return self::CAP; }
+}
+PHP));
+    }
+
+    /**
      * Verify the clean fixture has no private-method or private-constant findings.
      *
      * @return void - Asserts that combining the two selected rules' findings yields an empty list.
@@ -276,6 +403,31 @@ PHP);
         );
 
         self::assertSame([], $findings);
+    }
+
+    /**
+     * Run the default rules over one inline source and list the private constants reported as unused.
+     *
+     * @param string $source - PHP source, read by the production parser so names resolve as they do in a scan.
+     *
+     * @return list<string> - Reported symbols in finding order; empty when none are reported.
+     */
+    private function unusedPrivateConstants(string $source): array
+    {
+        $path = tempnam(sys_get_temp_dir(), 'gruff-constants-');
+        self::assertIsString($path);
+
+        try {
+            file_put_contents($path, $source);
+            $unit = $this->parser->parse(new SourceFile($path, 'Constants.php', SourceFile::TYPE_PHP));
+            $registry = RuleRegistry::defaults();
+            $context = new RuleContext(__DIR__ . '/../../..', \GruffPhp\Engine\Config\AnalysisConfig::fromRegistry($registry));
+            $findings = array_filter($registry->analyse([$unit], $context), static fn($finding) => $finding->ruleId === UnusedPrivateConstantRule::ID);
+
+            return array_values(array_map(static fn($finding): string => (string) $finding->symbol, $findings));
+        } finally {
+            unlink($path);
+        }
     }
 
     /**
