@@ -2,8 +2,6 @@ schemaVersion: gruff-php.config.v0.1
 rules:
     dead-code.unused-private-method:
         enabled: true
-    security.dangerous-function-call:
-        enabled: true
     security.debug-mode-enabled:
         enabled: true
     security.disabled-ssl-verification:
@@ -11,10 +9,6 @@ rules:
     security.header-injection:
         enabled: true
     security.silent-catch:
-        enabled: true
-    security.sql-concatenation:
-        enabled: true
-    security.unsafe-unserialize:
         enabled: true
     sensitive-data.database-url-password:
         enabled: true

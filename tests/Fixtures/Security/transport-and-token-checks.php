@@ -7,7 +7,7 @@ namespace GruffPhp\Tests\Fixtures\Security;
 use Lcobucci\JWT\Configuration;
 
 /**
- * Fixture giving the plaintext-transport, timing-safe-comparison and JWT verify-bypass rules one finding each in the default corpus.
+ * Fixture giving the plaintext-transport and JWT verify-bypass rules one finding each in the default corpus.
  */
 final class TransportAndTokenChecksFixture
 {

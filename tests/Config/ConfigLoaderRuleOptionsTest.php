@@ -17,13 +17,12 @@ use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Docs\MissingPropertyPhpdocRule;
+use GruffPhp\Rules\Docs\RegexCommentRule;
 use GruffPhp\Rules\Naming\IdentifierQualityRule;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
 use GruffPhp\Rules\RuleRegistry;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
-use GruffPhp\Rules\Security\SqlConcatenationRule;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
@@ -121,25 +120,7 @@ final class ConfigLoaderRuleOptionsTest extends ConfigLoaderTestCase
     }
 
     /**
-     * Verify that SQL interpolation receiver names survive config loading.
-     *
-     * @return void - Asserts that the loaded receiver list matches the configured names.
-     */
-    public function testLoadsSqlConcatenationSafeInterpolationReceiversOption(): void
-    {
-        $path = $this->writeTempConfig(sprintf(
-                                           '{"rules":{"%s":{"options":{"safeInterpolationReceivers":["wpdb","db"]}}}}',
-                                           SqlConcatenationRule::ID,
-                                       ));
-
-        $config   = (new ConfigLoader(dirname($path)))->load(basename($path), RuleRegistry::defaults());
-        $settings = $config->ruleSettings(SqlConcatenationRule::ID);
-
-        self::assertSame(['wpdb', 'db'], $settings->stringListOption('safeInterpolationReceivers'));
-    }
-
-    /**
-     * Verify that acceptLineComments and additionalFunctions retain configured values.
+     * Verify that acceptLineComments and functionNames retain configured values.
      *
      * @return void - Asserts the boolean override and the configured function list.
      */
@@ -148,7 +129,7 @@ final class ConfigLoaderRuleOptionsTest extends ConfigLoaderTestCase
         $path = $this->writeTempConfig(json_encode([
             'rules' => [
                 MissingPropertyPhpdocRule::ID => ['options' => ['acceptLineComments' => true]],
-                DangerousFunctionCallRule::ID => ['options' => ['additionalFunctions' => ['custom_runner']]],
+                RegexCommentRule::ID => ['options' => ['functionNames' => ['custom_match']]],
             ],
         ], JSON_THROW_ON_ERROR));
 
@@ -158,8 +139,8 @@ final class ConfigLoaderRuleOptionsTest extends ConfigLoaderTestCase
             $config->ruleSettings(MissingPropertyPhpdocRule::ID)->option('acceptLineComments'),
         );
         self::assertSame(
-            ['custom_runner'],
-            $config->ruleSettings(DangerousFunctionCallRule::ID)->stringListOption('additionalFunctions'),
+            ['custom_match'],
+            $config->ruleSettings(RegexCommentRule::ID)->stringListOption('functionNames'),
         );
     }
 
@@ -176,21 +157,21 @@ final class ConfigLoaderRuleOptionsTest extends ConfigLoaderTestCase
                 '{"acceptLineComments":"yes"}',
                 'Option "rules.docs.missing-property-phpdoc.options.acceptLineComments" must be boolean.',
             ],
-            'additional functions requires a list' => [
-                DangerousFunctionCallRule::ID,
-                '{"additionalFunctions":"custom_runner"}',
-                'Option "rules.security.dangerous-function-call.options.additionalFunctions" must be a list.',
+            'regex function names requires a list' => [
+                RegexCommentRule::ID,
+                '{"functionNames":"custom_match"}',
+                'Option "rules.docs.regex-comment.options.functionNames" must be a list.',
             ],
-            'additional functions requires string items' => [
-                DangerousFunctionCallRule::ID,
-                '{"additionalFunctions":[1]}',
-                'Option "rules.security.dangerous-function-call.options.additionalFunctions.0" must be a string.',
+            'regex function names requires string items' => [
+                RegexCommentRule::ID,
+                '{"functionNames":[1]}',
+                'Option "rules.docs.regex-comment.options.functionNames.0" must be a string.',
             ],
         ];
     }
 
     /**
-     * Verify rejection of invalid line-comment and additional-function option values.
+     * Verify rejection of invalid line-comment and regex function-name option values.
      *
      * @param string $ruleId          - Rule whose option block is configured.
      * @param string $optionsJson     - JSON object containing the invalid option value.

@@ -11,11 +11,11 @@ This catalogue matches `php bin/gruff-php list-rules --format json`. Use that
 command for complete machine-readable metadata, including thresholds and
 options.
 
-Total rules: 84
+Total rules: 78
 
 ## False-positive guidance
 
-48 of the 84 rules publish `falsePositiveShapes`: a list of shapes the detector is
+42 of the 78 rules publish `falsePositiveShapes`: a list of shapes the detector is
 known to misfire on, each paired with the mitigation that answers it. Every rule at
 `medium` or `low` confidence carries at least one, because a heuristic rule owes the
 reader the cases where its heuristic is wrong. A rule that catalogues nothing omits
@@ -61,8 +61,6 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `security.dependency-composer-script` | medium | unmeasured |
 | `security.extract-compact-user-input` | medium | unmeasured |
 | `security.permissive-cors` | medium | unmeasured |
-| `security.process-command-construction` | medium | insufficient |
-| `security.reflected-xss` | medium | insufficient |
 | `security.request-controlled-url` | medium | unmeasured |
 | `security.unsafe-archive-extraction` | medium | unmeasured |
 | `security.unsafe-xml-loading` | medium | unmeasured |
@@ -94,7 +92,7 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `maintainability` | 1 |
 | `modernisation` | 2 |
 | `naming` | 6 |
-| `security` | 19 |
+| `security` | 13 |
 | `sensitive-data` | 7 |
 | `size` | 6 |
 | `test-quality` | 18 |
@@ -289,11 +287,10 @@ array-iteration callable (`array_filter`, `array_map`, `array_walk`,
 Longer callback bodies and generic parameters on non-iteration closures
 still report.
 
-### `security` (19)
+### `security` (13)
 
 | Rule ID | Name | Severity | Confidence | Enabled By Default |
 | --- | --- | --- | --- | --- |
-| `security.dangerous-function-call` | Dangerous function calls | `warning` | `medium` | no |
 | `security.debug-mode-enabled` | Debug error display enabled | `warning` | `medium` | yes |
 | `security.dependency-composer-script` | Composer install-time shell script | `warning` | `medium` | yes |
 | `security.disabled-ssl-verification` | Disabled SSL verification | `warning` | `high` | yes |
@@ -303,80 +300,13 @@ still report.
 | `security.jwt-verify-bypass` | JWT signature not verified | `warning` | `medium` | yes |
 | `security.permissive-cors` | Permissive CORS with credentials | `warning` | `medium` | yes |
 | `security.plaintext-transport-literal` | Plaintext HTTP endpoint | `warning` | `medium` | yes |
-| `security.process-command-construction` | Process command construction | `warning` | `medium` | yes |
-| `security.reflected-xss` | Reflected XSS sink | `warning` | `medium` | yes |
 | `security.request-controlled-url` | Request-controlled URL | `warning` | `medium` | yes |
 | `security.silent-catch` | Silent catch block | `warning` | `high` | yes |
-| `security.sql-concatenation` | SQL string concatenation | `warning` | `medium` | no |
-| `security.timing-safe-comparison` | Digest compared without constant time | `warning` | `medium` | yes |
 | `security.unsafe-archive-extraction` | Unsafe archive extraction | `warning` | `medium` | yes |
-| `security.unsafe-unserialize` | Unsafe unserialize usage | `warning` | `medium` | no |
 | `security.unsafe-xml-loading` | Unsafe XML loading | `warning` | `medium` | yes |
 
 From 0.7.0, `security.debug-mode-enabled`, `security.disabled-ssl-verification`,
 `security.header-injection` and `security.silent-catch` run by default.
-`security.dangerous-function-call`, `security.sql-concatenation` and
-`security.unsafe-unserialize` remain opt-in while their precision repairs are in progress.
-Enable them with `rules.<id>.enabled: true`.
-
-`security.unsafe-unserialize` accepts an options array with an effective `allowed_classes => false`. A later entry can replace that setting. The rule reports when a later unpacked array or computed key leaves the final setting unknown.
-
-`security.sql-concatenation` no longer flags identifier-only
-interpolation through property fetches on receivers named in
-`options.safeInterpolationReceivers` (default `['wpdb']`, so
-`{$wpdb->prefix}`-style table prefixes pass). When the first argument's
-root expression is a `prepare()` call the template argument is inspected
-instead - interpolating a local into the template still flags, so
-`prepare()` is never skipped wholesale. Finally, a word-bounded SQL
-keyword (SELECT/INSERT/UPDATE/DELETE/ALTER/DROP/CREATE/SHOW/FROM/WHERE)
-must appear in the literal fragments, which keeps non-SQL `query()`
-receivers such as `DOMXPath` quiet without receiver type resolution.
-An operand escaped where it is spliced also passes: an `(int)` cast, or
-phpMyAdmin's `->quoteString()` value escaper or `Util::backquote()`
-identifier escaper, both matched by name. A concatenation inside their
-arguments is not checked. `quoteString()` and `backquote()` count only
-outside an already open quote, because they supply their own, and none of
-the three counts in a construction passed through another call such as
-`sprintf()`, which can splice other values around it. Any other escaping
-helper still flags. A local also passes when it was assigned an integer
-literal or cast and every write preserves that proof. A possible write through
-a function argument keeps the warning. The rule also checks for a preceding minus
-that could complete `--` in unquoted SQL, including when an integer cast appears inline.
-A quoted local also passes when every write uses the built-in `gmdate()` with a fixed format containing only numeric date fields and separators.
-An unquoted `IN (...)` list built with global `implode()` and `array_fill()` passes inside an unshadowed, allowlisted `$wpdb->prepare()` template when it joins literal `%s` placeholders with a literal comma and supplies separate binding arguments.
-An unquoted `IN (...)` list also passes when the global `array_map('intval', $items)` converts every item and the global `implode()` joins them with `','` or `', '`. The list can appear directly in the query or come from a function-local variable. Reassigning that variable from another source, passing it to another call, taking a reference or accessing a string offset keeps the warning.
-An unquoted `DROP` identifier can come from a by-value loop over a local list of literal names. The rule requires one preceding list assignment in the same block and checks that the list and loop value have no other uses.
-
-`security.process-command-construction` treats an `escapeshellarg()`
-operand and an `(int)` cast as escaped, including a concatenation inside
-`escapeshellarg()`'s own argument, so only a bare dynamic value spliced
-into the command reports. `escapeshellarg()` counts only outside an open
-shell quote, and a construction passed through another call such as
-`sprintf()` always reports. `escapeshellcmd()` is not an escaper here,
-because it leaves argument separators in place.
-A full ternary such as `$isDirectory ? 'J' : 'H'` also passes, inline or assigned to a local that only ever holds plain words.
-A by-value `int` parameter or an integer-cast local passes while its writes keep the value confined to plain words or integers.
-A word may hold letters, digits and `_ . / : = + -`; a space, quote or backslash reports, and so does a local passed to a call, written
-by `extract()`, `parse_str()`, `eval` or an include, or bound any way other than a plain assignment.
-
-Both PHP shell rules accept an exec version query when a by-value loop picks the executable from an unchanged list of literal names or paths. The command must consist of the executable followed by a single space and -v or --version. A literal Windows drive path also qualifies here. A caller-supplied argument, a write to the list or an alias of the executable keeps the warning.
-The same proof covers a shell_exec lookup of the form `command -v <name>; echo $?` when the loop supplies a bare executable name.
-
-`security.reflected-xss` counts WordPress's `esc_html()`, `esc_attr()`
-and `esc_url()` as HTML escapers alongside `htmlspecialchars()`, `e()`,
-URL encoders and numeric casts. A call that resolves to global `esc_textarea()`
-also counts as HTML escaping. `esc_url_raw()` still reports, because it
-does not encode for HTML output.
-A later output still reports an earlier raw value when a literal default is assigned in an alternate branch.
-A literal `$_SERVER['SERVER_SOFTWARE']` read supplies server identification when the
-file shows only reads of the server array and has no include or other indirect write
-the rule recognizes. Request fields such as `HTTP_HOST` and dynamic keys still report.
-Other shapes that carry no markup stay quiet:
-- a request value inside `isset()` or `empty()`;
-- calls that resolve to the built-in `count()`, `sizeof()`, `strlen()`, `substr_count()` or `strtotime()`;
-- the number argument of `absint()`, `number_format()` or `number_format_i18n()` (a tainted separator argument still reports);
-- `json_encode()` output after an earlier `header('Content-Type: application/json')` beside the output, unless a later header replaces it;
-- output after a top-level `if ('cli' !== PHP_SAPI) { throw ...; }` guard, or the same guard with `php_sapi_name()`, `exit` or `return`.
 
 `security.debug-mode-enabled` no longer reports a toggle that a web visitor cannot reach.
 That is a branch reached only after `!in_array(PHP_SAPI, ['cli', 'phpdbg', 'embed'])` failed, or the body of `if (SOME_CONSTANT)` when
@@ -392,47 +322,6 @@ Any other write to that local reports, including `.=`, a loop or destructuring b
 A reason needs a word such as `if`, `because`, `must`, `cannot` or `fall back` plus a word of its own, so `// do nothing`,
 `// Catch exceptions and remain silent.`, a TODO and commented-out code still report. A later read is the first use of the caught
 variable after the try, such as `if ($error !== null) { log($error); }`; a new binding, `unset()` or `isset()` first still reports.
-
-`security.dangerous-function-call` trusts a dynamic call only when PHP syntax or
-local flow proves the callee is a safe callable:
-
-- **Proved callables:** a closure, arrow function, `new` object of a written
-  class, first-class callable of a written method (other than reflection's
-  `invoke(...)`) or of a PHP built-in that accepts no callable (`strlen(...)`,
-  never `array_map(...)`, `call_user_func(...)`, or an opaque userland function),
-  a `callable` or `Closure` type hint or `@param`/`@var` docblock (`callable-string`
-  proves nothing), an enclosing `instanceof` or one-argument `is_callable()` check,
-  a callable-typed class property, or an immediately invoked closure.
-- **Scope and taint:** proofs hold only inside the declaring function (plus
-  non-shadowing arrow functions and closures that `use` the variable). Request
-  input overrides every proof: a callee filled from a superglobal always reports
-  unless last bound to a closure literal. `Closure::fromCallable($x)()` is
-  judged as `$x()`, and `$f(...)` builds a `Closure` without calling it.
-- **Literals, aliases, and callback buckets:** a local written once with one
-  plain string literal on the same branch is judged as a direct call to that
-  function (`$f = 'strtoupper'; $f($s)` stays quiet; `$f = 'system'; $f($c)`
-  reports as `system`), unless by-reference capture, `extract()`, one-argument
-  `parse_str()`, `eval`, `include`, or `goto` appears in the function. Loops over
-  a local array of closure literals, bounded local aliases (up to eight steps and
-  resolved `Closure::bind()`, stopping at ambiguous branches, reassignment,
-  borrowed references, unknown receivers, or coalescing with an unproved branch),
-  and callbacks returned from one visible same-class method reading an initially
-  empty non-public typed-callback property (keyed lookup with empty fallback or
-  `array_merge()` with positional arguments) stay quiet.
-- **Execution calls and configuration:** built-in execution functions (`exec`,
-  `passthru`, `popen`, `proc_open`, `shell_exec`, `system`) stay quiet with commands
-  made from literal text and inline choices of plain literal words. Dynamic commands
-  and `options.additionalFunctions` names outside the built-in list still report.
-  A fixed `kill` command also passes if the signal and process ID are proved integers.
-  When `security.process-command-construction`
-  reports the same `exec`-family call, it reports once under that rule and logs a
-  `duplicate` row in `suppressions` (FAMILY-CONTRACT.md section 13c).
-
-`security.timing-safe-comparison` reports an HMAC compared with `==`, `===`, `!=`, `!==`, `strcmp()` or `strcasecmp()`, and a hash compared that way when a name on either side carries a secret word such as `signature`, `password`, `session` or `csrf`.
-`key` and `token` are not secret words, because they name cache keys and pagination tokens far more often than secrets.
-The digest must be computed in the same function by `hash_hmac()` or `sodium_crypto_auth()`, or by `hash()`, `md5()`, `sha1()`, `crypt()` or `hash_final()`, possibly through an encoder such as `bin2hex()`, or returned by a function or same-class method the file declares.
-A checksum algorithm such as `hash('crc32c', ...)` never counts, and neither does a comparison with a constant.
-Use `hash_equals()` when available. Otherwise, use a maintained constant-time comparison implementation.
 
 `security.jwt-verify-bypass` reports `JWT::decode()` with a false verify flag (firebase/php-jwt 1.x), including a local set to `false` in any branch, lcobucci's `Configuration::forUnsecuredSigner()`, a `None` signer or algorithm, and namshi's `JWS::load($jwt, true)`.
 It also reports use of an lcobucci `parse()` or namshi `JWS::load()` result when the rule cannot see a check covering that use in the same function.

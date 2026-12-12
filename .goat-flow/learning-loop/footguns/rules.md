@@ -13,20 +13,6 @@ The first M107 literal-list guard accepted `$http_response_header`. A loopback H
 
 **Prevention:** Exclude runtime-populated variables from local-value proofs. `src/Rules/Security/LocalAssignmentEvidence.php` (search: "An HTTP stream read can populate this local").
 
-## Footgun: Fixing a shell warning can expose its merged duplicate
-
-**Status:** active | **Created:** 2026-12-08 | **Evidence:** ACTUAL_MEASURED
-**Decision changed:** Replay both shell rules together before accepting a precision fix for either one.
-**Trigger phase:** SCOPE
-**Caught at:** VERIFY
-**Incident count:** 2 | **Latest occurrence:** 2026-12-08
-
-**Prevention:** Enable `security.process-command-construction` and `security.dangerous-function-call` in the same CLI scan. Compare both rule IDs at each affected sink after the finding filter runs.
-
-The M103 replay removed the command-construction finding for Symfony's `Terminal::hasSttyAvailable`, where a ternary selects one of two literal redirect destinations. The same call then appeared under `security.dangerous-function-call`. `src/Engine/Analysis/InlineSuppressionFilter.php` (search: `mergeRepeatedClaims`) removes the broader warning only while a matching command-construction finding exists. `tests/Console/InlineSuppressionCliTest.php` (search: `DUPLICATE_REASON`) exercises the merged result.
-
-**Recurrence 2026-12-08:** The first M107 integer replay exposed the broader warning at HealthKit's `killProcess` after the specific warning cleared. `src/Rules/Security/DangerousFunctionCallRule.php` (search: `isFixedSignalCommand`) now requires proof of both numeric argument positions before suppressing that warning.
-
 ## Footgun: Statement-type additions must extend `StmtChildVisitor`, not individual rules
 
 **Status:** active | **Created:** 2026-05-19 | **Evidence:** OBSERVED
@@ -184,6 +170,22 @@ The size rules treat immutable value objects gently: `src/Rules/Size/PropertyCou
 **Evidence:** Verified 2026-11-24 against `src/Engine/Config/AnalysisConfig.php` (search: `DEFAULT_ACCEPTED_ABBREVIATIONS`), `src/Rules/Naming/AbbreviationAllowlistRule.php` (search: `BUILT_IN_NON_ABBREVIATIONS`), and `tests/Rule/Naming/NamingRuleConfigurationTest.php` (search: `testAbbreviationAllowlistExemptsPlainEnglishWordsAndUniversalTechTerms`), with `gruff-spec --suite conformance-bootstrap --port php` exiting `0`.
 
 ## Resolved Entries
+
+## Footgun: Fixing a shell warning can expose its merged duplicate
+
+**Status:** resolved | **Created:** 2026-12-08 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Replay both shell rules together before accepting a precision fix for either one.
+**Trigger phase:** SCOPE
+**Caught at:** VERIFY
+**Incident count:** 2 | **Latest occurrence:** 2026-12-08
+
+**Prevention:** Enable `security.process-command-construction` and `security.dangerous-function-call` in the same CLI scan. Compare both rule IDs at each affected sink after the finding filter runs.
+
+The M103 replay removed the command-construction finding for Symfony's `Terminal::hasSttyAvailable`, where a ternary selects one of two literal redirect destinations. The same call then appeared under `security.dangerous-function-call`. At gruff-php `fee6ec4`, `InlineSuppressionFilter` removed the broader warning only while a matching command-construction finding existed, and `InlineSuppressionCliTest` exercised the merged result.
+
+**Recurrence 2026-12-08:** The first M107 integer replay exposed the broader warning at HealthKit's `killProcess` after the specific warning cleared. At gruff-php `fee6ec4`, `DangerousFunctionCallRule` required proof of both numeric argument positions before suppressing that warning.
+
+**Update 2026-12-11:** 0.7.0 deletes both shell rules and gruff-php's section 13c pair, so `src/Engine/Analysis/InlineSuppressionFilter.php` (search: `merges nothing`) merges no finding. The trap returns only if section 13c gains a new gruff-php pair.
 
 ## Footgun: Conservative member scopes can hide concrete public waste
 

@@ -8,50 +8,53 @@ use GruffPhp\Engine\Analysis\InlineSuppressionFilter;
 use Symfony\Component\Process\Process;
 
 /**
- * Covers FAMILY-CONTRACT.md section 13c using phpcs and psalm comments plus an exec call reported by two rules.
+ * Covers FAMILY-CONTRACT.md section 13c using phpcs, phpstan and psalm comments on error-suppression findings.
  *
- * Checks ordered security line/rule pairs and inline/duplicate audit rows against exact expected lists.
- * Text assertions cover two audit rows; SARIF assertions check the collected suppression kinds and reasons.
+ * Checks ordered security line/rule pairs and inline audit rows against exact expected lists.
+ * The text assertion covers the audit row; SARIF assertions check the collected suppression kinds and reasons.
  */
 final class InlineSuppressionCliTest extends CliTestCase
 {
     /**
-     * Fixture for matching and unrelated suppression comments, unsuppressed calls and duplicate findings.
+     * Fixture for matching and unrelated suppression comments and unsuppressed calls.
      */
     private const SOURCE = <<<'PHP'
         <?php
 
-        function load(\wpdb $wpdb, string $id, string $path, string $dir, string $host, string $cmd): void
+        function load(string $path): void
         {
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- id is validated upstream
-            $wpdb->query("SELECT * FROM users WHERE id = $id");
-            $wpdb->query("SELECT * FROM posts WHERE id = $id");
-            $wpdb->query("SELECT * FROM terms WHERE id = $id"); // phpcs:ignore WordPress.Security.EscapeOutput
+            // phpcs:ignore WordPress.PHP.NoSilencedErrors -- the caller checks each result
+            $users = @file_get_contents($path . '/users');
+            $posts = @file_get_contents($path . '/posts');
+            $terms = @file_get_contents($path . '/terms'); // phpcs:ignore WordPress.Security.EscapeOutput
             // @phpstan-ignore-next-line
-            $wpdb->query("SELECT * FROM links WHERE id = $id");
+            $links = @file_get_contents($path . '/links');
             $contents = @file_get_contents($path); // phpcs:ignore
             /** @psalm-suppress ForbiddenCode */
-            shell_exec('ls ' . $dir);
-            exec('ping -c 1 ' . $host);
-            passthru($cmd);
-            $wpdb->query("SELECT * FROM secrets WHERE id = $id"); // phpcs:ignore Generic
-            $wpdb->query("SELECT * FROM options WHERE id = $id"); // phpcs:ignore WordPress
-            echo $contents;
+            $tags = @file_get_contents($path . '/tags');
+            $secrets = @file_get_contents($path . '/secrets'); // phpcs:ignore Generic
+            $options = @file_get_contents($path . '/options'); // phpcs:ignore WordPress
+            echo $users . $posts . $terms . $links . $contents . $tags . $secrets . $options;
             echo @strlen('phpcs:ignore WordPress.PHP.NoSilencedErrors');
         }
 
         PHP;
 
     /**
-     * Checks suppression matching and the duplicate exec report using the fixture's expected security line/rule pairs.
+     * Checks suppression matching using the fixture's expected security line/rule pairs.
      *
-     * @return void - Asserts ordered security line/rule pairs and inline/duplicate audit rows.
+     * @return void - Asserts ordered security line/rule pairs and inline audit rows.
      */
-    public function testCommentsSuppressOnlyTheChecksTheyNameAndAnExecCallReportsOnce(): void
+    public function testCommentsSuppressOnlyTheChecksTheyName(): void
     {
         $project = $this->writeProject();
 
         try {
+            // A single error code also covers its sniff. A second file must get the next audit index.
+            self::assertNotFalse(file_put_contents(
+                $project . '/src/Status.php',
+                "<?php\n@opcache_get_status(false); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged\n",
+            ));
             $report   = $this->decodeJsonOutput($this->scan($project, 'json'));
             $security = [];
             // Keep the expected rows limited to the security checks this suppression workflow exercises.
@@ -63,21 +66,18 @@ final class InlineSuppressionCliTest extends CliTestCase
                 }
             }
 
+            // In Db.php, phpcs covers lines 6, 11 and 15; the other comments name no section 13c check for this rule.
             self::assertSame([
-                '7 security.sql-concatenation',
-                '8 security.sql-concatenation',
-                '10 security.sql-concatenation',
-                '14 security.process-command-construction',
-                '15 security.dangerous-function-call',
-                '16 security.sql-concatenation',
-                '19 security.error-suppression',
+                '7 security.error-suppression',
+                '8 security.error-suppression',
+                '10 security.error-suppression',
+                '13 security.error-suppression',
+                '14 security.error-suppression',
+                '17 security.error-suppression',
             ], $security);
             self::assertSame([
-                '0|inline|security.dangerous-function-call|1|' . InlineSuppressionFilter::INLINE_REASON,
+                '0|inline|security.error-suppression|3|' . InlineSuppressionFilter::INLINE_REASON,
                 '1|inline|security.error-suppression|1|' . InlineSuppressionFilter::INLINE_REASON,
-                '2|inline|security.process-command-construction|1|' . InlineSuppressionFilter::INLINE_REASON,
-                '3|inline|security.sql-concatenation|2|' . InlineSuppressionFilter::INLINE_REASON,
-                '4|duplicate|security.dangerous-function-call|1|' . InlineSuppressionFilter::DUPLICATE_REASON,
             ], $this->section13cRows($report));
         } finally {
             $this->removeDir($project);
@@ -85,161 +85,7 @@ final class InlineSuppressionCliTest extends CliTestCase
     }
 
     /**
-     * Exercises a literal shell choice alongside choices that can introduce uncontrolled words or shell separators.
-     *
-     * @return void - Asserts the two rejected sink locations after the rules' duplicate merge.
-     */
-    public function testLiteralShellChoiceIsQuietWithBothRulesEnabled(): void
-    {
-        $project = $this->writeProject();
-
-        try {
-            $source = <<<'PHP'
-                <?php
-                shell_exec('stty 2> ' . (DIRECTORY_SEPARATOR === '\\' ? 'NUL' : '/dev/null'));
-                shell_exec('stty 2> ' . (DIRECTORY_SEPARATOR === '\\' ? 'NUL' : $_GET['output']));
-                shell_exec('stty 2> ' . (DIRECTORY_SEPARATOR === '\\' ? "NUL\n" : '/dev/null'));
-                PHP;
-            self::assertNotFalse(file_put_contents($project . '/src/Db.php', $source));
-            $report = $this->decodeJsonOutput($this->scan($project, 'json'));
-            $shell = [];
-            foreach ($this->listAt($report, 'findings') as $finding) {
-                $finding = $this->decodedJsonObject($finding);
-                if (in_array($finding['ruleId'] ?? null, ['security.process-command-construction', 'security.dangerous-function-call'], true)) {
-                    $shell[] = [$finding['line'] ?? null, $finding['ruleId']];
-                }
-            }
-
-            self::assertSame([[3, 'security.process-command-construction'], [4, 'security.process-command-construction']], $shell);
-        } finally {
-            $this->removeDir($project);
-        }
-    }
-
-    /**
-     * Checks whether the two shell rules can prove which executable and arguments reach exec().
-     *
-     * @return void - Asserts that a version query over a fixed list passes and unproved commands still report.
-     */
-    public function testVersionProbeRequiresAnUnchangedLiteralProgramList(): void
-    {
-        $project = $this->writeProject();
-
-        try {
-            $source = <<<'PHP'
-                <?php
-                function findProgram() {
-                    $names = ['php', '/usr/bin/php', 'C:\php\php.exe'];
-                    foreach ($names as $name) {
-                        exec("$name -v", $output, $status);
-                        if ($status === 0) { return $name; }
-                    }
-                }
-                function checkArgument($argument) {
-                    $names = ['php'];
-                    foreach ($names as $name) {
-                        exec("$name -v $argument");
-                    }
-                }
-                function checkList($candidate) {
-                    $names = ['php'];
-                    $names[] = $candidate;
-                    foreach ($names as $name) {
-                        exec("$name -v");
-                    }
-                }
-                function checkAlias() {
-                    $names = ['php'];
-                    foreach ($names as $name) {
-                        $alias = &$name;
-                        replaceName($alias);
-                        exec("$name -v");
-                    }
-                }
-                function iterateByReference() {
-                    $names = ['php'];
-                    foreach ($names as &$name) {
-                        exec("$name -v");
-                    }
-                }
-                function versionString() {
-                    $names = ['/usr/bin/php'];
-                    foreach ($names as $name) {
-                        exec($name . ' --version');
-                    }
-                }
-                PHP;
-            self::assertNotFalse(file_put_contents($project . '/src/Db.php', $source));
-            $command = 'security.process-command-construction';
-            $report  = $this->decodeJsonOutput($this->scan($project, 'json', [
-                '--include-rule=' . $command, '--include-rule=security.dangerous-function-call',
-            ]));
-            $findings = array_map($this->decodedJsonObject(...), $this->listAt($report, 'findings'));
-            self::assertSame([12, 19, 27, 33], array_column($findings, 'line'));
-            self::assertSame(array_fill(0, 4, $command), array_column($findings, 'ruleId'));
-        } finally {
-            $this->removeDir($project);
-        }
-    }
-
-    /**
-     * Checks fixed executable lookups and retains warnings when the shell command can change.
-     *
-     * @return void - Asserts the precise warnings after both shell rules run and merge.
-     */
-    public function testLookupProbeRequiresAnUnchangedLiteralProgramList(): void
-    {
-        $project = $this->writeProject();
-
-        try {
-            $source = <<<'PHP'
-                <?php
-                function findBrowser() {
-                    $names = ['xdg-open', 'open', 'start'];
-                    foreach ($names as $name) {
-                        $status = (int) shell_exec("command -v $name; echo $?");
-                        if ($status === 0) { return $name; }
-                    }
-                }
-                function findWithInput($candidate) {
-                    $names = ['open'];
-                    $names[] = $candidate;
-                    foreach ($names as $name) {
-                        shell_exec("command -v $name; echo $?");
-                    }
-                }
-                function findWithExtraArgument($argument) {
-                    $names = ['open'];
-                    foreach ($names as $name) {
-                        shell_exec("command -v $name $argument; echo $?");
-                    }
-                }
-                function findWithNonWord() {
-                    $names = ['other program'];
-                    foreach ($names as $name) {
-                        shell_exec("command -v $name; echo $?");
-                    }
-                }
-                function openLink($url) {
-                    $browser = findBrowser();
-                    shell_exec("$browser $url");
-                }
-                PHP;
-            self::assertNotFalse(file_put_contents($project . '/src/Db.php', $source));
-            $command = 'security.process-command-construction';
-            $report  = $this->decodeJsonOutput($this->scan($project, 'json', [
-                '--include-rule=' . $command, '--include-rule=security.dangerous-function-call',
-            ]));
-            $findings = array_map($this->decodedJsonObject(...), $this->listAt($report, 'findings'));
-            self::assertSame([13, 19, 25, 30], array_column($findings, 'line'));
-            self::assertSame(array_fill(0, 4, $command), array_column($findings, 'ruleId'));
-        } finally {
-            $this->removeDir($project);
-        }
-    }
-
-    /**
-     * Checks two text audit rows and the reasons and kinds collected from SARIF results that contain a suppression.
+     * Checks a text audit row and the reasons and kinds collected from SARIF results that contain a suppression.
      *
      * @return void - Asserts selected text counts and the ordered SARIF suppression reasons.
      */
@@ -249,8 +95,7 @@ final class InlineSuppressionCliTest extends CliTestCase
 
         try {
             $text = $this->scan($project, 'text')->getOutput();
-            self::assertStringContainsString('inline[src/Db.php] security.sql-concatenation: 2 (' . InlineSuppressionFilter::INLINE_REASON . ')', $text);
-            self::assertStringContainsString('duplicate[src/Db.php] security.dangerous-function-call: 1 (' . InlineSuppressionFilter::DUPLICATE_REASON . ')', $text);
+            self::assertStringContainsString('inline[src/Db.php] security.error-suppression: 3 (' . InlineSuppressionFilter::INLINE_REASON . ')', $text);
 
             $sarif         = $this->decodeJsonOutput($this->scan($project, 'sarif'));
             $sarifRun      = $this->decodedJsonObject($this->listAt($sarif, 'runs')[0] ?? null);
@@ -267,7 +112,7 @@ final class InlineSuppressionCliTest extends CliTestCase
             }
 
             self::assertSame(
-                [...array_fill(0, 5, InlineSuppressionFilter::INLINE_REASON), InlineSuppressionFilter::DUPLICATE_REASON],
+                array_fill(0, 3, InlineSuppressionFilter::INLINE_REASON),
                 $justification,
             );
         } finally {
@@ -415,16 +260,16 @@ final class InlineSuppressionCliTest extends CliTestCase
      *
      * @param array<string, mixed> $report - Decoded JSON report.
      *
-     * @return list<string> - One entry per inline or duplicate row, in report order.
+     * @return list<string> - One entry per inline row, in report order.
      */
     private function section13cRows(array $report): array
     {
         $rows = [];
-        // Only the two section 13c sources are compared; built-in and configured rows belong to section 13a.
+        // Only the section 13c source gruff-php emits is compared; built-in and configured rows belong to section 13a.
         foreach ($this->listAt($report, 'suppressions') as $row) {
             $row = $this->decodedJsonObject($row);
-            // Compare the inline and duplicate rows without relying on configured sensitive-exclusion entries.
-            if (in_array($row['source'] ?? null, ['inline', 'duplicate'], true)) {
+            // Compare the inline rows without relying on configured sensitive-exclusion entries.
+            if (($row['source'] ?? null) === 'inline') {
                 $fields = [$row['index'] ?? null, $row['source'], $row['rule'] ?? null, $row['suppressed'] ?? null, $row['reason'] ?? null];
                 $rows[] = implode('|', array_map(static fn (mixed $field): string => is_scalar($field) ? (string)$field : '', $fields));
             }

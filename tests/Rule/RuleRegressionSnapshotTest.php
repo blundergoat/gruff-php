@@ -20,9 +20,6 @@ use GruffPhp\Rules\DeadCode\UnusedPrivateMethodRule;
 use GruffPhp\Rules\Docs\MissingReadmeRule;
 use GruffPhp\Rules\Docs\ParamCommentRule;
 use GruffPhp\Rules\RuleRegistry;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
-use GruffPhp\Rules\Security\SqlConcatenationRule;
-use GruffPhp\Rules\Security\UnsafeUnserializeRule;
 use GruffPhp\Rules\SensitiveData\DatabaseUrlPasswordRule;
 use GruffPhp\Rules\SensitiveData\PiiTestFixtureRule;
 use GruffPhp\Rules\Size\ClassLengthRule;
@@ -67,7 +64,9 @@ final class RuleRegressionSnapshotTest extends TestCase
 
 
 
-        self::assertCount(164, $units);
+        // 0.7.0 deletes Security/reflected-xss.php with security.reflected-xss (164 -> 163), then three Security
+        // fixtures and Config/security-disable-dangerous.yaml with the three opt-in security rules (163 -> 159).
+        self::assertCount(159, $units);
 
 
 
@@ -121,7 +120,11 @@ final class RuleRegressionSnapshotTest extends TestCase
         // 0.7.0 turns on security.debug-mode-enabled, security.disabled-ssl-verification and security.header-injection (+15, +6, +30)
         // and adds three security rules, each firing once in the new Security/transport-and-token-checks.php unit (+3 -> 2002).
         // The default-on silent-catch rule adds 16 findings to this fixture corpus.
-        self::assertCount(2018, $findings);
+        // 0.7.0 then deletes security.process-command-construction (-17), security.reflected-xss (-7) and
+        // security.timing-safe-comparison (-1), and the deleted Security/reflected-xss.php unit takes one
+        // naming.identifier-quality finding with it (-1 -> 1992). The three opt-in rules deleted next report nothing
+        // under the default config, but their deleted fixtures held 54 docs and naming findings (-54 -> 1938).
+        self::assertCount(1938, $findings);
 
 
 
@@ -137,8 +140,10 @@ final class RuleRegressionSnapshotTest extends TestCase
         //
         // 0.7.0 corrects TestDox titles and moves reflection findings to the access lines.
         // setAccessible(true) counts as an access, so three reflection findings anchor on that line, two lines earlier.
+        // The three deleted security rules drop their 25 findings and the deleted fixture's naming finding.
+        // The four fixtures deleted with the opt-in security rules then drop their 54 docs and naming findings.
         self::assertSame(
-            '180e14d68319f96db54e74e8a965c1d725d53f82b2850122a98f024abfcb2d78',
+            '179b89139e453f840505cff9b90c7bf22d7404682213d1681bf26b9497cedca5',
             hash('sha256', $json),
         );
     }
@@ -163,9 +168,6 @@ final class RuleRegressionSnapshotTest extends TestCase
                              UnusedPrivateMethodRule::ID,
                              MissingReadmeRule::ID,
                              ParamCommentRule::ID,
-                             DangerousFunctionCallRule::ID,
-                             SqlConcatenationRule::ID,
-                             UnsafeUnserializeRule::ID,
                              DatabaseUrlPasswordRule::ID,
                              PiiTestFixtureRule::ID,
                              ClassLengthRule::ID,

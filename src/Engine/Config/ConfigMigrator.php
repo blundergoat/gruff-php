@@ -25,7 +25,7 @@ final class ConfigMigrator
         . "Use your config path for the input, write the new file beside it, and retry analysis with `--config` pointing to the new file.";
 
     /**
-     * Verified rule IDs retired in ADR-006, ADR-014, ADR-018, ADR-023, ADR-026, ADR-027, ADR-034, and 0.6.0.
+     * Verified rule IDs retired in ADR-006, ADR-014, ADR-018, ADR-023, ADR-026, ADR-027, ADR-034, 0.6.0 and 0.7.0.
      * Kept explicit so migration strips known retired IDs without silently deleting a user's mistyped rule name.
      *
      * @var array<string, true>
@@ -54,13 +54,18 @@ final class ConfigMigrator
         'naming.negative-boolean' => true,
         'naming.parameter-type-name' => true,
         'naming.suffix-hungarian' => true,
+        'security.dangerous-function-call' => true,
         'security.dependency-composer-path' => true,
         'security.dependency-composer-unpinned' => true,
         'security.dependency-composer-vcs' => true,
         'security.github-actions-risky-workflow' => true,
         'security.insecure-random' => true,
         'security.path-traversal-file-access' => true,
+        'security.process-command-construction' => true,
+        'security.reflected-xss' => true,
         'security.sensitive-data-logging' => true,
+        'security.sql-concatenation' => true,
+        'security.unsafe-unserialize' => true,
         'security.variable-include' => true,
         'security.weak-crypto' => true,
         'sensitive-data.hardcoded-env-value' => true,

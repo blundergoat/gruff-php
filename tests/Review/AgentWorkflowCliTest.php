@@ -249,10 +249,10 @@ final class AgentWorkflowCliTest extends TestCase
             $this->runGit($repo, 'init');
             $this->runGit($repo, 'config', 'user.email', 'test@example.com');
             $this->runGit($repo, 'config', 'user.name', 'Gruff Test');
-            // security.dangerous-function-call emits no symbol, so this finding exercises the symbol-less identity.
+            // security.error-suppression emits no symbol, so this finding exercises the symbol-less identity.
             file_put_contents(
                 $repo . '/src/Sink.php',
-                "<?php\n\nfunction runSink(string \$code): mixed\n{\n    return eval(\$code);\n}\n",
+                "<?php\n\nfunction readSink(string \$path): string|false\n{\n    return @file_get_contents(\$path);\n}\n",
             );
             $this->runGit($repo, 'add', 'src/Sink.php');
             $this->runGit($repo, 'commit', '-m', 'base');
@@ -260,7 +260,7 @@ final class AgentWorkflowCliTest extends TestCase
             // Insert one line above the finding so its source line shifts without changing its durable identity.
             file_put_contents(
                 $repo . '/src/Sink.php',
-                "<?php\n\n// Unrelated line inserted above the finding.\nfunction runSink(string \$code): mixed\n{\n    return eval(\$code);\n}\n",
+                "<?php\n\n// Unrelated line inserted above the finding.\nfunction readSink(string \$path): string|false\n{\n    return @file_get_contents(\$path);\n}\n",
             );
 
             $process = new Process([
@@ -274,7 +274,7 @@ final class AgentWorkflowCliTest extends TestCase
                                        self::PROJECT_ROOT . '/tests/Fixtures/Config/enable-default-off-rules.yaml',
                                        '--no-baseline',
                                        '--diff-vs=HEAD',
-                                       '--include-rule=security.dangerous-function-call',
+                                       '--include-rule=security.error-suppression',
                                    ], $repo);
             $process->run();
 

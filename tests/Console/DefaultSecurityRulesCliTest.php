@@ -7,9 +7,9 @@ namespace GruffPhp\Tests\Console;
 use Symfony\Component\Process\Process;
 
 /**
- * Checks the security rules 0.7.0 turns on, and the three it adds, behave like any default-on rule from the command line.
+ * Checks three security rules 0.7.0 turns on, and the two it adds, behave like any default-on rule from the command line.
  * Default scans and the hook report them; baselines, the built-in test-path skip and rule exclusion remove them; no output
- * repeats the password written in a URL. Two older default-on rules that no measurement backs yet keep a firing and a quiet control.
+ * repeats the password written in a URL.
  */
 final class DefaultSecurityRulesCliTest extends CliTestCase
 {
@@ -21,7 +21,7 @@ final class DefaultSecurityRulesCliTest extends CliTestCase
     /**
      * Rule ids this test expects a default scan to report.
      *
-     * @var list<string> - The three rules turned on and the three added in 0.7.0.
+     * @var list<string> - Three of the rules turned on and the two added in 0.7.0.
      */
     private const NEW_DEFAULT_RULES = [
         'security.debug-mode-enabled',
@@ -29,7 +29,6 @@ final class DefaultSecurityRulesCliTest extends CliTestCase
         'security.header-injection',
         'security.jwt-verify-bypass',
         'security.plaintext-transport-literal',
-        'security.timing-safe-comparison',
     ];
 
     /**
@@ -68,31 +67,7 @@ final class DefaultSecurityRulesCliTest extends CliTestCase
     }
 
     /**
-     * Pins process-command-construction and reflected-xss as default-on, with one firing and one quiet control each.
-     * docs/rules.md lists both as insufficiently measured, so this keeps any change to their defaults or detection visible.
-     *
-     * @return void - Asserts each rule reports its unescaped line and not its escaped one.
-     */
-    public function testTwoInsufficientDefaultOnRulesKeepTheirBehaviour(): void
-    {
-        $project = $this->writeProject([
-            'src/Shell.php' => "<?php\nfunction run(string \$dir): void\n{\n    shell_exec('ls ' . \$dir);\n    shell_exec('ls ' . escapeshellarg(\$dir));\n}\n",
-            'src/View.php'  => "<?php\necho \$_GET['q'];\necho htmlspecialchars(\$_GET['q']);\n",
-        ]);
-
-        try {
-            $report = $this->decodeJsonOutput($this->gruff($project, ['analyse', '--format', 'json']));
-            self::assertSame(
-                ['src/Shell.php:4 security.process-command-construction', 'src/View.php:2 security.reflected-xss'],
-                $this->securityRows($report, ['security.process-command-construction', 'security.reflected-xss']),
-            );
-        } finally {
-            $this->removeDir($project);
-        }
-    }
-
-    /**
-     * Checks the six rules follow the built-in test-path skip, rule exclusion, baselines and redaction like any default-on rule.
+     * Checks the five rules follow the built-in test-path skip, rule exclusion, baselines and redaction like any default-on rule.
      *
      * @return void - Asserts one finding per rule, the skip rows, an excluded run, secret-free JSON, text and baseline, and an empty baselined run.
      */
@@ -139,7 +114,6 @@ final class DefaultSecurityRulesCliTest extends CliTestCase
             'src/Header.php'  => "<?php\nheader('Location: ' . \$_GET['next']);\n",
             'src/Token.php'   => "<?php\n\$claims = JWT::decode(\$_SERVER['HTTP_AUTHTOKEN'], 'k', false);\n",
             'src/Billing.php' => "<?php\nfopen('http://svc:" . self::URL_PASSWORD . "@billing.example.net:8443/charge', 'r');\n",
-            'src/Webhook.php' => "<?php\nfunction ok(string \$b, string \$g, string \$k): bool { return hash_hmac('sha256', \$b, \$k) === \$g; }\n",
         ];
     }
 

@@ -242,11 +242,6 @@ rules:
     # Test method naming consistency
     naming.test-naming-consistency:
         enabled: true
-    # Flags dynamic execution, built-in shell and evaluation patterns, and configured additive global function names.
-    security.dangerous-function-call:
-        enabled: true
-        options:
-            additionalFunctions: []
     # Forces PHP error display on via ini_set(display_errors, ...), leaking diagnostics in production.
     security.debug-mode-enabled:
         enabled: true
@@ -268,26 +263,14 @@ rules:
     # Wildcard Access-Control-Allow-Origin combined with Access-Control-Allow-Credentials: true.
     security.permissive-cors:
         enabled: true
-    # Process command construction
-    security.process-command-construction:
-        enabled: true
-    # Request-derived data echoed/printed without HTML escaping (reflected XSS).
-    security.reflected-xss:
-        enabled: true
     # Request-controlled URL
     security.request-controlled-url:
         enabled: true
     # Silent catch block
     security.silent-catch:
         enabled: true
-    # SQL string concatenation
-    security.sql-concatenation:
-        enabled: true
     # Unsafe archive extraction
     security.unsafe-archive-extraction:
-        enabled: true
-    # Unsafe unserialize usage
-    security.unsafe-unserialize:
         enabled: true
     # Unsafe XML loading
     security.unsafe-xml-loading:

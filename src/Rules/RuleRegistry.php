@@ -44,7 +44,6 @@ use GruffPhp\Rules\Naming\ConfusingNameRule;
 use GruffPhp\Rules\Naming\IdentifierQualityRule;
 use GruffPhp\Rules\Naming\ShortVariableRule;
 use GruffPhp\Rules\Naming\TestNamingConsistencyRule;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Security\DebugModeEnabledRule;
 use GruffPhp\Rules\Security\DependencyComposerScriptRule;
 use GruffPhp\Rules\Security\DisabledSslVerificationRule;
@@ -54,15 +53,10 @@ use GruffPhp\Rules\Security\HeaderInjectionRule;
 use GruffPhp\Rules\Security\JwtVerifyBypassRule;
 use GruffPhp\Rules\Security\PermissiveCorsRule;
 use GruffPhp\Rules\Security\PlaintextTransportLiteralRule;
-use GruffPhp\Rules\Security\ProcessCommandConstructionRule;
-use GruffPhp\Rules\Security\ReflectedXssRule;
 use GruffPhp\Rules\Security\RequestControlledUrlRule;
 use GruffPhp\Rules\Security\SilentCatchRule;
-use GruffPhp\Rules\Security\SqlConcatenationRule;
-use GruffPhp\Rules\Security\TimingSafeComparisonRule;
 use GruffPhp\Rules\Security\UnsafeArchiveExtractionRule;
 use GruffPhp\Rules\Security\UnsafeXmlLoadingRule;
-use GruffPhp\Rules\Security\UnsafeUnserializeRule;
 use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Size\SubstantiveLineCounter;
 use GruffPhp\Rules\SensitiveData\ApiKeyPatternRule;
@@ -257,7 +251,6 @@ final class RuleRegistry
     private static function securityRules(): array
     {
         return [
-            new DangerousFunctionCallRule(),
             new DebugModeEnabledRule(),
             new DependencyComposerScriptRule(),
             new DisabledSslVerificationRule(),
@@ -267,15 +260,10 @@ final class RuleRegistry
             new JwtVerifyBypassRule(),
             new PermissiveCorsRule(),
             new PlaintextTransportLiteralRule(),
-            new ProcessCommandConstructionRule(),
-            new ReflectedXssRule(),
             new RequestControlledUrlRule(),
             new SilentCatchRule(),
-            new SqlConcatenationRule(),
-            new TimingSafeComparisonRule(),
             new UnsafeArchiveExtractionRule(),
             new UnsafeXmlLoadingRule(),
-            new UnsafeUnserializeRule(),
         ];
     }
 

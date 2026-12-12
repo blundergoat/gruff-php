@@ -13,8 +13,8 @@ use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Output\Reporter\FailThreshold;
 use GruffPhp\Output\Reporter\FailThresholds;
 use GruffPhp\Rules\Docs\MissingPhpdocRule;
+use GruffPhp\Rules\Docs\RegexCommentRule;
 use GruffPhp\Rules\RuleRegistry;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Size\FileLengthRule;
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -199,19 +199,19 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
     /**
      * Verify loads a YAML block-list rule option as a string list.
      *
-     * @return void - Asserts additionalFunctions contains exactly the configured custom_runner entry.
+     * @return void - Asserts functionNames contains exactly the configured custom_match entry.
      */
     public function testLoadsYamlBlockListRuleOptions(): void
     {
         $path = $this->writeTempConfig(
-            "rules:\n    security.dangerous-function-call:\n        options:\n            additionalFunctions:\n                - 'custom_runner'\n",
+            "rules:\n    docs.regex-comment:\n        options:\n            functionNames:\n                - 'custom_match'\n",
             '.yaml',
         );
 
         $config   = (new ConfigLoader(dirname($path)))->load(basename($path), RuleRegistry::defaults());
-        $settings = $config->ruleSettings(DangerousFunctionCallRule::ID);
+        $settings = $config->ruleSettings(RegexCommentRule::ID);
 
-        self::assertSame(['custom_runner'], $settings->stringListOption('additionalFunctions'));
+        self::assertSame(['custom_match'], $settings->stringListOption('functionNames'));
     }
 
     /**

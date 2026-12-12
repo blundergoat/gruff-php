@@ -632,49 +632,6 @@ final class SecurityNodeHelper
         return null;
     }
 
-    /**
-     * Reports whether a node tree builds a string via concatenation or interpolation.
-     *
-     * @param Node $node - Node tree to inspect.
-     *
-     * @return bool - true when the tree builds a string with the period operator or interpolation, which may splice in untrusted data
-     */
-    public static function containsConcatOrInterpolation(Node $node): bool
-    {
-        $nodeFinder = new NodeFinder();
-
-        return $nodeFinder->findFirst($node, static function (Node $candidate): bool {
-
-                return $candidate instanceof Expr\BinaryOp\Concat
-                       || $candidate instanceof Scalar\Encapsed;
-            }) instanceof Node;
-    }
-
-    /**
-     * Lists the outermost concatenations and interpolated strings under a root, skipping any inside an opaque operand.
-     *
-     * @param Node                 $root     - Expression whose string constructions are wanted.
-     * @param callable(Node): bool $isOpaque - Identifies an operand whose descendants are excluded because it escapes its complete argument.
-     *
-     * @return list<Node> - Constructions whose parent is not itself a construction and that sit inside no opaque operand.
-     */
-    public static function outermostStringConstructions(Node $root, callable $isOpaque): array
-    {
-        return array_values((new NodeFinder())->find($root, static function (Node $candidate) use ($root, $isOpaque): bool {
-            if (!self::isStringConstruction($candidate) || self::isStringConstruction($candidate->getAttribute('parent'))) {
-                return false;
-            }
-            $node = $candidate;
-            // An escaper handles its argument as one value, so nested constructions are excluded from the root's inspection.
-            while ($node !== $root && ($node = $node->getAttribute('parent')) instanceof Node) {
-                if ($isOpaque($node)) {
-                    return false;
-                }
-            }
-
-            return true;
-        }));
-    }
 
     /**
      * Flattens concatenations in source order and expands interpolated strings into their immediate parts.
@@ -693,108 +650,10 @@ final class SecurityNodeHelper
         return $construction instanceof Scalar\InterpolatedString ? array_values($construction->parts) : [$construction];
     }
 
-    /**
-     * Proves that an expression yields a plain shell word from literals in the code.
-     *
-     * @param Expr $operand - Shell operand or assignment value.
-     * @return bool - True for a literal word or a full ternary whose two branches qualify.
-     */
-    public static function isPlainShellWordOrChoice(Expr $operand): bool
-    {
-        if ($operand instanceof Scalar\String_) {
-            // Accept a whole word with no whitespace, quotes or shell separators.
-            return preg_match('~\A[\w./:=+-]+\z~', $operand->value) === 1;
-        }
 
-        // Only the selected branch reaches the command.
-        return $operand instanceof Expr\Ternary && $operand->if !== null
-            && self::isPlainShellWordOrChoice($operand->if) && self::isPlainShellWordOrChoice($operand->else);
-    }
 
-    /**
-     * Reports whether a call sits between a node and its root expression, so the call can splice other values around it.
-     *
-     * @param Node $node - Node under the root.
-     * @param Node $root - Sink argument the walk stops at, itself included.
-     *
-     * @return bool - True when a function, method, static or constructor call is the node's ancestor up to the root.
-     */
-    public static function hasCallBetween(Node $node, Node $root): bool
-    {
-        while ($node !== $root && ($node = $node->getAttribute('parent')) instanceof Node) {
-            if ($node instanceof Expr\CallLike) {
-                return true;
-            }
-        }
 
-        return false;
-    }
 
-    /**
-     * Reports whether this heuristic finds an unmatched tracked quote before the next spliced value.
-     *
-     * @param string $text                        - Literal text spliced before the value.
-     * @param string $quotes                      - Quote characters to track, such as single and double quotes.
-     * @param bool   $isBackslashEscapeInSingle   - Whether this heuristic skips a backslash and its next character inside single quotes.
-     *
-     * @return bool - True when one of the quotes is still open at the end of the text.
-     */
-    public static function hasOpenQuote(string $text, string $quotes, bool $isBackslashEscapeInSingle): bool
-    {
-        $open   = null;
-        $length = strlen($text);
-        for ($index = 0; $index < $length; $index++) {
-            $character = $text[$index];
-            // Skip the next character after a backslash unless the heuristic treats it as literal inside single quotes.
-            if ($character === '\\' && ($open !== "'" || $isBackslashEscapeInSingle)) {
-                $index++;
-                continue;
-            }
-            if (str_contains($quotes, $character) && ($open === null || $open === $character)) {
-                $open = $open === null ? $character : null;
-            }
-        }
-
-        return $open !== null;
-    }
-
-    /**
-     * Reports whether a node is a concatenation or an interpolated string.
-     *
-     * @param mixed $node - Candidate node or parent attribute.
-     *
-     * @return bool - True for concatenations or interpolated strings, regardless of their quote syntax.
-     */
-    private static function isStringConstruction(mixed $node): bool
-    {
-        return $node instanceof Expr\BinaryOp\Concat || $node instanceof Scalar\InterpolatedString;
-    }
-
-    /**
-     * Reports whether a node is a literal string, for security-rule exemptions.
-     *
-     * @param Node $node - Node to inspect.
-     *
-     * @return bool - true when the node is a literal string scalar, so rules can exempt statically-trusted constant args
-     */
-    public static function isStringLiteral(Node $node): bool
-    {
-        return $node instanceof Scalar\String_;
-    }
-
-    /**
-     * Builds the display name used when reporting a function call.
-     *
-     * @param FuncCall $call - Function call node to describe.
-     *
-     * @return string - the resolved function name, or the label "dynamic function call" so findings never show an empty name
-     */
-    public static function functionNameForMessage(FuncCall $call): string
-    {
-        $name = self::globalFunctionName($call);
-
-        return $name ?? 'dynamic function call';
-    }
 
     /**
      * Resolves a method name to its lower-case string when statically known.

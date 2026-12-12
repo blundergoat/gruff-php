@@ -133,7 +133,7 @@ final readonly class SensitiveExclusionFilter
     /**
      * Reports whether the test-path skip covers a rule: every sensitive-data rule but the fixture-PII rule, and every security rule.
      *
-     * @param string $ruleId - Rule id of the finding, e.g. `security.dangerous-function-call`.
+     * @param string $ruleId - Rule id of the finding, e.g. `security.error-suppression`.
      *
      * @return bool - true when a finding of this rule on a test path is skipped and counted
      */

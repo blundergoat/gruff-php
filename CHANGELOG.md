@@ -6,7 +6,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Added
 
-- **Three new security rules, on by default** - `security.timing-safe-comparison` reports an HMAC, or a hash beside a secret-looking name such as `signature` or `password`, compared with `==`, `===`, `!=`, `!==`, `strcmp()` or `strcasecmp()` instead of `hash_equals()`. `security.jwt-verify-bypass` reports JWT decoding with signature verification turned off, and tokens parsed without verification that the same function uses beyond logging. `security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches cURL, a stream read such as `file_get_contents()`, or a Guzzle, Symfony or Laravel HTTP client. On Guzzle they report 3 findings, all from `security.timing-safe-comparison`; phpMyAdmin and Laravel's framework report none. Set `rules.<id>.enabled: false` to turn one off.
+- **Two new security rules, on by default** - `security.jwt-verify-bypass` reports JWT decoding with signature verification turned off, and tokens parsed without verification that the same function uses beyond logging. `security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches cURL, a stream read such as `file_get_contents()`, or a Guzzle, Symfony or Laravel HTTP client. Guzzle, phpMyAdmin and Laravel's framework report none of them. Set `rules.<id>.enabled: false` to turn one off.
 - Gruff suppression comments that name an unknown or retired rule ID now give a `suppression-unknown-rule` warning, including for files a previous scan cached and for each directive in a docblock. The run still passes; `hook --fail-on-diagnostics` exits `1` on it.
 
 ### Changed
@@ -23,28 +23,18 @@ Notable user-facing changes to `gruff-php` are listed here.
 ### Removed
 
 - **BREAKING:** Retired `security.dependency-composer-path` and `security.dependency-composer-vcs` after neither had an actionable finding in the release measurement. Run `gruff-php migrate-config --config .gruff-php.yaml --output .gruff-php.0.7.yaml` to remove the retired IDs.
+- **BREAKING:** Retired `security.process-command-construction` and `security.reflected-xss` because too many of their findings were wrong: the release measurement judged 23 of 41 and 20 of 34 of their findings right, below the 0.80 floor for security rules. Run the same `migrate-config` command to remove the retired IDs. With the command rule gone, an `exec` call no longer adds a `duplicate` row to `suppressions`.
+- **BREAKING:** Retired the opt-in `security.dangerous-function-call`, `security.sql-concatenation` and `security.unsafe-unserialize`: the release measurement judged only 9 of 29, 22 of 47 and 10 of 35 of their findings right. The same `migrate-config` command removes the IDs. gruff-php no longer reports `exec`-family calls, `eval`, SQL built from strings or `unserialize()` calls, and it no longer reads phpcs `WordPress.DB.PreparedSQL` or psalm `@psalm-suppress` comments.
 
 ### Fixes
 
-- The PHP shell rules accept fixed executable lookups over an unchanged list of literal names. Commands with caller-supplied arguments still report.
-- `security.timing-safe-comparison` gives an alternative when the runtime lacks `hash_equals()`.
-- `security.sql-concatenation` checks whether an inline integer cast can complete a line-comment marker in unquoted SQL.
-- `security.unsafe-unserialize` reports when a later array entry overrides `allowed_classes => false` or leaves the effective setting unknown.
-- The PHP shell rules accept version queries for executables selected from a fixed list of literal paths or names. Commands with caller-supplied arguments still report.
-- `security.reflected-xss` accepts read-only `$_SERVER['SERVER_SOFTWARE']` as server identification. Request header fields still report.
-- `security.reflected-xss` recognizes WordPress's global `esc_textarea()` as HTML escaping.
-- The two shell rules accept commands with inline choices of plain literal words. `security.reflected-xss` accepts the integer returned by the built-in `substr_count()`.
-- `security.sql-concatenation` accepts proven integer locals in query strings. Both shell rules accept fixed `kill` calls with proven integer arguments.
-- `security.reflected-xss` accepts the scalar result of `strtotime()`. `security.sql-concatenation` accepts quoted timestamps from `gmdate()` with a proven numeric format.
-- `security.sql-concatenation` accepts literal comma-separated placeholders in a prepared WordPress `IN` list.
-- `security.sql-concatenation` accepts unquoted `DROP` identifiers read from a verified local list of literal names.
 - In symbol scope, editing a method no longer reports findings on untouched class constants, properties or enum cases. Editing a multiline initializer selects its declaration. Names declared together share one scope.
 - When enabled, `dead-code.unused-private-method` recognizes private method calls through another object of the same class, including branch assignments, by-reference captures, and local PHPDoc import aliases.
 - PHP source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
 - Config errors for 0.5 severity maps and retired rule selections show the full command to migrate to a new YAML file.
 - Piped patches keep UTF-8 paths and source text intact. `analyse` and `hook` accept either `--diff -` or `--diff=-` and reject incomplete hunks. A refused diff leaves baseline resolution and score history untouched.
 - Line-based checks such as `naming.short-variable`, `security.silent-catch` and `docs.missing-param-tag`, and baseline declaration lookups, no longer split lines inside UTF-8 characters such as Cyrillic `х` or `Å`.
-- Private constants read by same-file traits stay live. The unused-constant rule skips classes that use traits it cannot resolve in the file. The reflected-XSS rule accepts scalar comparison results, ternaries that choose between literal values, and calls that resolve to built-in length or count functions.
+- Private constants read by same-file traits stay live. The unused-constant rule skips classes that use traits it cannot resolve in the file.
 - `test-quality.private-reflection` stays quiet for reflection metadata checks and points at the first access, such as `setAccessible(true)` or `getValue()`.
 - Short TestDox findings use PHPUnit's title casing and singular wording, and count the words of that title, so digits count as words and a snake_case name is not split at capital letters.
 - **A partial scan no longer reports unscanned baseline entries as resolved** - A scan of one file or folder used to count every reviewed finding in the files it did not read as resolved, so pruning the baseline after that scan dropped reviews that still applied. Only a whole-project scan, with no path or a path that resolves to the project root, now counts resolved findings; a scan such as `analyse src` reports 0 resolved. The baseline block's `staleEvaluation` reads `partial-scope` for such a scan; a diff scan keeps `not-evaluated-diff-scope`.
