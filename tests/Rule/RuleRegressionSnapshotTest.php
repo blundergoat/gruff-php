@@ -49,14 +49,22 @@ final class RuleRegressionSnapshotTest extends TestCase
     /** Project root used by fixture snapshot tests. */
     private const PROJECT_ROOT = __DIR__ . '/../..';
 
+    /** Saved hashes for the canonical findings in each fixture. */
+    private const FIXTURE_SNAPSHOT = __DIR__ . '/RuleRegressionSnapshot.hashes.json';
+
     /**
      * Verify the default rule registry keeps fixture findings stable.
      *
-     * @return void - Asserts the fixture-unit count, finding count and canonical payload hash.
+     * @return void - Checks the fixture and finding counts before saving any requested snapshot refresh.
      */
     public function testDefaultRuleRegistryFindingsStayStableAcrossFixtures(): void
     {
-        [$units, $findings, $json] = $this->analysePaths(['tests/Fixtures']);
+        [$units, $findings, $payload] = $this->analysePaths(['tests/Fixtures']);
+        $hashes = $this->fixtureHashes($units, $payload);
+        $update = getenv('GRUFF_UPDATE_RULE_SNAPSHOT') === '1';
+        if (!$update) {
+            $this->assertFixtureSnapshot($hashes);
+        }
 
 
 
@@ -126,26 +134,58 @@ final class RuleRegressionSnapshotTest extends TestCase
         // under the default config, but their deleted fixtures held 54 docs and naming findings (-54 -> 1938).
         self::assertCount(1938, $findings);
 
+        if ($update) {
+            $json = json_encode($hashes, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+            self::assertSame(strlen($json), file_put_contents(self::FIXTURE_SNAPSHOT, $json));
+        }
+    }
 
+    /**
+     * Hash the canonical findings for each fixture, including fixtures with zero findings.
+     *
+     * @param list<AnalysisUnit> $units - Parsed fixture units.
+     * @param list<FindingArray> $payload - Canonical findings in snapshot order.
+     *
+     * @return array<string, string> - SHA-256 hashes keyed by fixture path.
+     */
+    private function fixtureHashes(array $units, array $payload): array
+    {
+        $groups = [];
+        foreach ($units as $unit) {
+            $groups[$unit->file->displayPath] = [];
+        }
+        foreach ($payload as $row) {
+            self::assertArrayHasKey($row['file'], $groups, 'Finding did not resolve to a fixture.');
+            $groups[$row['file']][] = $row;
+        }
+        $hashes = array_map(static fn(array $rows): string => hash('sha256', json_encode($rows, JSON_THROW_ON_ERROR)), $groups);
+        ksort($hashes, SORT_STRING);
+        return $hashes;
+    }
 
-
-
-
-
-
-
-
-        // 0.6.0 PR #14 fix (2026-11-25): line-anchored @return detection in docs.missing-return-tag adds the missed
-        // ReturnDescriptionFixture::noReturnTagIsClean() finding (1947 -> 1948); unit count (163) is unchanged.
-        //
-        // 0.7.0 corrects TestDox titles and moves reflection findings to the access lines.
-        // setAccessible(true) counts as an access, so three reflection findings anchor on that line, two lines earlier.
-        // The three deleted security rules drop their 25 findings and the deleted fixture's naming finding.
-        // The four fixtures deleted with the opt-in security rules then drop their 54 docs and naming findings.
-        self::assertSame(
-            '179b89139e453f840505cff9b90c7bf22d7404682213d1681bf26b9497cedca5',
-            hash('sha256', $json),
-        );
+    /**
+     * Report every changed, missing or new fixture.
+     *
+     * @param array<string, string> $hashes - Current hashes keyed by fixture path.
+     *
+     * @return void - Fails the snapshot test when a fixture differs.
+     */
+    private function assertFixtureSnapshot(array $hashes): void
+    {
+        self::assertFileExists(self::FIXTURE_SNAPSHOT, 'Generate with GRUFF_UPDATE_RULE_SNAPSHOT=1.');
+        $expected = json_decode((string) file_get_contents(self::FIXTURE_SNAPSHOT), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($expected);
+        $differences = [];
+        foreach (array_unique([...array_keys($expected), ...array_keys($hashes)]) as $path) {
+            if (!isset($hashes[$path])) {
+                $differences[] = "missing $path";
+            } elseif (!isset($expected[$path])) {
+                $differences[] = "new $path";
+            } elseif ($hashes[$path] !== $expected[$path]) {
+                $differences[] = "changed $path";
+            }
+        }
+        self::assertSame([], $differences, "Fixture findings changed. Review before regenerating with GRUFF_UPDATE_RULE_SNAPSHOT=1.\n" . implode("\n", $differences));
     }
 
     /**
@@ -195,7 +235,7 @@ final class RuleRegressionSnapshotTest extends TestCase
      * @param AnalysisConfig|null $config      - Optional config override, or null to use default-registry config.
      * @param string              $projectRoot - Project root used to resolve fixture paths and rule context.
      *
-     * @return array{0: list<AnalysisUnit>, 1: list<Finding>, 2: string} - Parsed units, raw findings and canonical JSON, in that order.
+     * @return array{0: list<AnalysisUnit>, 1: list<Finding>, 2: list<FindingArray>} - Parsed units, raw findings and canonical rows, in that order.
      */
     private function analysePaths(
         array           $paths,
@@ -214,11 +254,9 @@ final class RuleRegressionSnapshotTest extends TestCase
             $config ?? AnalysisConfig::fromRegistry($registry),
         ));
         $payload = $this->canonicalFindingPayload($findings);
-        $json    = json_encode($payload, JSON_THROW_ON_ERROR);
-
         self::assertSame(count($files), count($units));
 
-        return [$units, $findings, $json];
+        return [$units, $findings, $payload];
     }
 
     /**
