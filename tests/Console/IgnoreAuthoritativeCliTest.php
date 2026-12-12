@@ -206,17 +206,43 @@ final class IgnoreAuthoritativeCliTest extends CliTestCase
     }
 
     /**
-     * Build a gruff-php subprocess rooted at the temporary fixture project.
+     * Verify check-ignore launched from a subdirectory reads the project's config, as analyse does from there.
+     *
+     * @return void - Asserts the path as typed is reported ignored by the project's legacy/** pattern, with exit 0.
+     * @throws JsonException - If the command's stdout cannot be decoded as JSON.
+     */
+    public function testCheckIgnoreFromSubdirectoryReadsProjectConfig(): void
+    {
+        $checkIgnore = $this->runGruff(['check-ignore', '--format', 'json', 'Bad.php'], 'legacy');
+        $checkIgnore->run();
+        self::assertSame(
+            [['path' => 'Bad.php', 'ignored' => true, 'source' => 'config', 'pattern' => 'legacy/**']],
+            $this->decodeJsonList($checkIgnore),
+        );
+        self::assertSame(0, $checkIgnore->getExitCode());
+
+        $planned = $this->runGruff(['check-ignore', '--format', 'json', 'Planned.php'], 'legacy');
+        $planned->run();
+        self::assertSame(
+            [['path' => 'Planned.php', 'ignored' => true, 'source' => 'config', 'pattern' => 'legacy/**']],
+            $this->decodeJsonList($planned),
+        );
+        self::assertSame(0, $planned->getExitCode());
+    }
+
+    /**
+     * Build a gruff-php subprocess launched in the temporary fixture project or one of its subdirectories.
      *
      * @param list<string> $args - CLI arguments passed after the binary.
+     * @param string       $subdirectory - Project-relative directory to launch from; empty launches from the project root.
      *
      * @return Process - configured but not yet started, so the caller decides when and how it runs
      */
-    private function runGruff(array $args): Process
+    private function runGruff(array $args, string $subdirectory = ''): Process
     {
         return new Process(
             array_merge([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php'], $args),
-            $this->project,
+            $subdirectory === '' ? $this->project : $this->project . '/' . $subdirectory,
         );
     }
 

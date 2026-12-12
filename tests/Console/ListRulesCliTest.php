@@ -6,7 +6,6 @@ namespace GruffPhp\Tests\Console;
 
 use GruffPhp\Cli\Application;
 use GruffPhp\Rules\Docs\MissingPropertyPhpdocRule;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
@@ -185,8 +184,9 @@ final class ListRulesCliTest extends CliTestCase
 
         self::assertSame(0, $exitCode, $process->getErrorOutput());
 
-        self::assertCount(83, $rules);
-        self::assertCount(42, $mediumOrLowRules);
+        // 0.7.0 deletes six medium-confidence security rules (84 -> 78, 43 -> 37).
+        self::assertCount(78, $rules);
+        self::assertCount(37, $mediumOrLowRules);
         self::assertSame([], $withoutGuidance);
         self::assertSame([], $blankGuidance);
         self::assertNotEmpty($shapelessRules);
@@ -236,9 +236,9 @@ final class ListRulesCliTest extends CliTestCase
     }
 
     /**
-     * Verify requested rule detail JSON preserves toggle and additive option contracts.
+     * Verify requested rule detail JSON preserves a toggle option contract.
      *
-     * @return void - Asserts selected rule IDs, default options and exact option descriptions in detail JSON.
+     * @return void - Asserts the rule ID, default options and exact option description in detail JSON.
      */
     public function testRequestedRuleDetailsExposeDocumentedOptionContracts(): void
     {
@@ -247,12 +247,6 @@ final class ListRulesCliTest extends CliTestCase
                 'options' => ['acceptLineComments' => false],
                 'optionDescriptions' => [
                     'acceptLineComments' => 'When true, a physically attached // or # comment with meaning beyond the property name satisfies the rule.',
-                ],
-            ],
-            DangerousFunctionCallRule::ID => [
-                'options' => ['additionalFunctions' => []],
-                'optionDescriptions' => [
-                    'additionalFunctions' => 'Global function names added to the non-removable built-in execution list; matching is case-insensitive.',
                 ],
             ],
         ];

@@ -1,6 +1,6 @@
 ---
 category: setup
-last_reviewed: 2026-11-28
+last_reviewed: 2026-12-04
 ---
 
 # Setup Footguns
@@ -9,17 +9,17 @@ last_reviewed: 2026-11-28
 
 **Status:** active | **Created:** 2026-05-24 | **Evidence:** OBSERVED
 
-`bin/gruff-php` (search: `$GLOBALS['_composer_autoload_path']`) must prefer Composer's generated bin-proxy autoload path when run from an installed project's `vendor/bin/gruff-php`. A package-local bootstrap such as `__DIR__ . '/../vendor/autoload.php'` works in this checkout, but fails after `composer require --dev blundergoat/gruff-php` because installed dependencies do not carry their own nested `vendor/autoload.php`.
+`bin/gruff-php` (search: `$GLOBALS['_composer_autoload_path']`) must prefer Composer's generated bin-proxy autoload path when run through Composer's bin proxy in an installed project. A package-local bootstrap such as `__DIR__ . '/../vendor/autoload.php'` works in this checkout, but fails after `composer require --dev blundergoat/gruff-php` because installed dependencies do not carry their own nested Composer autoloader.
 
-**Evidence:** External install reproduction in `/home/devgoat/projects/strands-php-client`: `vendor/bin/gruff-php init` from package `v0.1.2` failed opening `vendor/blundergoat/gruff-php/bin/../vendor/autoload.php`. Composer's generated proxy at `/home/devgoat/projects/strands-php-client/vendor/bin/gruff-php` sets `$GLOBALS['_composer_autoload_path']` before including the package bin. The regression test the prevention asks for now exists: `tests/Console/ListRulesCliTest.php` (search: `testInstalledVendorBinProxyUsesConsumerAutoloader`) installs the package into a temporary consumer project and runs `vendor/bin/gruff-php init`. It passed on 2026-10-03.
+**Evidence:** External install reproduction in the strands-php-client consumer project: running `gruff-php init` through Composer's bin proxy from package `v0.1.2` failed opening `vendor/blundergoat/gruff-php/bin/../vendor/autoload.php`. Composer's generated proxy in that project sets `$GLOBALS['_composer_autoload_path']` before including the package bin. The regression test the prevention asks for now exists: `tests/Console/ListRulesCliTest.php` (search: `testInstalledVendorBinProxyUsesConsumerAutoloader`) installs the package into a temporary consumer project and runs `gruff-php init` through Composer's bin proxy. It passed on 2026-10-03.
 
-**Prevention:** CLI package bins need a regression test that installs the package into a consumer project and executes `vendor/bin/<tool>`, not only `php bin/<tool>` inside the source checkout. Keep the source-checkout fallback for direct development, but make the Composer proxy autoload path the first candidate.
+**Prevention:** CLI package bins need a regression test that installs the package into a consumer project and executes the tool through Composer's bin proxy, not only `php bin/<tool>` inside the source checkout. Keep the source-checkout fallback for direct development, but make the Composer proxy autoload path the first candidate.
 
 ## Footgun: Consumer install tests can resolve newer dependency majors than the source checkout
 
 **Status:** active | **Created:** 2026-05-24 | **Evidence:** OBSERVED
 
-`composer.json` (search: `"symfony/console": "^6.4 || ^7.0 || ^8.0"`) allows Symfony Console 8 on PHP 8.4, while the source checkout lockfile on PHP 8.3 currently installs Symfony Console 7. `src/Cli/Application.php` previously called the 7.4-deprecated `$this->add(...)` API, which passed all local source-checkout tests but failed in PR #5's PHP 8.4 consumer-install regression after Composer resolved `symfony/console v8.0.11`: `GruffPhp\Console\Application::add()` was undefined during `vendor/bin/gruff-php init`.
+`composer.json` (search: `"symfony/console": "^6.4 || ^7.0 || ^8.0"`) allows Symfony Console 8 on PHP 8.4, while the source checkout lockfile on PHP 8.3 currently installs Symfony Console 7. `src/Cli/Application.php` previously called the 7.4-deprecated `$this->add(...)` API, which passed all local source-checkout tests but failed in PR #5's PHP 8.4 consumer-install regression after Composer resolved `symfony/console v8.0.11`: `GruffPhp\Console\Application::add()` was undefined when the consumer project ran `gruff-php init` through Composer's bin proxy.
 
 **Evidence:** `src/Cli/Application.php` (search: `addCommands`) now uses the cross-version registration API; `tests/Console/ListRulesCliTest.php` (search: `testInstalledVendorBinProxyUsesConsumerAutoloader`) exercises a consumer install path, but local PHP 8.3 resolution alone does not prove the Symfony 8 path. GitHub Actions run `26359298476` on PR #5 showed the PHP 8.4 failure while PHP 8.3 passed the same PHPUnit test.
 
@@ -43,7 +43,7 @@ last_reviewed: 2026-11-28
 **Decision changed:** Whether a goat-flow upgrade needs a manual check of `.claude/settings.json` before it is accepted.
 **Trigger phase:** VERIFY
 
-`goat-flow install` replaces the `Read(**/.env*)` and `Edit(**/.env*)` deny rules with eight named variants so `.env.example` stays readable. The rewrite lives in `node_modules/@blundergoat/goat-flow/dist/cli/install-command.js` (search: `rule === "Read(**/.env*)"`) and the variant list in `node_modules/@blundergoat/goat-flow/dist/cli/installer/claude-permissions.js` (search: `ENV_DENY_EXPANSIONS`). After the rewrite, other variants such as `.env.backup` or `.env.prod` are open to Claude's Read and Edit tools, because the Bash deny hook covers only shell commands. This project added both catch-alls back by hand after earlier upgrades removed them: `Read` in `bafe1f7` and `Edit` in `cc89c13`.
+`goat-flow install` replaces the `Read(**/.env*)` and `Edit(**/.env*)` deny rules with eight named variants so `.env.example` stays readable. The rewrite lives in goat-flow's install command (`rule === "Read(**/.env*)"`) and the variant list in its permissions installer (`ENV_DENY_EXPANSIONS`). After the rewrite, other variants such as `.env.backup` or `.env.prod` are open to Claude's Read and Edit tools, because the Bash deny hook covers only shell commands. This project added both catch-alls back by hand after earlier upgrades removed them: `Read` in `bafe1f7` and `Edit` in `cc89c13`; see `.claude/settings.json` (search: `Edit(**/.env*)`).
 
 **Evidence:** Measured 2026-10-03 during the 1.17.0 upgrade. The install output listed every retired rule it removed, including `Bash(*sudo *)` and `Read(**/secrets/**)`, but printed nothing about the two `.env*` rules. `git diff .claude/settings.json` showed both gone, and they were restored by hand after the install. `.codex/config.toml` never carried a catch-all, so the Codex profile was unaffected. The trap recurred in the 1.18.0 upgrade: commit `a25ff4e` removed both catch-alls again, and they stayed missing until they were restored on 2026-11-23 during the 1.19.0 upgrade. That upgrade cannot show whether 1.19.0 still drops them, because they were already absent when it ran, but 1.19.0's `install-command.js` still carries the rewrite.
 
@@ -69,6 +69,19 @@ last_reviewed: 2026-11-28
 
 **Evidence:** Measured 2026-11-28 while preparing 0.6.0, with the drift gate passing throughout. The preset example in `docs/gruff-cli-agent-instructions.md` (search: `your override on top of the preset`) set `threshold` without `severity`, so every copy exited `2` with `Config key "rules.complexity.cognitive.severity" must be "advisory", "warning", or "error".` (`src/Engine/Config/RuleConfigApplier.php`, search: `private function severityThreshold`). The baseline step in `UPGRADING.md` (search: `A 0.5 config no longer loads`) and three other docs ran `analyse --migrate-baseline` while the 0.5 config was still in place, which exits `2` with `Config key "schemaVersion" is required.` Both examples were fixed only after they were run.
 
+## Footgun: An Unreleased CHANGELOG heading fails preflight until the version is a dev build
+
+**Status:** active | **Created:** 2026-12-04 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Before adding the first entry for the next release to `CHANGELOG.md`, check `Application::VERSION`; if it is a release version, the new heading needs a matching `-dev` bump from `scripts/bump-version.sh`.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+The version-consistency step in `scripts/preflight-checks.sh` (search: `does not match CHANGELOG top version`) compares the base of `Application::VERSION` with the top `CHANGELOG.md` heading. A release version also needs that heading dated (search: `requires a dated CHANGELOG heading`).
+
+On 2026-12-04, with `Application::VERSION` at `0.6.0`, adding `## 0.6.1 - Unreleased` for a fix failed preflight with `Application::VERSION base 0.6.0 does not match CHANGELOG top version 0.6.1`. `composer check` and `composer test` both passed, so only preflight catches it. The same week, the gates of gruff-go, gruff-py, gruff-rs and gruff-ts all passed with an undated unreleased heading at 0.6.0, so a fix that lands in every port trips only gruff-php.
+
+After `scripts/bump-version.sh 0.7.0-dev`, verify with plain `bash scripts/preflight-checks.sh`. The script's printed next step, `--release-version 0.7.0-dev`, always fails on a dev version (`release version must look like X.Y.Z`), because that flag is the pre-tag check.
+
 ## Resolved Entries
 
 ## Footgun: `goat-flow hooks sync` reverts this repo's local hook fixes; the failing drift audit is not a repair prompt
@@ -93,7 +106,7 @@ Both fixes were inert in this checkout under 1.18.0. `php bin/gruff-php hook --c
 
 goat-flow 1.14.0's `audit --check-content` ran `code-map-dashboard-view-drift` on any project with `.goat-flow/code-map.md`. With no `src/dashboard/views/*.html` on disk, the check fell back to goat-flow's own manifest view list, so a consumer code map had to carry a line listing goat-flow's dashboard view names. This project kept that line on the `node_modules/` entry of its code map.
 
-**Resolution:** goat-flow 1.17.0 treats the selected project's files as the only view authority (`node_modules/@blundergoat/goat-flow/dist/cli/audit/check-factual-semantic-drift.js`, search: `an explicit inventory must match target files exactly`). After the upgrade, the workaround line itself failed `audit --check-content` with `code-map-dashboard-view-drift`. The line was removed on 2026-10-03; with no claim and no view files, the check sees absence on both sides.
+**Resolution:** goat-flow 1.17.0 treats the selected project's files as the only view authority (goat-flow's factual semantic drift audit: `an explicit inventory must match target files exactly`). After the upgrade, the workaround line itself failed `audit --check-content` with `code-map-dashboard-view-drift`. The line was removed on 2026-10-03; with no claim and no view files, the check sees absence on both sides.
 
 **Prevention:** Do not add a dashboard-views inventory back to `.goat-flow/code-map.md`; this project has no `src/dashboard/views/`, so any listed view fails the content audit. Before adding a workaround for an upstream check, re-read the checker source in the installed goat-flow version, and re-check the workaround after each upgrade.
 
@@ -103,7 +116,7 @@ goat-flow 1.14.0's `audit --check-content` ran `code-map-dashboard-view-drift` o
 
 `composer.json` (search: `"optimize-autoloader"`) previously also set `config.classmap-authoritative: true`, which disables the PSR-4 filesystem fallback in the generated autoloader. A newly created `src/` class (e.g. a new Rule) was then invisible to `bin/gruff-php` and `RuleRegistry::defaults()` (search: `RuleRegistry`) until `composer dump-autoload` regenerated the classmap — symptom: `Class "...Rule" not found`, or a new rule silently missing from `list-rules`. The flag only ever affected this repo's own dev install (a consumer's root config governs their autoloader optimisation), so it bought nothing here.
 
-**Resolution:** Removed `classmap-authoritative` from `composer.json` (kept `optimize-autoloader: true`). Verified the regenerated autoloader reports `isClassMapAuthoritative()` false and that a class created after a dump — absent from `vendor/composer/autoload_classmap.php` — still resolves via `class_exists()`.
+**Resolution:** Removed `classmap-authoritative` from `composer.json` (kept `optimize-autoloader: true`). Verified the regenerated autoloader reports `isClassMapAuthoritative()` false and that a class created after a dump — absent from Composer's generated class map — still resolves via `class_exists()`.
 
 **Prevention:** Do not re-add `classmap-authoritative: true` to `composer.json`; it reinstates the invisible-new-class trap. `optimize-autoloader: true` is safe — it builds the fast classmap without disabling the PSR-4 fallback.
 

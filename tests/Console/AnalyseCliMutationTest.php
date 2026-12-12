@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Tests\Console;
 
+use GruffPhp\Cli\Command\AnalyseCommandSetupBuilder;
 use JsonException;
 use Symfony\Component\Process\Process;
 
@@ -14,6 +15,35 @@ use Symfony\Component\Process\Process;
  */
 final class AnalyseCliMutationTest extends CliTestCase
 {
+    /**
+     * Keeps a launch project's policy for nested packages and refuses executable discovery in an external package.
+     *
+     * @return void - Verifies both selected roots and the external mutation run's usage diagnostic.
+     */
+    public function testNestedAndExternalPackageAuthority(): void
+    {
+        $workspace = $this->tempDir();
+        $project = $workspace . '/outer';
+        $package = $project . '/child';
+        self::assertTrue(mkdir($package, 0777, true));
+
+        try {
+            file_put_contents($project . '/composer.json', '{}');
+            file_put_contents($package . '/composer.json', '{}');
+            file_put_contents($package . '/unit.php', "<?php\necho 1;\n");
+            self::assertSame($project, AnalyseCommandSetupBuilder::projectRootFromTargets($project, ['child/unit.php']));
+            self::assertSame($package, AnalyseCommandSetupBuilder::projectRootFromTargets($package, ['unit.php']));
+            $run = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', 'outer/child',
+                '--no-config', '--no-cache', '--format', 'json', '--infection-run', '--infection-bin', './absent',
+                '--infection-report', 'mutation.json'], $workspace);
+            $run->run();
+            self::assertSame(2, $run->getExitCode());
+            self::assertStringContainsString('Start Infection from the selected project', $run->getOutput());
+        } finally {
+            $this->removeDir($workspace);
+        }
+    }
+
     /**
      * Verify analyse command ingests infection report in JSON.
      *

@@ -8,6 +8,7 @@ use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Engine\Source\SourceDiscovery;
 use GruffPhp\Engine\Source\SourceDiscoveryResult;
+use GruffPhp\Rules\RuleRegistry;
 
 /**
  * Discovers requested source files and records missing-path diagnostics for an analysis run.
@@ -16,6 +17,15 @@ use GruffPhp\Engine\Source\SourceDiscoveryResult;
  */
 final readonly class AnalysisSourceLoader
 {
+    /**
+     * Keeps the rule catalogue that parsing uses to check rule IDs in suppression comments.
+     *
+     * @param RuleRegistry|null $registry - Known rule IDs; null when loading a branch-review base snapshot or other comparison sources.
+     */
+    public function __construct(private ?RuleRegistry $registry = null)
+    {
+    }
+
     /**
      * Loads discovered files as analysis units, retaining each unit and its diagnostics for batch analysis.
      *
@@ -35,7 +45,7 @@ final readonly class AnalysisSourceLoader
         ?array $deepScanBudget = null,
     ): AnalysisSourceSet {
         $discoveryResult = (new SourceDiscovery($projectRoot))->discover($paths, $shouldIncludeIgnored, $ignoredPathPatterns);
-        $phpFileParser   = new PhpFileParser();
+        $phpFileParser   = new PhpFileParser(registry: $this->registry);
         $diagnostics     = $this->missingPathDiagnostics($discoveryResult);
         $analysisUnits   = [];
 

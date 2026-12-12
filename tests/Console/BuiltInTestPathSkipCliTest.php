@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Tests\Console;
 
+use GruffPhp\Engine\Analysis\SensitiveExclusionFilter;
 use Symfony\Component\Process\Process;
 
 /**
@@ -13,6 +14,19 @@ use Symfony\Component\Process\Process;
  */
 final class BuiltInTestPathSkipCliTest extends CliTestCase
 {
+    /**
+     * Checks that every port's test-file names apply here too, including the `.mts` and `.cts` scripts gruff-ts analyses.
+     *
+     * @return void - Asserts the classification of each sample path.
+     */
+    public function testTheTestFileNamesMatchTheFamilyList(): void
+    {
+        $paths = ['web/login.spec.mts' => true, 'web/keys.test.cts' => true, 'LoginTest.php' => true, 'web/login.mts' => false, 'web/login.spec.vue' => false];
+        foreach ($paths as $path => $expected) {
+            self::assertSame($expected, SensitiveExclusionFilter::isBuiltInTestPath($path), $path);
+        }
+    }
+
     /**
      * Checks which fixture paths retain the sample-key finding and which receive built-in audit rows.
      * The rows must identify the skipped paths and rule in the expected index order.
@@ -53,7 +67,7 @@ final class BuiltInTestPathSkipCliTest extends CliTestCase
     public function testTheTestPathClassSkipsSecurityFindingsAndCountsThem(): void
     {
         $project = sys_get_temp_dir() . '/gruff-test-path-security-' . bin2hex(random_bytes(6));
-        $source  = "<?php\n\nfunction run(string \$arg): string\n{\n    return (string)shell_exec('sh -c ' . \$arg);\n}\n";
+        $source  = "<?php\n\nfunction run(string \$arg): string\n{\n    return (string)@file_get_contents(\$arg);\n}\n";
         $this->writeProjectFiles($project, [
             'src/Runner.php'         => $source,
             'tests/RunnerTest.php'   => $source,
@@ -67,8 +81,8 @@ final class BuiltInTestPathSkipCliTest extends CliTestCase
                 static fn(string $rule): bool => str_starts_with($rule, 'security.'),
             ));
 
-            // This checks the section 13c rule's presence; it does not assert that the call produces only one finding.
-            self::assertContains('security.process-command-construction', $this->rulesFor($report, 'src/Runner.php'));
+            // The production file must report a default-on security rule, so the empty test-path rows below mean the skip removed it.
+            self::assertContains('security.error-suppression', $this->rulesFor($report, 'src/Runner.php'));
             self::assertSame([], $securityRulesFor('tests/RunnerTest.php'));
             self::assertSame([], $securityRulesFor('examples/run_demo.php'));
 

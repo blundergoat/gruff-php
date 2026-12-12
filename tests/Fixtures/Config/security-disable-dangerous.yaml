@@ -1,4 +1,0 @@
-schemaVersion: gruff-php.config.v0.1
-rules:
-    security.dangerous-function-call:
-        enabled: false

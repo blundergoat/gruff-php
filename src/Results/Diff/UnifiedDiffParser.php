@@ -6,8 +6,11 @@ namespace GruffPhp\Results\Diff;
 
 /**
  * Parses unified diff text into changed paths and new-side line ranges for diff-scoped analysis.
- * File and rename headers register paths; additions and delete-only hunk anchors contribute ranges.
+ *
+ * Text headers, renames, copies, empty additions and permission-only changes register paths. Added lines and deletion anchors supply ranges.
  * Whole-file deletions keep the old path with an empty range list.
+ *
+ * With `--diff=-`, incomplete hunks and unfinished file sections are refused before they can select the wrong lines.
  *
  * The resulting scope describes patch locations rather than when findings were introduced.
  */
@@ -27,14 +30,31 @@ final readonly class UnifiedDiffParser
         $changedLines = [];
         $currentFile  = null;
         $oldFile      = null;
+        $gitHeader    = '';
         $currentNewLine = null;
         $isCurrentFileDeleted = false;
 
-        // Walk the patch line by line, splitting on any newline convention; an unsplittable diff walks
-        // nothing and an empty one walks a single empty line - either way the changed set comes out empty, as a clean run should show.
-        foreach (preg_split('/\R/', $diff) ?: [] as $line) {
+        // Read file headers and source lines separately so a change such as an added line starting with +++ keeps its actual line number.
+        foreach ($this->patchLines($diff, false) as [$line, $inHunk]) {
+            // Within a hunk, even a header-shaped line is source content.
+            if ($inHunk) {
+                $this->consumeHunkBodyLine($line, $currentFile, $currentNewLine, $changedLines);
+                continue;
+            }
+            // A permission-only change or empty new file has no +++ header. Git's file header identifies the destination.
+            if (str_starts_with($line, 'diff --git ')) {
+                $gitHeader = $line;
+                continue;
+            }
+            // Both names match for a chmod or addition. Matching them together preserves spaces and directory names containing " b/".
+            if ((str_starts_with($line, 'new mode ') || str_starts_with($line, 'new file mode '))
+                && preg_match('~^diff --git ("?)a/(.+)\1 \1b/\2\1$~D', $gitHeader, $path) === 1) {
+                $this->appendChangedFile($this->normaliseHeaderPath($path[1] . $path[2] . $path[1]), $changedFiles, $changedLines);
+                continue;
+            }
             // A `--- ` line opens a file's diff; note its old path in case the new side turns out to be a deletion.
             if ($this->hasConsumedOldFileHeader($line, $oldFile, $currentNewLine, $isCurrentFileDeleted)) {
+                $gitHeader = '';
                 continue;
             }
 
@@ -51,8 +71,8 @@ final readonly class UnifiedDiffParser
                 continue;
             }
 
-            // A pure rename carries no hunks, so catch its `rename from`/`rename to` lines to still mark the file touched.
-            if ($this->hasConsumedRenameHeader($line, $changedFiles, $changedLines)) {
+            // An unchanged file can enter the project through a move or copy without a text hunk.
+            if ($this->hasConsumedRenameOrCopyHeader($line, $changedFiles, $changedLines)) {
                 continue;
             }
 
@@ -67,8 +87,7 @@ final readonly class UnifiedDiffParser
                 continue;
             }
 
-            // No header matched, so this is a hunk body line: an addition, deletion, or context line to account for.
-            $this->consumeHunkBodyLine($line, $currentFile, $currentNewLine, $changedLines);
+
         }
 
         // Sort the files and their range buckets so the changed set is stable run to run and diff-friendly in reports.
@@ -79,6 +98,182 @@ final readonly class UnifiedDiffParser
             'files' => $changedFiles,
             'lines' => $changedLines,
         ];
+    }
+
+    /**
+     * Refuses non-empty stdin text that records no change, so an upstream error message piped into `--diff=-` cannot pass as a clean patch.
+     *
+     * A hunk header after a `---`/`+++` file pair counts as a change.
+     * So does a Git metadata line such as `rename to` after a `diff --git` header, which keeps a rename-only patch valid.
+     *
+     * @param string $diff - Patch text read from stdin.
+     *
+     * @return void - An empty pipe is a clean diff. Non-empty input must describe a complete change in every file section.
+     *
+     * @throws DiffException - When the pipe contains an incomplete file section, inconsistent hunk lines, or non-empty text with no change.
+     */
+    public function assertStdinPatch(string $diff): void
+    {
+        // A clean `git diff` prints nothing, so an empty pipe means there is no change to check.
+        // The character list leaves NUL out, so NUL bytes alone are refused rather than read as an empty patch.
+        if (trim($diff, " \t\n\r\v\f") === '') {
+            return;
+        }
+
+        $hasGitHeader = $hasFilePair = $hasChange = $needsChange = false;
+        $awaitingNewPath = false;
+        // Verify each file section before a hook or analysis command accepts the piped patch.
+        foreach ($this->patchLines($diff, true) as [$line, $inHunk]) {
+            // Body line counts have already been checked. Only headers can start the next file.
+            if ($inHunk) {
+                continue;
+            }
+            // The old path alone cannot identify which file a changed line belongs to.
+            if ($awaitingNewPath) {
+                // A missing or blank new path makes this section unusable. Git names deletions with /dev/null.
+                if (!str_starts_with($line, '+++ ') || trim(substr($line, 4)) === '') {
+                    throw $this->invalidPatch();
+                }
+                $hasFilePair = true;
+                $awaitingNewPath = false;
+            } elseif (str_starts_with($line, '+++ ')) {
+                // An unpaired new path cannot reuse a previous file's header to select different source.
+                throw $this->invalidPatch();
+            } elseif (str_starts_with($line, 'diff --git ')) {
+                // A later file cannot complete the unfinished change in the previous section.
+                if ($needsChange) {
+                    throw $this->invalidPatch();
+                }
+                $hasGitHeader = $needsChange = true;
+                $hasFilePair = false;
+            } elseif (str_starts_with($line, '--- ')) {
+                // Reject a blank old path or an earlier header pair with no change.
+                if (($needsChange && $hasFilePair) || trim(substr($line, 4)) === '') {
+                    throw $this->invalidPatch();
+                }
+                $awaitingNewPath = $needsChange = true;
+                // Text headers end the metadata section. Only a complete pair and hunk can finish this file.
+                $hasGitHeader = false;
+                $hasFilePair = false;
+            } elseif (str_starts_with($line, '@@')) {
+                // A line range without a pair of file headers has no target.
+                if (!$hasFilePair) {
+                    throw $this->invalidPatch();
+                }
+                $hasChange = true;
+                $needsChange = false;
+            } elseif ($hasGitHeader && $this->isGitMetadataChange($line)) {
+                $hasChange = true;
+                $needsChange = false;
+            }
+        }
+        // A valid first change cannot make a truncated final section usable.
+        if (!$hasChange || $needsChange) {
+            throw $this->invalidPatch();
+        }
+    }
+
+    /**
+     * Distinguish header lines from hunk content, including added or deleted text that looks like a file header.
+     *
+     * @param string $diff   - Unified patch supplied by Git or stdin. An empty string selects no changes.
+     * @param bool   $strict - Refuse truncated or inconsistent hunks supplied through stdin.
+     * @return \Generator<int, array{string, bool}> - Each line and whether it belongs to a hunk. An empty patch yields no lines.
+     */
+    private function patchLines(string $diff, bool $strict): \Generator
+    {
+        $oldLinesRemaining = $newLinesRemaining = 0;
+        $afterHunk         = false;
+        $lines             = preg_split('/\r?\n/', $diff) ?: [];
+        // A final line terminator ends the preceding record. An actual blank context line occupies a separate record.
+        if (end($lines) === '') {
+            array_pop($lines);
+        }
+        // The advertised line counts distinguish changed source from the next file header.
+        foreach ($lines as $line) {
+            // Git’s end-of-file marker describes the preceding line and consumes no source line.
+            if ($line === '\\ No newline at end of file') {
+                continue;
+            }
+            $prefix = $line[0] ?? '';
+            // Until both sides are complete, the next record belongs to this hunk.
+            if (max($oldLinesRemaining, $newLinesRemaining) > 0) {
+                // A valid body line keeps its source position even when it resembles a patch header.
+                if ($this->consumeHunkCounts($line, $oldLinesRemaining, $newLinesRemaining)) {
+                    yield [$line, true];
+                    continue;
+                }
+                // Stop a stdin scan if the supplied lines disagree with the advertised counts.
+                if ($strict) {
+                    throw $this->invalidPatch();
+                }
+                $oldLinesRemaining = $newLinesRemaining = 0;
+            }
+            // The optional counts default to one on either side of an @@ header.
+            if (preg_match('/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/', $line, $counts, PREG_UNMATCHED_AS_NULL) === 1) {
+                $oldLinesRemaining = (int) ($counts[1] ?? 1);
+                $newLinesRemaining = (int) ($counts[2] ?? 1);
+                $afterHunk         = true;
+            } else {
+                $extraBody = $afterHunk && in_array($prefix, [' ', '+', '-'], true) && !str_starts_with($line, '--- ') && $line !== '-- ';
+                // A stray body line or malformed hunk header would shift the locations reported for this patch.
+                if ($strict && ($extraBody || str_starts_with($line, '@@'))) {
+                    throw $this->invalidPatch();
+                }
+                $afterHunk = false;
+            }
+            yield [$line, false];
+        }
+        // A pipe that ends mid-hunk may have omitted changes the user expected the scan to check.
+        if ($strict && max($oldLinesRemaining, $newLinesRemaining) > 0) {
+            throw $this->invalidPatch();
+        }
+    }
+
+    /**
+     * Consume a record from a hunk and reject an overrun on either side.
+     *
+     * @param string $line              - Patch record. An empty line in a hunk counts as unchanged context on both sides.
+     * @param int    $oldLinesRemaining - Remaining lines from the old file.
+     * @param int    $newLinesRemaining - Remaining lines from the new file.
+     * @return bool - True when the record fits both declared counts.
+     */
+    private function consumeHunkCounts(string $line, int &$oldLinesRemaining, int &$newLinesRemaining): bool
+    {
+        // Git's diff.suppressBlankEmpty omits the space marker on an empty context line.
+        $prefix = $line[0] ?? ' ';
+        $oldLinesRemaining -= (int) in_array($prefix, ['-', ' '], true);
+        $newLinesRemaining -= (int) in_array($prefix, ['+', ' '], true);
+        return in_array($prefix, [' ', '+', '-'], true) && min($oldLinesRemaining, $newLinesRemaining) >= 0;
+    }
+
+    /**
+     * Describe a malformed stdin patch using the diagnostic shared by both CLI commands.
+     * @return DiffException - Error reported for unusable stdin input.
+     */
+    private function invalidPatch(): DiffException
+    {
+        return new DiffException('Stdin did not contain a unified diff. Pipe the output of git diff, or nothing when there is no change.');
+    }
+
+    /**
+     * Reports whether one line after a `diff --git` header records a change that can appear without a text hunk.
+     *
+     * @param string $line - One patch line.
+     *
+     * @return bool - True for a new, deleted, renamed, copied or mode-changed file, or a binary file.
+     */
+    private function isGitMetadataChange(string $line): bool
+    {
+        // Each prefix names a line Git writes for a change that can appear without text hunks.
+        foreach (['new file mode ', 'deleted file mode ', 'new mode ', 'rename to ', 'copy to ', 'Binary files '] as $prefix) {
+            // One matching prefix is enough to mark the file changed.
+            if (str_starts_with($line, $prefix)) {
+                return true;
+            }
+        }
+
+        return $line === 'GIT binary patch';
     }
 
     /**
@@ -111,10 +306,10 @@ final readonly class UnifiedDiffParser
      * changed set so later findings know which path to attach to - even for a pure deletion.
      *
      * @param string                                  $line - Diff line under inspection this iteration.
-     * @param string|null                             $oldFile - Source path from the preceding `--- ` header (null if that side was `/dev/null`); cleared here once used.
+     * @param string|null                             $oldFile - Old path from the `--- ` header, null for `/dev/null`; cleared here once used.
      * @param string|null                             $currentFile - Set to the file this hunk targets; null only if neither side named a real path.
      * @param int|null                                $currentNewLine - Reset to null until a hunk header starts counting new-file lines.
-     * @param bool                                    $isCurrentFileDeleted - Set true when the destination is `/dev/null`, marking a file the user deleted.
+     * @param bool                                    $isCurrentFileDeleted - Set true for a `/dev/null` destination, a file the user deleted.
      * @param list<string>                            $changedFiles - Changed files collected so far.
      * @param array<string, list<ChangedLineRange>>   $changedLines - Changed ranges keyed by file.
      *
@@ -148,29 +343,23 @@ final readonly class UnifiedDiffParser
     }
 
     /**
-     * Handles `rename from` / `rename to` lines so a file the user only moved - no content change and
-     * therefore no hunks - still appears in the changed set under both its old and new path.
+     * Record both paths of a move or the destination of a copy when Git emits metadata without a hunk.
      *
      * @param string                                $line - Diff line under inspection this iteration.
      * @param list<string>                          $changedFiles - Changed files collected so far.
      * @param array<string, list<ChangedLineRange>> $changedLines - Changed ranges keyed by file.
      *
-     * @return bool - True for a consumed rename header; false leaves the line for another handler.
+     * @return bool - True when the line supplied a changed path. False leaves it for the next handler.
      */
-    private function hasConsumedRenameHeader(string $line, array &$changedFiles, array &$changedLines): bool
+    private function hasConsumedRenameOrCopyHeader(string $line, array &$changedFiles, array &$changedLines): bool
     {
-        // `rename from <path>` records the file's old name as touched, so a move is never silently dropped.
-        if (str_starts_with($line, 'rename from ')) {
-            $this->appendChangedFile($this->normaliseHeaderPath(substr($line, 12)), $changedFiles, $changedLines);
-
-            return true;
-        }
-
-        // `rename to <path>` records the new name too, so the moved file is reviewable at its destination.
-        if (str_starts_with($line, 'rename to ')) {
-            $this->appendChangedFile($this->normaliseHeaderPath(substr($line, 10)), $changedFiles, $changedLines);
-
-            return true;
+        // A move touches both names. The original file stays unchanged when the user copies it.
+        foreach (['rename from ', 'rename to ', 'copy to '] as $prefix) {
+            // Git quotes paths with special characters in the same way for copies and moves.
+            if (str_starts_with($line, $prefix)) {
+                $this->appendChangedFile($this->normaliseHeaderPath(substr($line, strlen($prefix))), $changedFiles, $changedLines);
+                return true;
+            }
         }
 
         return false;

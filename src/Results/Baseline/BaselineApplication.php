@@ -47,6 +47,7 @@ final readonly class BaselineApplication
      * @param DiffResult|null $diff - Active diff skips resolved-entry checks; null or inactive does not.
      * @param list<RunDiagnostic> $diagnostics - Receives baseline errors and collision warnings.
      * @param bool $hasPartialScope - True to skip resolved-entry checks for an incomplete scan.
+     * @param bool $hasPathScope - True when the requested paths cover part of the project, which also skips resolved-entry checks.
      *
      * @return BaselineReport|null - Report for a successful action; null if skipped or if a baseline error is recorded.
      */
@@ -57,6 +58,7 @@ final readonly class BaselineApplication
         ?DiffResult $diff,
         array &$diagnostics,
         bool $hasPartialScope = false,
+        bool $hasPathScope = false,
     ): ?BaselineReport {
         $baselineStore = new BaselineStore($projectRoot);
 
@@ -77,6 +79,16 @@ final readonly class BaselineApplication
             return null;
         }
 
+        // A root operand alone cannot prove absence when a file failed or skipped structural checks.
+        // Even a whole-project request can leave files unchecked. Their reviewed findings must remain in the baseline.
+        foreach ($diagnostics as $diagnostic) {
+            // A fatal diagnostic or a scan budget limit makes missing findings inconclusive.
+            if ($diagnostic->isFatal || $diagnostic->type === 'bounded-deep-scan') {
+                $hasPathScope = true;
+                break;
+            }
+        }
+
         return $this->applyExistingBaseline(
             store:           $baselineStore,
             options:         $options,
@@ -84,6 +96,7 @@ final readonly class BaselineApplication
             diff:            $diff,
             diagnostics:     $diagnostics,
             hasPartialScope: $hasPartialScope,
+            hasPathScope:    $hasPathScope,
             inventory:       DeclarationInventory::forFindings($projectRoot, $findings),
         );
     }
@@ -153,6 +166,7 @@ final readonly class BaselineApplication
      * @param DiffResult|null $diff - Active diff skips resolved-entry checks; null or inactive does not.
      * @param list<RunDiagnostic> $diagnostics - Receives baseline read/matching errors and collision warnings.
      * @param bool $hasPartialScope - True to skip resolved-entry checks for an incomplete scan.
+     * @param bool $hasPathScope - True when the requested paths cover part of the project, which also skips resolved-entry checks.
      * @param DeclarationInventory|null $inventory - Scanned occurrences used for ordinals; null ranks only the supplied findings.
      *
      * @return BaselineReport|null - Applied-baseline report; null when a caught baseline error is recorded as a diagnostic.
@@ -164,11 +178,12 @@ final readonly class BaselineApplication
         ?DiffResult $diff,
         array &$diagnostics,
         bool $hasPartialScope,
+        bool $hasPathScope,
         ?DeclarationInventory $inventory,
     ): ?BaselineReport {
         try {
             $baseline    = $store->read($options->baselinePath ?? '');
-            $application = (new BaselineFilter())->apply($baseline, $findings, $hasPartialScope || ($diff instanceof DiffResult && $diff->active), $inventory);
+            $application = (new BaselineFilter())->apply($baseline, $findings, $hasPartialScope || ($diff instanceof DiffResult && $diff->active), $inventory, $hasPathScope);
         } catch (BaselineException $exception) {
             // A baseline read, validation, or matching failure becomes a baseline-error diagnostic instead of escaping this boundary.
             $diagnostics[] = new RunDiagnostic(

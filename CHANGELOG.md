@@ -2,6 +2,45 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
+## 0.7.0 - 2026-12-12
+
+### Added
+
+- **Two new security rules, on by default** - `security.jwt-verify-bypass` reports JWT decoding with signature verification turned off, and tokens parsed without verification that the same function uses beyond logging. `security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches cURL, a stream read such as `file_get_contents()`, or a Guzzle, Symfony or Laravel HTTP client. Guzzle, phpMyAdmin and Laravel's framework report none of them. Set `rules.<id>.enabled: false` to turn one off.
+- Gruff suppression comments that name an unknown or retired rule ID now give a `suppression-unknown-rule` warning, including for files a previous scan cached and for each directive in a docblock. The run still passes; `hook --fail-on-diagnostics` exits `1` on it.
+
+### Changed
+
+- **BREAKING: Scans use the project root wherever you run them, so reviewed findings keep their baseline matches** - `analyse`, `report`, `summary`, `hook` and `check-ignore` read that root's config and default `gruff-baseline.json` and report paths from it: run from `src`, `analyse sample.php` reports `src/sample.php` instead of `sample.php`. There was no deprecation window, because the old root gave the same file a different path, and so a different baseline match, in each directory.
+  - The root is the project you run in: the nearest directory at or above it that holds `composer.json`, `.git`, `.gruff-php.yaml` or `.gruff.yaml`. For files outside that project, or when you run outside any project, it is the nearest such directory above the files. A directory tree with none of these files keeps the previous root.
+  - A baseline generated from a subdirectory with 0.6.0 no longer matches, so its findings come back as new. Run `analyse --generate-baseline` from the project root to replace it, then delete the old file. Paths given to `--config` and `--baseline` still resolve from the directory you run in.
+- `security.silent-catch` runs by default and reports empty catch blocks without a reason or a later read of the exception.
+- **`security.debug-mode-enabled`, `security.disabled-ssl-verification` and `security.header-injection` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. Guzzle, phpMyAdmin and Laravel's framework report none of them. Set `rules.<id>.enabled: false` to turn one off.
+- `size.method-length` counts code lines, including continuations in calls and literals. Guzzle went from 1 finding to 8 at the default limit. Existing baseline entries still match their declarations. Review the new findings before refreshing a baseline with `gruff-php analyse . --generate-baseline`.
+- **`analyse` is faster on long files where many method docblocks lack an `@return` or `@param` tag** - In median timings of five runs on one machine, Guzzle (164 files) took 1.68 s instead of 3.13 s and its 10,089-line `tests/Handler/CurlFactoryTest.php` took 0.44 s instead of 1.31 s, with identical findings and output.
+- **On Linux, a scan of two or more files runs in up to eight worker processes** - A first scan of a large project finishes several times sooner, with identical findings and output. In median timings of five runs on a 24-processor machine, Laravel's framework (3,230 files) took 2.94 s instead of 13.66 s and phpMyAdmin (1,299 files) took 0.95 s instead of 5.06 s; peak memory across all processes rose from 310 MiB to 423 MiB on the framework. gruff-php starts one worker per processor `nproc` reports, so `taskset -c 0` or `OMP_NUM_THREADS=1` keeps a scan in one process. Scans limited to a diff or to changed lines, macOS, Windows, and PHP without the `pcntl` and `posix` extensions still use one process.
+
+### Removed
+
+- **BREAKING:** Retired `security.dependency-composer-path` and `security.dependency-composer-vcs` after neither had an actionable finding in the release measurement. Run `gruff-php migrate-config --config .gruff-php.yaml --output .gruff-php.0.7.yaml` to remove the retired IDs.
+- **BREAKING:** Retired `security.process-command-construction` and `security.reflected-xss` because too many of their findings were wrong: the release measurement judged 23 of 41 and 20 of 34 of their findings right, below the 0.80 floor for security rules. Run the same `migrate-config` command to remove the retired IDs. With the command rule gone, an `exec` call no longer adds a `duplicate` row to `suppressions`.
+- **BREAKING:** Retired the opt-in `security.dangerous-function-call`, `security.sql-concatenation` and `security.unsafe-unserialize`: the release measurement judged only 9 of 29, 22 of 47 and 10 of 35 of their findings right. The same `migrate-config` command removes the IDs. gruff-php no longer reports `exec`-family calls, `eval`, SQL built from strings or `unserialize()` calls, and it no longer reads phpcs `WordPress.DB.PreparedSQL` or psalm `@psalm-suppress` comments.
+
+### Fixes
+
+- In symbol scope, editing a method no longer reports findings on untouched class constants, properties or enum cases. Editing a multiline initializer selects its declaration. Names declared together share one scope.
+- When enabled, `dead-code.unused-private-method` recognizes private method calls through another object of the same class, including branch assignments, by-reference captures, and local PHPDoc import aliases.
+- PHP source containing a NUL byte exits 2 with a `parse-error` diagnostic naming the file.
+- Config errors for 0.5 severity maps and retired rule selections show the full command to migrate to a new YAML file.
+- Piped patches keep UTF-8 paths and source text intact. `analyse` and `hook` accept either `--diff -` or `--diff=-` and reject incomplete hunks. A refused diff leaves baseline resolution and score history untouched.
+- Line-based checks such as `naming.short-variable`, `security.silent-catch` and `docs.missing-param-tag`, and baseline declaration lookups, no longer split lines inside UTF-8 characters such as Cyrillic `х` or `Å`.
+- Private constants read by same-file traits stay live. The unused-constant rule skips classes that use traits it cannot resolve in the file.
+- `test-quality.private-reflection` stays quiet for reflection metadata checks and points at the first access, such as `setAccessible(true)` or `getValue()`.
+- Short TestDox findings use PHPUnit's title casing and singular wording, and count the words of that title, so digits count as words and a snake_case name is not split at capital letters.
+- **A partial scan no longer reports unscanned baseline entries as resolved** - A scan of one file or folder used to count every reviewed finding in the files it did not read as resolved, so pruning the baseline after that scan dropped reviews that still applied. Only a whole-project scan, with no path or a path that resolves to the project root, now counts resolved findings; a scan such as `analyse src` reports 0 resolved. The baseline block's `staleEvaluation` reads `partial-scope` for such a scan; a diff scan keeps `not-evaluated-diff-scope`.
+- **Text piped to `--diff=-` that is not a patch now fails the run** - An upstream command that failed and printed an error instead of a diff used to exit `0` with nothing checked. `analyse` and `hook` now exit `2` with a `changed-region` diagnostic. An empty patch and a rename-only patch are still accepted.
+- **A staged scan refuses a file that also has unstaged edits** - `--diff=staged` matched the staged line numbers against the file on disk, so after you edited other lines of a staged file without staging them, a finding on the staged lines could move out of range and the check came back clean. It now exits `2` with one `changed-region` diagnostic naming the file, as gruff-go does; stage or stash the other edits, or use `--diff=working-tree`. The hook's `--diff=staged` refuses the same way, and an unstaged edit in a file you did not stage still blocks nothing.
+
 ## 0.6.0 - 2026-11-29
 
 Upgrading from `0.5.x`: every machine-readable contract changes at once, so all five gruff ports share one shape. [`UPGRADING.md`](UPGRADING.md) covers each migration and the way back: pin `0.5.*` and keep your pre-upgrade config and baseline.

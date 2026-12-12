@@ -1,9 +1,17 @@
 ---
 category: rules
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-08
 ---
 
 # Rule Footguns
+
+## Footgun: HTTP streams populate a local without an assignment
+
+**Status:** active | **Created:** 2026-12-08 | **Evidence:** OBSERVED
+
+The first M107 literal-list guard accepted `$http_response_header`. A loopback HTTP read replaced the array in the calling function.
+
+**Prevention:** Exclude runtime-populated variables from local-value proofs. `src/Rules/Security/LocalAssignmentEvidence.php` (search: "An HTTP stream read can populate this local").
 
 ## Footgun: Statement-type additions must extend `StmtChildVisitor`, not individual rules
 
@@ -111,7 +119,7 @@ PHP resolves method names case-insensitively but property names case-sensitively
 
 **Status:** active | **Created:** 2026-06-14 | **Evidence:** OBSERVED
 
-`src/Rules/DeadCode/UnusedPrivateMethodRule.php` (search: `sameClassCallableArrayMethodName`) treats a private method as used when it appears in a callable array `[$this, 'm']`, `[self::class, 'm']`, `[static::class, 'm']`, or `[ClassName::class, 'm']`; the same-class target matching now lives in `src/Rules/Shared/CallableReferenceResolver.php` (search: `isSameClassCallableTarget`). The `__CLASS__` magic constant parses to `Node\Scalar\MagicConst\Class_` — NOT an `Expr\ClassConstFetch` — so a `ClassConstFetch`-only check silently misses `[__CLASS__, 'm']`, even though it is semantically identical to `[self::class, 'm']` (both name the defining class). `array(__CLASS__, 'method')` is a common WordPress/static-callback idiom: a final pre-ship scan of the dogfood corpora flagged 10 genuinely-used private methods as unused — 4 in woocommerce, 6 in jetpack, 0 in the Symfony-based shopware/mautic — e.g. `WC_Meta_Box_Product_Data::product_data_tabs_sort()`, used via `uasort( $tabs, array( __CLASS__, 'product_data_tabs_sort' ) )`.
+`src/Rules/DeadCode/UnusedPrivateMethodRule.php` (search: `CallableReferenceResolver::callableArrayExpressions($node)`) treats a private method as used when it appears in a callable array `[$this, 'm']`, `[self::class, 'm']`, `[static::class, 'm']`, or `[ClassName::class, 'm']`; the same-class target matching now lives in `src/Rules/Shared/CallableReferenceResolver.php` (search: `isSameClassCallableTarget`). The `__CLASS__` magic constant parses to `Node\Scalar\MagicConst\Class_` — NOT an `Expr\ClassConstFetch` — so a `ClassConstFetch`-only check silently misses `[__CLASS__, 'm']`, even though it is semantically identical to `[self::class, 'm']` (both name the defining class). `array(__CLASS__, 'method')` is a common WordPress/static-callback idiom: a final pre-ship scan of the dogfood corpora flagged 10 genuinely-used private methods as unused — 4 in woocommerce, 6 in jetpack, 0 in the Symfony-based shopware/mautic — e.g. `WC_Meta_Box_Product_Data::product_data_tabs_sort()`, used via `uasort( $tabs, array( __CLASS__, 'product_data_tabs_sort' ) )`.
 
 **Evidence:** Fix accepts the `Node\Scalar\MagicConst\Class_` callable target in `src/Rules/Shared/CallableReferenceResolver.php` (search: `MagicConst\Class_`). Regression case at `tests/Fixtures/DeadCode/unused-private-method.php` (search: `comparePromptRowsByType`) is referenced only via `usort($rows, [__CLASS__, 'comparePromptRowsByType'])`; `tests/Rule/DeadCode/DeadCodeRulesTest.php` (search: `comparePromptRowsByType`) asserts it is not flagged, and the file's `assertCount(2)` would become 3 without the fix. `get_class($this)` and `get_called_class()` callable forms produced 0 corpus false positives, so they are deliberately not handled.
 
@@ -141,7 +149,7 @@ The size rules treat immutable value objects gently: `src/Rules/Size/PropertyCou
 **Decision changed:** Whether a new caller may reuse an `AnalysisUnit` after analysis, and where a size rule may be invoked.
 **Trigger phase:** ACT
 
-`src/Engine/Parser/AnalysisUnit.php` (search: `Remove parent-child cycles before dropping the statements`) clears `source`, `statements`, and `tokens` to cut a measured 4-5GB peak on large scans. `src/Rules/Size/SubstantiveLineCounter.php` (search: `public static function evictUnit`) drops its cached line prefix beside that release. Both release sites, `src/Rules/RuleRegistry.php` (search: `$canReleaseUnits`) and `src/Cli/Command/AnalysisPipeline.php` (search: `SubstantiveLineCounter::evictUnit`), evict then release inside the analysis loop. After that point `SubstantiveLineCounter::countAll()` recomputes from an empty source and returns `0`. It does not throw and does not signal staleness, so `size.file-length` and `size.class-length` would silently find nothing rather than fail loudly.
+`src/Engine/Parser/AnalysisUnit.php` (search: `Remove parent-child cycles before dropping the statements`) clears `source`, `statements`, and `tokens` to cut a measured 4-5GB peak on large scans. `src/Rules/Size/SubstantiveLineCounter.php` (search: `public static function evictUnit`) drops its cached line prefix beside that release. Both release sites, `src/Rules/RuleRegistry.php` (search: `$canReleaseUnits`) and `src/Cli/Command/StreamedFileScanner.php` (search: `SubstantiveLineCounter::evictUnit`), evict then release inside the analysis loop. After that point `SubstantiveLineCounter::countAll()` recomputes from an empty source and returns `0`. It does not throw and does not signal staleness, so `size.file-length` and `size.class-length` would silently find nothing rather than fail loudly.
 
 **Evidence:** `tests/Rule/Size/SubstantiveLineCounterTest.php` (search: `testEvictsCachedPrefixBeforeUnitRelease`) pins the zero as expected behaviour: it evicts, releases, then asserts `countAll()` returns `0`. The trap is currently unreachable, and that is a property of the call sites rather than of the counter: `src/Cli/Command/BranchReviewBuilder.php` (search: `$baseRegistry->analyse`) re-analyses base units but omits `shouldReleaseUnitsAfterAnalysis`, which defaults to `false`, and also passes `$projectUnits`, which independently forces `$canReleaseUnits` to `false`. `SubstantiveLineCounter` is consumed only by `src/Rules/Size/FileLengthRule.php` and `src/Rules/Size/ClassLengthRule.php`, both per-unit rules that run before the eviction in the same iteration.
 
@@ -162,6 +170,22 @@ The size rules treat immutable value objects gently: `src/Rules/Size/PropertyCou
 **Evidence:** Verified 2026-11-24 against `src/Engine/Config/AnalysisConfig.php` (search: `DEFAULT_ACCEPTED_ABBREVIATIONS`), `src/Rules/Naming/AbbreviationAllowlistRule.php` (search: `BUILT_IN_NON_ABBREVIATIONS`), and `tests/Rule/Naming/NamingRuleConfigurationTest.php` (search: `testAbbreviationAllowlistExemptsPlainEnglishWordsAndUniversalTechTerms`), with `gruff-spec --suite conformance-bootstrap --port php` exiting `0`.
 
 ## Resolved Entries
+
+## Footgun: Fixing a shell warning can expose its merged duplicate
+
+**Status:** resolved | **Created:** 2026-12-08 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Replay both shell rules together before accepting a precision fix for either one.
+**Trigger phase:** SCOPE
+**Caught at:** VERIFY
+**Incident count:** 2 | **Latest occurrence:** 2026-12-08
+
+**Prevention:** Enable `security.process-command-construction` and `security.dangerous-function-call` in the same CLI scan. Compare both rule IDs at each affected sink after the finding filter runs.
+
+The M103 replay removed the command-construction finding for Symfony's `Terminal::hasSttyAvailable`, where a ternary selects one of two literal redirect destinations. The same call then appeared under `security.dangerous-function-call`. At gruff-php `fee6ec4`, `InlineSuppressionFilter` removed the broader warning only while a matching command-construction finding existed, and `InlineSuppressionCliTest` exercised the merged result.
+
+**Recurrence 2026-12-08:** The first M107 integer replay exposed the broader warning at HealthKit's `killProcess` after the specific warning cleared. At gruff-php `fee6ec4`, `DangerousFunctionCallRule` required proof of both numeric argument positions before suppressing that warning.
+
+**Update 2026-12-11:** 0.7.0 deletes both shell rules and gruff-php's section 13c pair, so `src/Engine/Analysis/InlineSuppressionFilter.php` (search: `merges nothing`) merges no finding. The trap returns only if section 13c gains a new gruff-php pair.
 
 ## Footgun: Conservative member scopes can hide concrete public waste
 
@@ -253,8 +277,8 @@ Until `SourceDiscovery::IGNORED_FILENAMES` was added, well-known lockfiles with 
 
 `src/Rules/Modernisation/ReadonlyPropertyCandidateRule.php` (search: `lateAssignments`) called `ModernisationNodeHelper::propertyFetchName($assign->var)` directly. For `$this->messages[] = $x`, `$this->messages['k'] = $x`, and `unset($this->messages['k'])`, the AST shape is `Expr\ArrayDimFetch` wrapping the `$this` `PropertyFetch` (or `Stmt\Unset_` entirely outside the `Expr\Assign::class` set), so the helper returned null and the rule treated the property as never mutated late — emitting a readonly candidacy finding even though applying the suggested `readonly` modifier would crash at runtime on the very next array-write. Reviewer cited a real-world hit on a Symfony 6.4 `ChatAssistantSession::appendUserMessage()`-style class.
 
-**Evidence:** External reviewer report at `.goat-flow/scratchpad/gruff-php-improvement-feedback.md` section 2. Reproduction: a final class with `private array $messages;`, constructor `$this->messages = []`, and `$this->messages[] = $x` in a later method produced a readonly candidate finding pre-fix and produces zero findings post-fix.
+**Evidence:** External reviewer report, section 2 (local gruff-php improvement feedback). Reproduction: a final class with `private array $messages;`, constructor `$this->messages = []`, and `$this->messages[] = $x` in a later method produced a readonly candidate finding pre-fix and produces zero findings post-fix.
 
 **Resolution:** `lateAssignments` now walks `Expr\ArrayDimFetch` chains down to the underlying expression via `recordPropertyMutation()` before consulting the helper, AND iterates `Stmt\Unset_` nodes separately so `unset($this->prop['k'])` is treated as the same kind of post-constructor mutation. The shared helper (`ModernisationNodeHelper::propertyFetchName`/`isThisPropertyFetch`) stays untouched because only one rule needs the walk today; expanding the helper to do it would change the behaviour of every consumer for no current benefit.
 
-**Prevention:** When a modernisation rule reasons about "this property mutates after the constructor", it must check every AST shape that PHP allows to mutate the container without textually mentioning the property: plain `Expr\Assign` whose LHS is a `PropertyFetch`, `Expr\Assign` whose LHS is one-or-more `ArrayDimFetch` wrapping a `PropertyFetch`, and `Stmt\Unset_` whose arg list contains the same shape. `Expr\AssignOp::*` (compound assigns like `$this->count += 1`) is `Expr\AssignOp::class`, not `Expr\Assign::class`, and the same nodeFinder query would miss it — when a future rule needs compound-assign awareness, extend `recordPropertyMutation()` to be called from the `AssignOp` walker as well. The fixture lives at `tests/Fixtures/Modernisation/non-candidates.php` `MessageInboxFixture` covering all three sub-cases. Pass-by-reference detection (`func(&$this->prop)`) is deliberately deferred; see `.goat-flow/plans/_archive/0.2.0/M01-modernisation-waste-false-positive-fixes.md` "## Deferred".
+**Prevention:** When a modernisation rule reasons about "this property mutates after the constructor", it must check every AST shape that PHP allows to mutate the container without textually mentioning the property: plain `Expr\Assign` whose LHS is a `PropertyFetch`, `Expr\Assign` whose LHS is one-or-more `ArrayDimFetch` wrapping a `PropertyFetch`, and `Stmt\Unset_` whose arg list contains the same shape. `Expr\AssignOp::*` (compound assigns like `$this->count += 1`) is `Expr\AssignOp::class`, not `Expr\Assign::class`, and the same nodeFinder query would miss it — when a future rule needs compound-assign awareness, extend `recordPropertyMutation()` to be called from the `AssignOp` walker as well. The fixture lives at `tests/Fixtures/Modernisation/non-candidates.php` `MessageInboxFixture` covering all three sub-cases. Pass-by-reference detection (`func(&$this->prop)`) is deliberately deferred; see the Deferred section of the archived 0.2.0 M01 plan.

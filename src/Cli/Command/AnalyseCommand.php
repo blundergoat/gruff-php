@@ -6,6 +6,8 @@ namespace GruffPhp\Cli\Command;
 
 use GruffPhp\Engine\Analysis\AnalysisReport;
 use GruffPhp\Engine\Analysis\RunDiagnostic;
+use GruffPhp\Engine\Analysis\SensitiveExclusionSummary;
+use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Results\Baseline\BaselineApplication;
 use GruffPhp\Results\Baseline\BaselineReport;
@@ -16,7 +18,6 @@ use GruffPhp\Results\Diff\DiffFindingFilter;
 use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Diff\GitDiffProvider;
 use GruffPhp\Results\Diff\ChangedLineRange;
-use GruffPhp\Results\Diff\UnifiedDiffParser;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Results\Finding\Confidence;
 use GruffPhp\Results\Finding\Pillar;
@@ -57,6 +58,20 @@ use Symfony\Component\Console\Output\OutputInterface;
  *
  * The caller can choose scan paths, changed scope, a baseline, a mutation report, and an output format.
  * Coordinates setup, analysis, and rendering so the exit status and the report describe the same run.
+ *
+ * @phpstan-type SourceScan array{
+ *     sources: AnalysisSourceSet, findings: list<Finding>, discoverParseNs: int, analyseNs: int,
+ *     projectContextUnits: list<AnalysisUnit>, suppressions: list<SensitiveExclusionSummary>,
+ *     suppressedFindings: list<array{finding: Finding, justification: string}>,
+ *     diagnostics: list<RunDiagnostic>, reviewDiff: DiffResult|null, diff: DiffResult|null, filesDiscovered: int
+ * }
+ * @phpstan-type ScopedFindings array{
+ *     findings: list<Finding>, diagnostics: list<RunDiagnostic>, diff: DiffResult|null, suppressedCount: int|null,
+ *     baselineReport: BaselineReport|null, mutationAnalysis: MutationAnalysisResult|null
+ * }
+ * @phpstan-type ReviewStage array{
+ *     score: ScoreReport, scoreNs: int, review: BranchReviewResult|null, trend: TrendReport|null, diagnostics: list<RunDiagnostic>
+ * }
  */
 final class AnalyseCommand extends Command
 {
@@ -65,7 +80,15 @@ final class AnalyseCommand extends Command
      */
     private const SUPERSEDED_SPELLINGS = ['diff-vs' => '--diff-base'];
 
-
+    /**
+     * Takes the policy that sets how many worker processes a scan may use; tests pass one with fixed machine facts.
+     *
+     * @param ScanWorkerPolicy $scanWorkerPolicy - Decides the worker count for the per-file part of a streaming scan.
+     */
+    public function __construct(private readonly ScanWorkerPolicy $scanWorkerPolicy = new ScanWorkerPolicy())
+    {
+        parent::__construct();
+    }
 
     /**
      * Declares the paths, options, and help text specific to the gruff-php analyse command.
@@ -102,7 +125,18 @@ final class AnalyseCommand extends Command
             ->addOption('infection-config', null, InputOption::VALUE_REQUIRED, 'Path to infection.json5 for --infection-run.')
             ->addOption('infection-test-framework-options', null, InputOption::VALUE_REQUIRED, 'Options passed to Infection/PHPUnit for --infection-run.')
             ->addOption('mutation-baseline', null, InputOption::VALUE_REQUIRED, 'Path to a baseline Infection JSON report for MSI diff mode.')
-            ->addOption('mutation-budget', null, InputOption::VALUE_REQUIRED, 'Maximum escaped/timed-out mutants allowed.')
+            ->addOption('mutation-budget', null, InputOption::VALUE_REQUIRED, 'Maximum escaped/timed-out mutants allowed.');
+        $this->configureReviewOptions();
+    }
+
+    /**
+     * Registers changed-region, display, baseline and timing options after the scan options.
+     *
+     * @return void - Adds the remaining command options in help order.
+     */
+    private function configureReviewOptions(): void
+    {
+        $this
             ->addOption('diff', null, InputOption::VALUE_OPTIONAL, 'Filter findings to changed regions. Bare uses working tree vs HEAD; use working-tree, staged, unstaged, a base ref, or "-" for unified diff on stdin.', default: null)
             ->addOption('since', null, InputOption::VALUE_REQUIRED, 'Filter findings to files and regions changed since this Git base ref.')
             ->addOption('changed-ranges', null, InputOption::VALUE_REQUIRED, 'Filter findings to explicit line ranges, for example "3-3,8-10".')
@@ -191,7 +225,6 @@ final class AnalyseCommand extends Command
         $runtimeDetailed          = $printRuntime && $runtimeModeOpt === 'detailed';
         $runtimeTimingObserver    = $runtimeDetailed ? new RuntimeTimingObserver() : null;
         $shouldListAbsentBaseline = (bool)$input->getOption('baseline-include-absent');
-        $findingSupport           = new AnalysisFindingSupport();
         $branchReviewBuilder      = new BranchReviewBuilder();
 
         $this->warnSupersededSpellings($input, $output);
@@ -203,21 +236,75 @@ final class AnalyseCommand extends Command
             return $this->renderSetupFailure($setupResult, $output);
         }
 
-        $setup         = $setupResult->setup;
-        $projectRoot   = $setup->projectRoot;
-        $options       = $setup->options;
-        $format        = $setup->format;
-        $failThreshold = $setup->failThreshold;
-        $config        = $setup->config;
-        $registry      = $setup->registry;
+        $setup = $setupResult->setup;
+        $options = $setup->options;
+        $scan = $this->scanSources($setup, $branchReviewBuilder, $runtimeTimingObserver);
+        $scoped = $this->filterScan($setup, $scan);
+        $review = $this->scoreAndReview($setup, $scan, $scoped, $branchReviewBuilder);
+        $analysisReport = $this->createReport($setup, $scan, $scoped, $review, $shouldListAbsentBaseline);
+
+        $reportStart = hrtime(true);
+        $this->renderReport(
+            report:              $analysisReport,
+            format:              $setup->format,
+            output:              $output,
+            projectRoot:         $setup->projectRoot,
+            reportEditorLink:    $options->reportEditorLink,
+            isReportInteractive: $options->isReportInteractive,
+        );
+        $reportNs = hrtime(true) - $reportStart;
+
+        $this->emitRuntimePayload(
+            shouldEmit:       $printRuntime,
+            output:           $output,
+            runtimeStart:     $runtimeStart,
+            phaseDurationsNs: [
+                                       'discoverParseNs' => $scan['discoverParseNs'],
+                                       'analyseNs' => $scan['analyseNs'],
+                                       'scoreNs' => $review['scoreNs'],
+                                       'reportNs' => $reportNs,
+                                   ],
+            filesParsed:           $analysisReport->filesParsed,
+            rulesExecuted:         count($setup->registry->enabledRules($setup->config)),
+            runtimeTimingObserver: $runtimeTimingObserver,
+            isDetailed:            $runtimeDetailed,
+        );
+
+        return $analysisReport->exitCode;
+    }
+
+    /**
+     * Discovers and parses the requested paths and runs the enabled rules, collecting diff, input and parse diagnostics on the way.
+     * First stage of every `analyse` run once setup has succeeded.
+     *
+     * @param AnalyseCommandSetup $setup - Validated configuration and scope flags.
+     * @param BranchReviewBuilder $branchReviewBuilder - Supplies base-side project context.
+     * @param RuntimeTimingObserver|null $runtimeTimingObserver - Collects per-rule timings under --runtime-mode=detailed; null otherwise.
+     *
+     * @return SourceScan - Findings, diagnostics, source scope and scan timings before filtering.
+     */
+    private function scanSources(
+        AnalyseCommandSetup $setup,
+        BranchReviewBuilder $branchReviewBuilder,
+        ?RuntimeTimingObserver $runtimeTimingObserver,
+    ): array {
+        $projectRoot = $setup->projectRoot;
+        $options = $setup->options;
+        $config = $setup->config;
+        $registry = $setup->registry;
         $diagnostics   = [];
         $reviewDiff    = $this->buildDiffResult($projectRoot, $options->changeScope->diffVs, $diagnostics);
         $diff          = $this->buildChangedDiffResult($projectRoot, $options, $diagnostics);
-        $analysisPaths = $this->currentAnalysisPaths($projectRoot, $options, $reviewDiff, $diff);
+        $scopeRefused = $reviewDiff === null || $diff === null;
+        $analysisPaths = $scopeRefused ? null : $this->currentAnalysisPaths($projectRoot, $options, $reviewDiff, $diff);
         $discoverStart = hrtime(true);
 
         $ruleContext      = new RuleContext($projectRoot, $config);
-        $analysisPipeline = new AnalysisPipeline($registry, $branchReviewBuilder->projectContextUnits(...));
+        $analysisPipeline = new AnalysisPipeline(
+            $registry,
+            $branchReviewBuilder->projectContextUnits(...),
+            new FileScanWorkers($this->scanWorkerPolicy),
+        );
         $analysisRun      = $analysisPipeline->runAnalysis(
             projectRoot:        $projectRoot,
             options:            $options,
@@ -228,18 +315,41 @@ final class AnalyseCommand extends Command
             discoverStart:      $discoverStart,
             ruleRunnerObserver: $runtimeTimingObserver,
         );
-        $sources             = $analysisRun['sources'];
-        $findings            = $analysisRun['findings'];
-        $discoverParseNs     = $analysisRun['discoverParseNs'];
-        $analyseNs           = $analysisRun['analyseNs'];
-        $projectContextUnits = $analysisRun['projectContextUnits'];
+        $sources = $analysisRun['sources'];
         $diagnostics         = array_merge(
             $diagnostics,
             $this->filterSourceDiagnostics($sources->diagnostics, $projectRoot, $options, $reviewDiff),
         );
         $filesDiscovered  = count($sources->discovery->files);
-        $diagnostics      = $this->withEmptyAnalysisDiagnostic($diagnostics, $filesDiscovered);
-        $mutationAnalysis = (new MutationAnalysisBuilder())->build(
+        // A refused diff already explains the empty scan. An empty-project diagnostic would send the user looking in the wrong place.
+        if (!$scopeRefused) {
+            $diagnostics = $this->withEmptyAnalysisDiagnostic($diagnostics, $filesDiscovered);
+        }
+
+        return $analysisRun + [
+            'diagnostics' => $diagnostics,
+            'reviewDiff' => $reviewDiff,
+            'diff' => $diff,
+            'filesDiscovered' => $filesDiscovered,
+        ];
+    }
+
+    /**
+     * Applies mutation analysis, requested scan scope and baseline handling before scoring.
+     *
+     * @param AnalyseCommandSetup $setup - Scan options and project root.
+     * @param SourceScan $scan - Source findings and diagnostics before scope and baseline handling.
+     *
+     * @return ScopedFindings - Findings and metadata used for scoring and reporting.
+     */
+    private function filterScan(AnalyseCommandSetup $setup, array $scan): array
+    {
+        $projectRoot = $setup->projectRoot;
+        $options = $setup->options;
+        $findingSupport = new AnalysisFindingSupport();
+        ['sources' => $sources, 'findings' => $findings, 'diagnostics' => $diagnostics, 'reviewDiff' => $reviewDiff, 'diff' => $diff] = $scan;
+        $scopeRefused = $reviewDiff === null || $diff === null;
+        $mutationAnalysis = $scopeRefused ? null : (new MutationAnalysisBuilder())->build(
             $projectRoot,
             $options->mutation,
             $diagnostics,
@@ -267,10 +377,43 @@ final class AnalyseCommand extends Command
             findings:        $findings,
             diff:            $diff,
             diagnostics:     $diagnostics,
-            hasPartialScope: $options->changeScope->diffVs !== null && $options->changeScope->isChangedOnly,
+            hasPartialScope: $scopeRefused || ($options->changeScope->diffVs !== null && $options->changeScope->isChangedOnly),
+            hasPathScope:    !$findingSupport->coversWholeProject($projectRoot, $options->paths),
         );
         $findings = $findingSupport->normalizeFindingPaths($findings, $options->pathsRelativeTo);
 
+        return [
+            'findings' => $findings,
+            'diagnostics' => $diagnostics,
+            'diff' => $diff,
+            'suppressedCount' => $suppressedCount,
+            'baselineReport' => $baselineReport,
+            'mutationAnalysis' => $mutationAnalysis,
+        ];
+    }
+
+    /**
+     * Scores the selected findings, compares the requested base ref and records any trend.
+     *
+     * @param AnalyseCommandSetup $setup - Effective config, options and registry for this run.
+     * @param SourceScan $scan - Analysed source counts and review scope.
+     * @param ScopedFindings $scoped - Findings and diagnostics after scope and baseline handling.
+     * @param BranchReviewBuilder $branchReviewBuilder - Builds the optional base comparison.
+     *
+     * @return ReviewStage - Current score, timing, optional comparison and trend, and their diagnostics.
+     */
+    private function scoreAndReview(
+        AnalyseCommandSetup $setup,
+        array $scan,
+        array $scoped,
+        BranchReviewBuilder $branchReviewBuilder,
+    ): array {
+        $projectRoot = $setup->projectRoot;
+        $options = $setup->options;
+        $config = $setup->config;
+        $registry = $setup->registry;
+        ['sources' => $sources, 'reviewDiff' => $reviewDiff, 'filesDiscovered' => $filesDiscovered] = $scan;
+        ['findings' => $findings, 'diagnostics' => $diagnostics, 'diff' => $diff, 'mutationAnalysis' => $mutationAnalysis] = $scoped;
         $scoreStart     = hrtime(true);
         $evaluatedFiles = $sources->evaluatedFileCount();
         $score          = (new ScoreCalculator())->calculate($findings, $evaluatedFiles, $mutationAnalysis, $diff, scorePillars: $this->scorePillarsForRun($registry, $config, $options, $mutationAnalysis), analysisConfig: $config);
@@ -296,6 +439,40 @@ final class AnalyseCommand extends Command
             $projectRoot, $options, $score, count($findings), $filesDiscovered, $diagnostics,
         );
 
+        return [
+            'score' => $score,
+            'scoreNs' => $scoreNs,
+            'review' => $review,
+            'trend' => $trend,
+            'diagnostics' => $diagnostics,
+        ];
+    }
+
+    /**
+     * Evaluates the exit gate, applies display filters and assembles the report.
+     *
+     * @param AnalyseCommandSetup $setup - Output format, config and failure thresholds.
+     * @param SourceScan $scan - Discovery information and suppression audit.
+     * @param ScopedFindings $scoped - Findings and baseline state before presentation filtering.
+     * @param ReviewStage $scored - Score, review, trend and diagnostics for the completed run.
+     * @param bool $shouldListAbsentBaseline - True when --baseline-include-absent asks to list baseline entries absent from the scan.
+     *
+     * @return AnalysisReport - Completed report including the exit code.
+     */
+    private function createReport(
+        AnalyseCommandSetup $setup,
+        array $scan,
+        array $scoped,
+        array $scored,
+        bool $shouldListAbsentBaseline,
+    ): AnalysisReport {
+        $options = $setup->options;
+        $projectRoot = $setup->projectRoot;
+        $format = $setup->format;
+        $config = $setup->config;
+        ['sources' => $sources, 'reviewDiff' => $reviewDiff, 'filesDiscovered' => $filesDiscovered] = $scan;
+        ['findings' => $findings, 'diff' => $diff, 'suppressedCount' => $suppressedCount, 'baselineReport' => $baselineReport, 'mutationAnalysis' => $mutationAnalysis] = $scoped;
+        ['score' => $score, 'review' => $review, 'trend' => $trend, 'diagnostics' => $diagnostics] = $scored;
         $newFindings      = $this->newFindingsForGate($findings, $review, $baselineReport);
         $gate             = $this->resolveExitCode($diagnostics, $findings, $newFindings, $setup->failThresholds, $options->minConfidence);
         $exitCode         = $gate['exitCode'];
@@ -304,11 +481,11 @@ final class AnalyseCommand extends Command
         $displayFilter    = $options->displayFilter()->withConfiguredFloor($config->displayFloor());
         $displayFindings  = $displayFilter->apply($findings);
         $displayReview    = $review?->filtered(fn(array $reviewFindings): array => $displayFilter->apply($reviewFindings));
-        $analysisReport   = new AnalysisReport(
+        return new AnalysisReport(
             toolVersion:              Application::VERSION,
             requestedPaths:           $options->paths,
             format:                   $format->value,
-            failOn:                   $failThreshold->value,
+            failOn:                   $setup->failThreshold->value,
             filesDiscovered:          $filesDiscovered,
             filesParsed:              $sources->parsedFileCount(),
             ignoredPaths:             $sources->discovery->ignoredPaths,
@@ -328,44 +505,15 @@ final class AnalyseCommand extends Command
             shouldListAbsentBaseline: $shouldListAbsentBaseline,
             failureReason:            $failureReason,
             newFindingsCount:         $newFindingsCount,
-            sensitiveExclusions:      $analysisRun['suppressions'],
+            sensitiveExclusions:      $scan['suppressions'],
             machineContext:           [
                 'ignoredPathDetails' => $sources->discovery->ignoredPathDetails,
                 'shouldIncludeIgnored' => $options->shouldIncludeIgnored,
                 'projectRoot' => $projectRoot,
                 'unfilteredFindings' => $findings,
-                'suppressedFindings' => $this->sarifSuppressionsWithinScope($format, $analysisRun['suppressedFindings'], $diagnostics, ['scope' => $diff, 'review' => $reviewDiff], $sources, $options, $displayFilter),
+                'suppressedFindings' => $this->sarifSuppressionsWithinScope($format, $scan['suppressedFindings'], $diagnostics, ['scope' => $diff, 'review' => $reviewDiff], $sources, $options, $displayFilter),
             ],
         );
-
-        $reportStart = hrtime(true);
-        $this->renderReport(
-            report:              $analysisReport,
-            format:              $format,
-            output:              $output,
-            projectRoot:         $projectRoot,
-            reportEditorLink:    $options->reportEditorLink,
-            isReportInteractive: $options->isReportInteractive,
-        );
-        $reportNs = hrtime(true) - $reportStart;
-
-        $this->emitRuntimePayload(
-            shouldEmit:       $printRuntime,
-            output:           $output,
-            runtimeStart:     $runtimeStart,
-            phaseDurationsNs: [
-                                       'discoverParseNs' => $discoverParseNs,
-                                       'analyseNs' => $analyseNs,
-                                       'scoreNs' => $scoreNs,
-                                       'reportNs' => $reportNs,
-                                   ],
-            filesParsed:           $sources->parsedFileCount(),
-            rulesExecuted:         count($registry->enabledRules($config)),
-            runtimeTimingObserver: $runtimeTimingObserver,
-            isDetailed:            $runtimeDetailed,
-        );
-
-        return $exitCode;
     }
 
     /**
@@ -618,7 +766,18 @@ final class AnalyseCommand extends Command
                 return null;
             }
 
-            $parsed = (new UnifiedDiffParser())->parse($patch);
+            try {
+                $parsed = (new GitDiffProvider())->parseStdinPatch($projectRoot, $patch);
+            } catch (DiffException $exception) {
+                // Reached when `--diff -` receives text that is not a patch, such as an upstream error message piped in by mistake.
+                // That text cannot define the changed region, so the parser's reason becomes a changed-region diagnostic and the run refuses.
+                $diagnostics[] = new RunDiagnostic(
+                    type:    RunDiagnostic::CHANGED_REGION_TYPE,
+                    message: $exception->getMessage(),
+                );
+
+                return null;
+            }
 
             return new DiffResult(
                 active:       true,

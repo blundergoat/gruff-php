@@ -13,8 +13,8 @@ use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Output\Reporter\FailThreshold;
 use GruffPhp\Output\Reporter\FailThresholds;
 use GruffPhp\Rules\Docs\MissingPhpdocRule;
+use GruffPhp\Rules\Docs\RegexCommentRule;
 use GruffPhp\Rules\RuleRegistry;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Size\FileLengthRule;
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -199,19 +199,19 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
     /**
      * Verify loads a YAML block-list rule option as a string list.
      *
-     * @return void - Asserts additionalFunctions contains exactly the configured custom_runner entry.
+     * @return void - Asserts functionNames contains exactly the configured custom_match entry.
      */
     public function testLoadsYamlBlockListRuleOptions(): void
     {
         $path = $this->writeTempConfig(
-            "rules:\n    security.dangerous-function-call:\n        options:\n            additionalFunctions:\n                - 'custom_runner'\n",
+            "rules:\n    docs.regex-comment:\n        options:\n            functionNames:\n                - 'custom_match'\n",
             '.yaml',
         );
 
         $config   = (new ConfigLoader(dirname($path)))->load(basename($path), RuleRegistry::defaults());
-        $settings = $config->ruleSettings(DangerousFunctionCallRule::ID);
+        $settings = $config->ruleSettings(RegexCommentRule::ID);
 
-        self::assertSame(['custom_runner'], $settings->stringListOption('additionalFunctions'));
+        self::assertSame(['custom_match'], $settings->stringListOption('functionNames'));
     }
 
     /**
@@ -403,6 +403,21 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
     public static function invalidInlineConfigProvider(): array
     {
         return [
+            ...self::invalidRuleAndProjectConfig(),
+            ...self::invalidFailureAndSelectorConfig(),
+            ...self::legacySecretPreviewConfig(),
+            ...self::invalidGateAndLegacyConfig(),
+        ];
+    }
+
+    /**
+     * Provides invalid config cases for rules and project settings.
+     *
+     * @return array<string, array{string, string}> - Named inputs and expected message fragments.
+     */
+    private static function invalidRuleAndProjectConfig(): array
+    {
+        return [
             'severity threshold without severity' => [
                 '{"rules":{"size.file-length":{"threshold":70}}}',
                 'Config key "rules.size.file-length.severity" must be "advisory", "warning", or "error".',
@@ -431,6 +446,17 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
                 '{"extends": "gruff.bogus"}',
                 "Unknown preset 'gruff.bogus'. Available presets: gruff.starter, gruff.recommended, gruff.strict.",
             ],
+        ];
+    }
+
+    /**
+     * Provides invalid config cases for failure conditions and selectors.
+     *
+     * @return array<string, array{string, string}> - Named inputs and expected message fragments.
+     */
+    private static function invalidFailureAndSelectorConfig(): array
+    {
+        return [
             'failureConditions rejects non-object' => [
                 '{"failureConditions":"strict"}',
                 'Config key "failureConditions" must be an object.',
@@ -475,6 +501,17 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
                 '{"allowlists":{"acceptedAbbreviations":["not-valid!"]}}',
                 'Config value "allowlists.acceptedAbbreviations" contains invalid identifier "not-valid!".',
             ],
+        ];
+    }
+
+    /**
+     * Provides removed allowlists.secretPreviews values of every shape; each must fail with the key's removal message.
+     *
+     * @return array<string, array{string, string}> - Named cases and expected removal messages.
+     */
+    private static function legacySecretPreviewConfig(): array
+    {
+        return [
             'legacy secret preview non-empty list' => [
                 '{"allowlists":{"secretPreviews":["legacy-preview"]}}',
                 '"allowlists.secretPreviews" is removed in 0.6.0',
@@ -499,6 +536,17 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
                 '{"allowlists":{"secretPreviews":[""]}}',
                 '"allowlists.secretPreviews" is removed in 0.6.0',
             ],
+        ];
+    }
+
+    /**
+     * Provides invalid config cases for gates and legacy options.
+     *
+     * @return array<string, array{string, string}> - Named inputs and expected message fragments.
+     */
+    private static function invalidGateAndLegacyConfig(): array
+    {
+        return [
             'failOn rejects non-map' => [
                 '{"failOn":"advisory"}',
                 'Config key "failOn" must be a map of command name to threshold.',
@@ -533,7 +581,15 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
             ],
             'minimumSeverity refuses the pre-0.6.0 gate map' => [
                 '{"minimumSeverity":{"analyse":"error"}}',
-                'Config key "minimumSeverity" is the display floor in 0.6.0 and takes one severity, not a per-command map; move the per-command exit gate to "failOn", which is the key that gates the exit code, or run "gruff-php migrate-config" to migrate your 0.5 config.',
+                "gruff-php migrate-config --config '.gruff-php.yaml' --output 'gruff-php.migrated.yaml'",
+            ],
+            'minimumSeverity rejects a list without map advice' => [
+                '{"minimumSeverity":["warning"]}',
+                'Config key "minimumSeverity" value "array" is not a severity: want advisory, warning or error.',
+            ],
+            'known retired selection points to migration' => [
+                '{"selection":{"excludeRules":["docs.stale-param-tag"]}}',
+                'Unknown rule id "docs.stale-param-tag" in "selection.excludeRules". This rule was retired. Run `gruff-php migrate-config',
             ],
             'minimumSeverity rejects a severity outside the ratified three' => [
                 '{"minimumSeverity":"medium"}',

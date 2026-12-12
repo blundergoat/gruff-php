@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Launch the local dashboard with an optional project, host, port, or scan timeout from the environment.
+# Pass paths to seed the first scan. For example, scripts/start-dev.sh src/Cli scans the CLI code in this checkout.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

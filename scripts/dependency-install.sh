@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Install this checkout's PHP and JavaScript dependencies, then audit each set.
+# Use the npm lockfile when present to install the locked versions.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

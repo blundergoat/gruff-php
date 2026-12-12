@@ -18,6 +18,7 @@ use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Engine\Source\SourceFile;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
@@ -28,6 +29,165 @@ use Symfony\Component\Process\Process;
  */
 final class GitDiffProviderTest extends TestCase
 {
+    /**
+     * Verify both kinds of staged-only metadata detect later worktree replacements.
+     * @return void - Asserts both divergent paths appear in the refusal.
+     */
+    public function testStagedDeletionAndModeChangeDetectWorktreeReplacements(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+        try {
+            $this->initialiseRepository($tempDir);
+            $this->runGit($tempDir, 'rm', 'DeleteMe.php');
+            file_put_contents($tempDir . '/DeleteMe.php', "<?php\n// replacement\n");
+            $this->runGit($tempDir, 'update-index', '--chmod=+x', 'Example.php');
+            file_put_contents($tempDir . '/Example.php', "<?php\n// unstaged\n");
+            $this->expectException(DiffException::class);
+            $this->expectExceptionMessage('DeleteMe.php, Example.php also has unstaged edits');
+            (new GitDiffProvider())->changedLines($tempDir, 'staged');
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify a nested project uses the same relative names for Git and discovery.
+     * @return void - Asserts that a sibling change is excluded and the nested path matches its line range.
+     */
+    public function testStagedPathsAreRelativeToTheSelectedPackage(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+        try {
+            $this->initialiseRepository($tempDir);
+            mkdir($tempDir . '/package');
+            file_put_contents($tempDir . '/package/Inside.php', "<?php\necho 1;\n");
+            file_put_contents($tempDir . '/Outside.php', "<?php\n");
+            $this->runGit($tempDir, 'add', '.');
+            $diff = (new GitDiffProvider())->changedLines($tempDir . '/package', 'staged');
+            self::assertSame(['Inside.php'], $diff->changedFiles);
+            self::assertSame(2, $diff->changedLines['Inside.php'][0]->endLine);
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Use Git's repository-relative stdin paths when scanning a nested package that has a same-named file at the repository root.
+     *
+     * @return void - Only the package file and its own changed line are selected.
+     */
+    public function testStdinPatchUsesSelectedPackagePaths(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+        try {
+            $this->initialiseRepository($tempDir);
+            mkdir($tempDir . '/package');
+            $package = $tempDir . '/package';
+            $plainPatch = "--- a/Inside.php\n+++ b/Inside.php\n@@ -1 +1 @@\n-old\n+new\n";
+            $rootChange = "diff --git a/Inside.php b/Inside.php\n" . $plainPatch;
+            $packageChange = str_replace(
+                ['a/Inside.php', 'b/Inside.php', '@@ -1 +1 @@'],
+                ['a/package/Inside.php', 'b/package/Inside.php', '@@ -9 +9 @@'],
+                $rootChange,
+            );
+            $provider = new GitDiffProvider();
+            $parsed = $provider->parseStdinPatch($package, $rootChange . $packageChange);
+
+            self::assertSame(['Inside.php'], $parsed['files']);
+            self::assertSame([9], array_column($parsed['lines']['Inside.php'], 'startLine'));
+            self::assertSame([], $provider->parseStdinPatch($package, $rootChange)['files']);
+            self::assertSame(['Inside.php'], $provider->parseStdinPatch($package, $plainPatch)['files']);
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Compare Git's permission-only diff with the same patch piped into a nested package.
+     * @return void - Both inputs select the full paths, including spaces and Git-quoted characters.
+     */
+    public function testMetadataOnlyPatchesSelectChangedFiles(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+        try {
+            $this->runGit($tempDir, 'init');
+            $this->runGit($tempDir, 'config', 'core.filemode', 'true');
+            $package = $tempDir . '/package';
+            $paths = ['a/Report b/Run.php', 'b/Wąż.php'];
+            // The first name contains Git's path separator text; the second is C-quoted in a default patch.
+            foreach ($paths as $path) {
+                mkdir(dirname($package . '/' . $path), 0777, true);
+                file_put_contents($package . '/' . $path, "<?php\n");
+            }
+            $this->runGit($package, 'add', '.');
+            // Only the executable bit differs from the index. There are no +++ headers or text hunks.
+            foreach ($paths as $path) {
+                chmod($package . '/' . $path, 0755);
+            }
+            $provider = new GitDiffProvider();
+            $patch = (new Process(['git', 'diff'], $package))->mustRun()->getOutput();
+            $parsed = $provider->parseStdinPatch($package, $patch);
+            self::assertSame($paths, $provider->changedLines($package, 'unstaged')->changedFiles);
+            self::assertSame($paths, $parsed['files']);
+            self::assertSame(array_fill_keys($paths, []), $parsed['lines']);
+            // Git also omits text headers when adding an empty source file.
+            $emptyFile = "diff --git a/package/Empty.php b/package/Empty.php\nnew file mode 100644\nindex 0000000..e69de29\n";
+            self::assertSame(['Empty.php'], $provider->parseStdinPatch($package, $emptyFile)['files']);
+            $copy = "diff --git a/package/Original.php b/package/New copy.php\nsimilarity index 100%\ncopy from package/Original.php\ncopy to package/New copy.php\n";
+            self::assertSame(['New copy.php'], $provider->parseStdinPatch($package, $copy)['files']);
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Validate every hunk and keep header-like source lines attached to their file.
+     * @return void - Asserts the path and range of a complete hunk and must reject its truncated successor.
+     */
+    public function testStdinPatchChecksSubsequentHunkCounts(): void
+    {
+        $parser = new UnifiedDiffParser();
+        $patch = "--- a/Table.php\n+++ b/Table.php\n@@ -1 +1 @@\n--- old\n+++ new\n";
+        $parser->assertStdinPatch($patch);
+        $parsed = $parser->parse($patch);
+        self::assertSame(['Table.php'], $parsed['files']);
+        self::assertSame(1, $parsed['lines']['Table.php'][0]->startLine);
+        $this->expectException(DiffException::class);
+        $this->expectExceptionMessage('Stdin did not contain a unified diff');
+        $parser->assertStdinPatch($patch . "@@ -2,0 +2,1 @@\n");
+    }
+
+    /**
+     * Accept Git's optional blank context marker and mail signature, while requiring every file section to finish.
+     * @return void - Asserts the new-side range and a diagnostic for each incomplete tail.
+     */
+    public function testBlankContextAndTrailingFileSections(): void
+    {
+        $parser = new UnifiedDiffParser();
+        $header = "--- a/Example.php\n+++ b/Example.php\n";
+        $patch = $header . "@@ -1,2 +1,2 @@\n\n-old\n+new\n";
+        $parser->assertStdinPatch($patch . "-- \n2.40.0\n");
+        self::assertSame(2, $parser->parse($patch)['lines']['Example.php'][0]->startLine);
+        // A completed first change must not hide a trailing incomplete hunk or file header.
+        $metadataAfterFilePair = "diff --git a/Example.php b/Example.php\n" . $header . "new mode 100755\n";
+        $incompleteSections = [
+            $header . "@@ -4 +4 @@\n", $header, "diff --git a/Next b/Next\n",
+            "\n+++ b/Other.php\n@@ -1 +1 @@\n-old\n+new\n", $metadataAfterFilePair,
+        ];
+        foreach ($incompleteSections as $incomplete) {
+            try {
+                $parser->assertStdinPatch($patch . $incomplete);
+                self::fail('Accepted an incomplete patch section.');
+            } catch (DiffException $exception) {
+                self::assertStringContainsString('did not contain a unified diff', $exception->getMessage());
+            }
+        }
+    }
+
     /**
      * Verify diff finding filter keeps only touched changed line findings.
      *
@@ -124,6 +284,56 @@ final class GitDiffProviderTest extends TestCase
             self::assertContains('Added.php', $baseRef->changedFiles);
             self::assertContains('DeleteMe.php', $baseRef->changedFiles);
             self::assertContains('Example.php', $baseRef->changedFiles);
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify staged mode refuses a staged file that was edited again without staging.
+     *
+     * @return void - Asserts DiffException naming Example.php as having unstaged edits.
+     */
+    public function testGitDiffProviderRefusesStagedFileWithUnstagedEdits(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+
+        try {
+            $this->initialiseRepository($tempDir);
+            file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 2;\n    }\n}\n");
+            $this->runGit($tempDir, 'add', 'Example.php');
+            file_put_contents($tempDir . '/Example.php', "<?php\n// unstaged\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 2;\n    }\n}\n");
+
+            $this->expectException(DiffException::class);
+            $this->expectExceptionMessage('because Example.php also has unstaged edits');
+
+            (new GitDiffProvider())->changedLines($tempDir, 'staged');
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * Verify staged mode still runs when only a file outside the staged set has unstaged edits.
+     *
+     * @return void - Asserts the staged diff lists only Example.php, with changed ranges.
+     */
+    public function testGitDiffProviderAllowsUnstagedEditInAnotherFile(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $tempDir = $this->tempDir();
+
+        try {
+            $this->initialiseRepository($tempDir);
+            file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 2;\n    }\n}\n");
+            $this->runGit($tempDir, 'add', 'Example.php');
+            file_put_contents($tempDir . '/DeleteMe.php', "<?php\n// unstaged\nfinal class DeleteMe {}\n");
+
+            $staged = (new GitDiffProvider())->changedLines($tempDir, 'staged');
+
+            self::assertSame(['Example.php'], $staged->changedFiles);
+            self::assertNotSame([], $staged->rangesFor('Example.php'));
         } finally {
             $this->removeDir($tempDir);
         }
@@ -283,31 +493,34 @@ final class GitDiffProviderTest extends TestCase
     }
 
     /**
-     * Verify symbol scope keeps a signature-line finding when the changed hunk is inside the method body.
+     * Pin method, constant, property and enum-case ownership when the changed line lies inside a declaration.
      *
-     * @return void - Asserts the changed method's signature finding remains and the sibling's is suppressed.
+     * @param int       $changedLine - Line selected by the hook.
+     * @param list<int> $expected    - Finding anchors that belong to the edited declaration.
+     *
+     * @return void - Verifies retained member and class anchors and the corresponding suppression count.
      */
-    public function testDiffFindingFilterSymbolScopeKeepsSignatureFindingForChangedBody(): void
+    #[TestWith([11, [2, 9]])]
+    #[TestWith([14, [2, 13]])]
+    #[TestWith([17, [2, 16]])]
+    #[TestWith([21, [21]])]
+    public function testSymbolScopeKeepsFindingsOnTheEditedDeclarationAndItsClass(int $changedLine, array $expected): void
     {
-        $unit       = $this->analysisUnit('src/Example.php', $this->symbolScopeSource());
-        $diffResult = new DiffResult(
+        $path = 'src/Example.php';
+        $unit = $this->analysisUnit($path, $this->symbolScopeSource());
+        $diff = new DiffResult(
             active:       true,
             mode:         'explicit-ranges',
             base:         null,
-            changedLines: ['src/Example.php' => [new ChangedLineRange(11, 11)]],
-            changedFiles: ['src/Example.php'],
+            changedLines: [$path => [new ChangedLineRange($changedLine, $changedLine)]],
+            changedFiles: [$path],
             message:      'test',
         );
-        $findings   = [
-            $this->finding('src/Example.php', 4),
-            $this->finding('src/Example.php', 9),
-        ];
+        $findings = array_map(fn(int $line): Finding => $this->finding($path, $line), [2, 4, 9, 13, 16, 21, 22]);
+        $result   = (new DiffFindingFilter())->apply($findings, $diff, [$unit], DiffFindingFilter::SCOPE_SYMBOL);
 
-        $result = (new DiffFindingFilter())->apply($findings, $diffResult, [$unit], DiffFindingFilter::SCOPE_SYMBOL);
-
-        self::assertCount(1, $result->findings);
-        self::assertSame(9, $result->findings[0]->line);
-        self::assertSame(1, $result->suppressedCount);
+        self::assertSame($expected, array_map(static fn(Finding $finding): ?int => $finding->line, $result->findings));
+        self::assertSame(count($findings) - count($expected), $result->suppressedCount);
     }
 
     /**
@@ -538,7 +751,7 @@ PATCH,
     }
 
     /**
-     * Provide sibling-method source for symbol-scope filtering tests.
+     * Provide distinct declarations with multiline bodies and initializers for range selection.
      *
      * @return string - PHP source declaring one edited and one untouched sibling method for scope filtering
      */
@@ -557,6 +770,16 @@ final class Example
     {
         echo 'new';
     }
+    public const DEFAULTS = [
+        1,
+    ];
+    public array $values = [
+        2,
+    ];
+}
+enum Mode: string {
+    case Fast = 'fast';
+    case Slow = 'slow';
 }
 PHP;
     }

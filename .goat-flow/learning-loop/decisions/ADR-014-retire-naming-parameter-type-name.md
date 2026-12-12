@@ -8,7 +8,7 @@
 
 `naming.parameter-type-name` is removed from gruff-php. The rule class, its fixture, every test that targets the rule, the rule registry entry, the rule's priority slot in `RuleRegistry::NAMING_RULE_PRIORITY`, the rule's documentation entry in `docs/rules.md`, and the project's `.gruff-php.yaml` block for the rule are all deleted in the same change.
 
-The cross-port sibling rule of the same name in gruff-py is retired in lockstep (see `gruff-py/.goat-flow/decisions/ADR-018-retire-naming-parameter-type-name.md`).
+The cross-port sibling rule of the same name in gruff-py is retired in lockstep (see gruff-py ADR-018, retire naming parameter-type-name).
 
 ## Context
 

@@ -149,7 +149,12 @@ final readonly class SelectionConfigParser
         foreach ($ruleIds as $ruleId) {
 
             if (!$registry->has($ruleId)) {
-                throw new ConfigException(sprintf('Unknown rule id "%s" in "selection.%s".', $ruleId, $key));
+                $message = sprintf('Unknown rule id "%s" in "selection.%s".', $ruleId, $key);
+                // A retired id fails the same way, but the config error adds the migration hint so the user knows how to update the file.
+                if (in_array($ruleId, ConfigMigrator::retiredRuleIds(), true)) {
+                    $message .= ' This rule was retired. ' . ConfigMigrator::MIGRATION_HINT;
+                }
+                throw new ConfigException($message);
             }
         }
 

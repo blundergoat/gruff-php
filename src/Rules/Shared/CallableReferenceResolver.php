@@ -144,7 +144,7 @@ final class CallableReferenceResolver
      *
      * @return array{target: Expr, method: Expr}|null - Receiver and method expressions, or null outside the supported exact two-slot shape.
      */
-    private static function callableArrayExpressions(Node $node): ?array
+    public static function callableArrayExpressions(Node $node): ?array
     {
 
         if (!$node instanceof Expr\Array_ || count($node->items) !== self::CALLABLE_PART_COUNT) {

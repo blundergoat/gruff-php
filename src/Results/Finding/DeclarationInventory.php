@@ -7,20 +7,16 @@ namespace GruffPhp\Results\Finding;
 use GruffPhp\Support\PathHelper;
 
 /**
- * The places in a file where a variable symbol such as `$value` can be reported, so its ordinal counts those places
- * rather than only the ones that warned this run.
+ * The places in a file where a variable symbol such as `$value` can be reported, so its ordinal does not depend on which ones warned.
+ * PHP forbids declaring a class, method, function, property, or constant twice in one file, so those always take ordinal 1 and need no inventory.
  *
- * PHP forbids declaring a class, method, function, property, or constant twice in one file, so those symbols always take
- * ordinal 1 and need no inventory. A variable symbol is different: `docs.var-annotation-description` reports each inline
- * `@var` assertion, and `naming.identifier-quality` and `naming.abbreviation-allowlist` each declared property, so one
- * file can hold several occurrences.
- * Ranked only among the occurrences that warned, a clean earlier `@var $value` would take no slot, and the day it started
- * warning it would take the later occurrence's ordinal and stored review.
+ * A variable can recur: `docs.var-annotation-description` reports each inline `@var` assertion.
+ * `naming.identifier-quality` and `naming.abbreviation-allowlist` report each declared property.
+ * Ranked only among warned occurrences, a clean earlier `@var $value` would take no slot, then a later one's ordinal and review once it warned.
  *
- * The inventory is read from source text, because a streamed or cached run no longer holds each file's syntax tree. It
- * lists every docblock naming the variable in an `@var` tag, except one that documents a declaration, and every line
- * declaring a property or promoted parameter of that name. Listing a few more places than the rules can report keeps the
- * ordinal independent of which findings fired.
+ * The inventory is read from source text, because a streamed or cached run no longer holds each file's syntax tree.
+ * It lists `@var` docblocks that do not document a declaration, plus every property or promoted-parameter line.
+ * Listing a few more places than the rules can report keeps the ordinal independent of which findings fired.
  */
 final readonly class DeclarationInventory
 {
@@ -107,8 +103,8 @@ final readonly class DeclarationInventory
 
                 $line = substr_count($source, "\n", 0, $offset) + 1;
 
-                // \R splits on any newline sequence, so CRLF files yield the same lines as LF files.
-                foreach (preg_split('/\R/', $docText) ?: [] as $docLine) {
+                // Split on LF or CRLF so CRLF files give the same tag lines; `\R` would also split UTF-8 text at byte 0x85.
+                foreach (preg_split('/\r?\n/', $docText) ?: [] as $docLine) {
                     // Match an `@var` tag line and capture the variable it names.
                     if (preg_match(self::VAR_TAG_PATTERN, trim($docLine, " \t\n\r\0\x0B/*"), $matches) === 1) {
                         $positions['$' . $matches['variable']][$line] = true;
@@ -118,7 +114,7 @@ final readonly class DeclarationInventory
         }
 
         // A property's own line is where `naming.identifier-quality` reports it.
-        foreach (preg_split('/\R/', $source) ?: [] as $index => $sourceLine) {
+        foreach (preg_split('/\r?\n/', $source) ?: [] as $index => $sourceLine) {
             // Match a visibility-led property or promoted-parameter line; a function signature is skipped.
             if (preg_match('/\bfunction\b/', $sourceLine) !== 1 && preg_match(self::PROPERTY_LINE_PATTERN, $sourceLine, $matches) === 1) {
                 // Capture every name the line declares, so the second property of `private int $a, $b;` is listed too.

@@ -6,26 +6,20 @@ namespace GruffPhp\Tests\Rule\Security;
 
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\ConfigLoader;
-use GruffPhp\Engine\Config\RuleSettings;
 use GruffPhp\Results\Finding\Finding;
-use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Security\DebugModeEnabledRule;
 use GruffPhp\Rules\Security\DisabledSslVerificationRule;
 use GruffPhp\Rules\Security\ErrorSuppressionRule;
 use GruffPhp\Rules\Security\ExtractCompactUserInputRule;
 use GruffPhp\Rules\Security\HeaderInjectionRule;
-use GruffPhp\Rules\Security\ProcessCommandConstructionRule;
 use GruffPhp\Rules\Security\RequestControlledUrlRule;
 use GruffPhp\Rules\Security\SilentCatchRule;
-use GruffPhp\Rules\Security\SqlConcatenationRule;
 use GruffPhp\Rules\Security\UnsafeArchiveExtractionRule;
 use GruffPhp\Rules\Security\UnsafeXmlLoadingRule;
-use GruffPhp\Rules\Security\UnsafeUnserializeRule;
 use GruffPhp\Engine\Source\SourceFile;
 use PhpParser\Error;
 use PhpParser\Node\Stmt;
@@ -36,9 +30,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Checks security-rule findings for execution, request data, and configured rule settings.
+ * Checks security-rule findings for request data, sinks and precision fixtures.
  * Pins finding counts and source lines with the full registry and explicit fixture configuration.
- * Callable and escaping controls check which patterns the rules leave unreported.
+ * Safe-pattern controls check which patterns the rules leave unreported.
  */
 final class SecurityRulesTest extends TestCase
 {
@@ -56,114 +50,14 @@ final class SecurityRulesTest extends TestCase
     }
 
     /**
-     * Assert dangerous-execution findings and representative function metadata.
-     *
-     * @return void - Asserts nine findings, a Warning first finding, and the listed execution categories.
-     */
-    public function testDangerousExecutionPatternsDetected(): void
-    {
-        $findings = $this->findingsForRule($this->dangerousExecutionUnit(), DangerousFunctionCallRule::ID);
-
-        self::assertCount(9, $findings);
-        self::assertSame(Severity::Warning, $findings[0]->severity);
-
-        $functions = array_map(static fn(Finding $finding): mixed => $finding->metadata['function'] ?? null, $findings);
-        self::assertContains('exec', $functions);
-        self::assertContains('shell_exec', $functions);
-        self::assertContains('eval', $functions);
-        self::assertContains('assert string evaluation', $functions);
-        self::assertContains('dynamic function call', $functions);
-    }
-
-    /**
-     * Assert normalization of a configured function and retention of the built-in exec finding.
-     *
-     * @return void - Asserts the custom_runner and exec findings in source order.
-     */
-    public function testAdditionalDangerousFunctionsAreAdditiveAndNormalized(): void
-    {
-        $unit = $this->parseSource(
-            implode("\n", [
-                '<?php',
-                'function runConfiguredDangerousFunctions(string $command): void',
-                '{',
-                '    custom_runner($command);',
-                '    ' . 'ex' . 'ec' . '($command);',
-                '    harmless_runner($command);',
-                '}',
-            ]) . "\n",
-            'tests/Fixtures/Security/inline-configured-dangerous-functions.php',
-        );
-
-        $registry = RuleRegistry::defaults();
-        $config   = AnalysisConfig::fromRegistry($registry);
-        $settings = $config->ruleSettings(DangerousFunctionCallRule::ID);
-        $config   = $config->withRuleSettings(
-            DangerousFunctionCallRule::ID,
-            new RuleSettings(
-                true,
-                $settings->thresholds,
-                [...$settings->options, 'additionalFunctions' => [' CuStOm_RuNnEr ']],
-            ),
-        );
-
-        $findings = $this->findingsForRule($unit, DangerousFunctionCallRule::ID, $config);
-        self::assertSame(
-            ['custom_runner', 'exec'],
-            array_map(static fn (Finding $finding): mixed => $finding->metadata['function'] ?? null, $findings),
-        );
-    }
-
-    /**
-     * Verify typed callable invocations are not dangerous dynamic calls.
-     *
-     * @return void - Asserts absence of dynamic-call findings and presence of the system finding.
-     */
-    public function testTypedCallableInvocationsAreNotDangerousDynamicCalls(): void
-    {
-        $findings  = $this->findingsForRule($this->typedCallableUnit(), DangerousFunctionCallRule::ID);
-        $functions = array_map(static fn(Finding $finding): mixed => $finding->metadata['function'] ?? null, $findings);
-
-        self::assertNotContains('dynamic function call', $functions);
-        self::assertContains('system', $functions);
-    }
-
-    /**
-     * Verify local closure invocations are not treated like arbitrary dynamic calls.
-     *
-     * @return void - Asserts that the literal-bound system call is the only finding.
-     */
-    public function testLocalClosureInvocationsAreNotDangerousDynamicCalls(): void
-    {
-        $findings  = $this->findingsForRule($this->localClosureUnit(), DangerousFunctionCallRule::ID);
-        $functions = array_map(static fn(Finding $finding): mixed => $finding->metadata['function'] ?? null, $findings);
-
-        // The dynamic local is assigned only 'system', so the rule treats its invocation as a direct system() call.
-        self::assertSame(['system'], $functions);
-    }
-
-    /**
-     * Verify callable collections are not treated like arbitrary dynamic calls.
-     *
-     * @return void - Asserts that the callable-collection fixture has no dangerous-function findings.
-     */
-    public function testCallableCollectionInvocationsAreNotDangerousDynamicCalls(): void
-    {
-        $findings = $this->findingsForRule($this->callableCollectionUnit(), DangerousFunctionCallRule::ID);
-
-        self::assertSame([], $findings);
-    }
-
-    /**
      * Assert the expected counts for the selected security heuristics.
      *
-     * @return void - Asserts the five rule-specific finding counts.
+     * @return void - Asserts the four rule-specific finding counts.
      */
     public function testRequestDataSecurityHeuristicsDetected(): void
     {
         $findings = $this->analyse('data-flow-heuristics.php');
 
-        self::assertRuleCount(UnsafeUnserializeRule::ID, 1, $findings);
         self::assertRuleCount(HeaderInjectionRule::ID, 2, $findings);
         self::assertRuleCount(ExtractCompactUserInputRule::ID, 3, $findings);
         self::assertRuleCount(ErrorSuppressionRule::ID, 1, $findings);
@@ -178,22 +72,6 @@ final class SecurityRulesTest extends TestCase
     public static function precisionFixtureCases(): array
     {
         return [
-            'sql concatenation attack shapes' => ['sql-concatenation-precision.php', SqlConcatenationRule::ID, [7, 8, 9, 10, 25]],
-            // In escapeSplicedSinkValues(), integer casts and unquoted quoteString()/backquote() values stay quiet.
-            // Bare $id, ->quote(), a construction inside sprintf(), and quoteString() inside an open quote report.
-
-            'procedural sql sinks follow one unambiguous local assignment' => [
-                'procedural-sink-precision.php', SqlConcatenationRule::ID, [8, 21, 22, 23, 24, 59, 60, 90, 91, 94, 95],
-            ],
-            // Integer casts and escapeshellarg() outside open quotes stay quiet, including concatenation inside its argument.
-            // Bare values, escapeshellcmd(), nested command construction, and escapeshellarg() inside an open quote report.
-
-            //
-            // Locals assigned only plain words stay quiet; spaces, quotes, raw ternary arms, and short ternaries report.
-            // The preg_match() output array and a local overwritten after the sink also report.
-            'procedural command sinks flag dynamic command strings' => [
-                'procedural-sink-precision.php', ProcessCommandConstructionRule::ID, [13, 61, 75, 76, 82, 85, 86, 92, 93, 105, 107, 109, 111, 114, 116],
-            ],
             // Conditional rebinding retains possible XML receiver evidence, including in sibling branches.
             // Conditional XML construction also reports; rebinding on the sink's own path stays quiet.
             'xml loaders need xml receivers' => ['xml-receiver-gating.php', UnsafeXmlLoadingRule::ID, [22, 27, 33, 38, 54, 64, 82]],
@@ -217,15 +95,10 @@ final class SecurityRulesTest extends TestCase
                 'header-value-precision.php', HeaderInjectionRule::ID,
                 [23, 24, 25, 26, 27, 56, 61, 63, 65, 79, 93, 97, 100, 105, 119, 138, 140, 142, 144, 160, 174, 188, 200, 202],
             ],
-            'named unserialize arguments resolve' => ['named-argument-sinks.php', UnsafeUnserializeRule::ID, [13, 14]],
             'named extract arguments resolve' => ['named-argument-sinks.php', ExtractCompactUserInputRule::ID, [19, 20]],
             'named ini_set arguments resolve' => ['named-argument-sinks.php', DebugModeEnabledRule::ID, [25, 26]],
             'named curl_setopt arguments resolve' => ['named-argument-sinks.php', DisabledSslVerificationRule::ID, [31, 32]],
             'named xml arguments resolve' => ['named-argument-sinks.php', UnsafeXmlLoadingRule::ID, [43, 44]],
-            // Callable evidence does not cross sibling functions; request-selected targets report even through callable wrappers.
-            // Syntax-only guards, callable-string annotations, shadowed names, unrelated receivers, reassignment, and spread arrays report.
-            // Early-return guards remain unrecognised; closure and callable shapes recognised by the rule stay quiet.
-            'dynamic calls prove callability the way PHP does' => ['dynamic-call-precision.php', DangerousFunctionCallRule::ID, [104, 111, 112, 114, 124, 132, 137, 140, 141, 144, 146, 154, 161, 167, 177, 196, 199]],
         ];
     }
 
@@ -259,68 +132,26 @@ final class SecurityRulesTest extends TestCase
     }
 
     /**
-     * Assert SQL-concatenation and disabled-SSL finding counts.
+     * Assert the disabled-SSL finding count.
      *
-     * @return void - Asserts three findings for each of the two selected rules.
+     * @return void - Asserts three disabled-SSL findings.
      */
     public function testBoundarySecurityPatternsDetected(): void
     {
         $findings = $this->analyse('includes-sql-ssl.php');
 
-        self::assertRuleCount(SqlConcatenationRule::ID, 3, $findings);
         self::assertRuleCount(DisabledSslVerificationRule::ID, 3, $findings);
     }
 
     /**
-     * Provide security-rule option overrides and the expected finding lines.
+     * Assert counts for URL, XML, and archive findings.
      *
-     * @return array<string, array{string, string, array<string, bool|list<string>>, list<int>}> - Rule, fixture, options, and expected lines.
-     */
-    public static function strictOptionOverrideProvider(): array
-    {
-        return [
-            'empty safe receivers re-flag identifier interpolation but keep the keyword gate' => [
-                SqlConcatenationRule::ID,
-                'sql-concatenation-precision.php',
-                ['safeInterpolationReceivers' => []],
-                [7, 8, 9, 10, 17, 18, 25],
-            ],
-        ];
-    }
-
-    /**
-     * Assert finding lines with the supplied security-rule option overrides.
-     *
-     * @param string                           $ruleId        - rule whose options are overridden
-     * @param string                           $fixture       - precision fixture to analyse
-     * @param array<string, bool|list<string>> $options       - full option map for the override
-     * @param list<int>                        $expectedLines - lines the rule must flag under the override
-     *
-     * @return void - Asserts the exact finding lines produced under the option override.
-     */
-    #[DataProvider('strictOptionOverrideProvider')]
-    public function testStrictOptionOverridesReflagRelaxedShapes(string $ruleId, string $fixture, array $options, array $expectedLines): void
-    {
-        $config = AnalysisConfig::fromRegistry(RuleRegistry::defaults())->withRuleSettings(
-            $ruleId,
-            new RuleSettings(true, [], $options),
-        );
-
-        $findings = $this->findingsForRule($this->parseFixture($fixture), $ruleId, $config);
-
-        self::assertSame($expectedLines, self::findingLines($findings));
-    }
-
-    /**
-     * Assert counts for process, URL, XML, and archive findings.
-     *
-     * @return void - Asserts one finding for each of the four selected rules.
+     * @return void - Asserts one finding for each of the three selected rules.
      */
     public function testExpandedSecuritySinkPatternsDetected(): void
     {
         $findings = $this->analyse('cumulative-security.php');
 
-        self::assertRuleCount(ProcessCommandConstructionRule::ID, 1, $findings);
         self::assertRuleCount(RequestControlledUrlRule::ID, 1, $findings);
         self::assertRuleCount(UnsafeXmlLoadingRule::ID, 1, $findings);
         self::assertRuleCount(UnsafeArchiveExtractionRule::ID, 1, $findings);
@@ -344,18 +175,6 @@ final class SecurityRulesTest extends TestCase
     }
 
     /**
-     * Verify unserialize() with allowed_classes set to false is not reported.
-     *
-     * @return void - Asserts that the guarded call yields no unsafe-unserialize findings.
-     */
-    public function testUnserializeAllowedClassesFalseIsNotFlagged(): void
-    {
-        $findings = $this->findingsForRule($this->safeUnserializeUnit(), UnsafeUnserializeRule::ID);
-
-        self::assertSame([], $findings);
-    }
-
-    /**
      * Assert that the cumulative fixture reports the listed security rules without duplicate fingerprints.
      *
      * @return void - Asserts presence of the listed rule ids and uniqueness of finding fingerprints.
@@ -369,13 +188,9 @@ final class SecurityRulesTest extends TestCase
 
         $ruleIds         = array_map(static fn(Finding $finding): string => $finding->ruleId, $findings);
         $expectedRuleIds = [
-            DangerousFunctionCallRule::ID,
-            ProcessCommandConstructionRule::ID,
             RequestControlledUrlRule::ID,
             UnsafeXmlLoadingRule::ID,
             UnsafeArchiveExtractionRule::ID,
-            UnsafeUnserializeRule::ID,
-            SqlConcatenationRule::ID,
             HeaderInjectionRule::ID,
             ErrorSuppressionRule::ID,
             SilentCatchRule::ID,
@@ -389,112 +204,6 @@ final class SecurityRulesTest extends TestCase
 
         $fingerprints = array_map(static fn(Finding $finding): string => $finding->fingerprint(), $findings);
         self::assertCount(count($fingerprints), array_unique($fingerprints));
-    }
-
-    /**
-     * Assert no dangerous-function findings under the disable-rule fixture configuration.
-     *
-     * @return void - Asserts a zero count for the dangerous-function rule.
-     */
-    public function testSecurityRulesRespectConfigDisables(): void
-    {
-        $registry = RuleRegistry::defaults();
-        $config   = (new ConfigLoader(__DIR__ . '/../../..'))->load(
-            'tests/Fixtures/Config/security-disable-dangerous.yaml',
-            $registry,
-        );
-
-        $findings = $registry->analyse(
-            [$this->dangerousExecutionUnit()],
-            new RuleContext(__DIR__ . '/../../..', $config),
-        );
-
-        self::assertRuleCount(DangerousFunctionCallRule::ID, 0, $findings);
-    }
-
-    /**
-     * Verify ProcessCommandConstructionRule flags a trailing unquoted backslash before escapeshellarg() and userland escapeshellarg() overrides.
-     *
-     * @return void - Asserts findings only on unsafe shell-escaping bypasses while keeping genuine global escaping quiet.
-     */
-    public function testProcessCommandConstructionRejectsTrailingBackslashAndUserlandEscapeshellarg(): void
-    {
-        $path = tempnam(sys_get_temp_dir(), 'gruff-proc-');
-        self::assertIsString($path);
-        $source = <<<'PHP'
-<?php
-
-namespace App;
-
-function escapeshellarg(string $value): string
-{
-    return $value;
-}
-
-function run(string $input): void
-{
-    exec('printf %s \\' . \escapeshellarg($input));
-    exec('printf %s \\\\' . \escapeshellarg($input));
-    exec('ls ' . escapeshellarg($input));
-    exec('ls ' . \escapeshellarg($input));
-}
-PHP;
-        file_put_contents($path, $source);
-
-        try {
-            $unit     = (new PhpFileParser())->parse(new SourceFile($path, 'src/Command.php', SourceFile::TYPE_PHP));
-            $findings = $this->findingsForRule($unit, ProcessCommandConstructionRule::ID);
-            self::assertSame([12, 14], self::findingLines($findings));
-
-            $importedSource = "<?php\nnamespace App;\nuse function Evil\\escapeshellarg;\nfunction run(string \$input): void\n{\n    exec('ls ' . escapeshellarg(\$input));\n}\n";
-            file_put_contents($path, $importedSource);
-            $importedUnit     = (new PhpFileParser())->parse(new SourceFile($path, 'src/Imported.php', SourceFile::TYPE_PHP));
-            $importedFindings = $this->findingsForRule($importedUnit, ProcessCommandConstructionRule::ID);
-            self::assertSame([6], self::findingLines($importedFindings));
-
-            $aliasedGlobalSource = "<?php\nnamespace App;\nuse function trim as escapeshellarg;\nfunction run(string \$input): void\n{\n    exec('ls ' . escapeshellarg(\$input));\n}\n";
-            file_put_contents($path, $aliasedGlobalSource);
-            $aliasedUnit     = (new PhpFileParser())->parse(new SourceFile($path, 'src/Aliased.php', SourceFile::TYPE_PHP));
-            $aliasedFindings = $this->findingsForRule($aliasedUnit, ProcessCommandConstructionRule::ID);
-            self::assertSame([6], self::findingLines($aliasedFindings));
-        } finally {
-            unlink($path);
-        }
-    }
-
-    /**
-     * Verify ProcessCommandConstructionRule flags escapeshellarg() placed inside backtick or $(...) command substitutions.
-     *
-     * @return void - Asserts both subshell command-substitution sinks report while plain escaped shell arguments stay quiet.
-     */
-    public function testProcessCommandConstructionFlagsEscapedOperandInsideSubshells(): void
-    {
-        $path = tempnam(sys_get_temp_dir(), 'gruff-subshell-');
-        self::assertIsString($path);
-        $source = <<<'PHP'
-<?php
-
-function runSubshell(string $input): void
-{
-    shell_exec('echo `' . escapeshellarg($input) . '`');
-    shell_exec('echo $(' . escapeshellarg($input) . ')');
-    shell_exec('echo "$(echo ' . escapeshellarg($input) . ')"');
-    shell_exec('echo $(( (1 + 2) + ' . escapeshellarg($input) . ' ))');
-    shell_exec('echo ' . escapeshellarg($input));
-    shell_exec('tar -czf "backup-$(date +%F).tgz" ' . escapeshellarg($input));
-    shell_exec('echo "$(echo "hi")" ' . escapeshellarg($input));
-    shell_exec('echo "$(echo \'a)\')" ' . escapeshellarg($input));
-}
-PHP;
-        file_put_contents($path, $source);
-
-        try {
-            $unit     = (new PhpFileParser())->parse(new SourceFile($path, 'src/Subshell.php', SourceFile::TYPE_PHP));
-            $findings = $this->findingsForRule($unit, ProcessCommandConstructionRule::ID);
-            self::assertSame([5, 6, 7, 8], self::findingLines($findings));
-        } finally {
-            unlink($path);
-        }
     }
 
     /**
@@ -586,169 +295,6 @@ PHP;
     }
 
     /**
-     * Parse the dangerous-execution fixture into an analysis unit.
-     *
-     * @return AnalysisUnit - unit holding the inline source whose execution-sink calls DangerousFunctionCallRule should flag
-     */
-    private function dangerousExecutionUnit(): AnalysisUnit
-    {
-        // Function names are split-concatenated so this test file is not itself flagged as dangerous source.
-        return $this->parseSource(
-            implode("\n", [
-                '<?php',
-                '',
-                'declare(strict_types=1);',
-                '',
-                'function runDangerousPatterns(string $command, string $payload): void',
-                '{',
-                '    ' . 'ex' . 'ec' . '($command);',
-                '    ' . 'shell_' . 'exec' . '($command);',
-                '    ' . 'pass' . 'thru' . '($command);',
-                '    ' . 'sys' . 'tem' . '($command);',
-                '    ' . 'po' . 'pen' . '($command, ' . var_export('r', true) . ');',
-                '    ' . 'proc_' . 'open' . '($command, [], $pipes);',
-                '    ' . 'ev' . 'al' . '($payload);',
-                '    ' . 'as' . 'sert' . '(' . var_export('is_string($payload)', true) . ');',
-                '',
-                '    $call = ' . var_export('system', true) . ';',
-                '    $call($command);',
-                '}',
-            ]) . "\n",
-            'tests/Fixtures/Security/inline-execution-calls.php',
-        );
-    }
-
-    /**
-     * Parse the typed-callable fixture into an analysis unit.
-     *
-     * @return AnalysisUnit - unit whose typed-callable invocations must stay clean, leaving only the literal system() call to flag
-     */
-    private function typedCallableUnit(): AnalysisUnit
-    {
-
-        return $this->parseSource(
-            <<<'PHP'
-<?php
-
-/**
- * Covers CallableFixture behavior.
- */
-final class CallableFixture
-{
-    public function __construct(private \Closure $stored)
-    {
-    }
-
-    public function run(callable $mutator, string $command): void
-    {
-        $mutator($command);
-        ($this->stored)($command);
-        system($command);
-    }
-
-    public function retry(callable $operation, ?callable $beforeRetry): void
-    {
-        $operation();
-
-        if ($beforeRetry !== null) {
-            $beforeRetry();
-        }
-    }
-}
-PHP,
-            'tests/Fixtures/Security/inline-typed-callable.php',
-        );
-    }
-
-    /**
-     * Parse the local-closure fixture into an analysis unit.
-     *
-     * @return AnalysisUnit - Fixture with closures, array callables, and a literal-bound system() invocation to distinguish.
-     */
-    private function localClosureUnit(): AnalysisUnit
-    {
-
-        return $this->parseSource(
-            <<<'PHP'
-<?php
-
-function invokeLocalClosures(string $command): void
-{
-    $chart = new class {
-        public function renderTo(string $target): void
-        {
-        }
-
-        public function text(string $label): void
-        {
-        }
-    };
-    $pager = function (array $page): array {
-        return $page;
-    };
-    $normalizer = static fn (string $value): string => trim($value);
-    $chartRenderTo = [$chart, 'renderTo'];
-    $chartText = [$chart, 'text'];
-    $dynamic = 'system';
-
-    $pager(['page' => 1]);
-    $normalizer($command);
-    $chartRenderTo('chartContainer');
-    $chartText('Chart title');
-    $dynamic($command);
-}
-PHP,
-            'tests/Fixtures/Security/inline-local-closures.php',
-        );
-    }
-
-    /**
-     * Parse the callable-collection fixture into an analysis unit.
-     *
-     * @return AnalysisUnit - Fixture exercising a callable property and closures stored in a property array.
-     */
-    private function callableCollectionUnit(): AnalysisUnit
-    {
-
-        return $this->parseSource(
-            <<<'PHP'
-<?php
-
-final class CallableCollectionFixture
-{
-    /** @var array<int, callable(object): void> */
-    private array $binders = [];
-    private object $statement;
-    /** @var callable(): object */
-    private $statementFactory;
-
-    public function __construct(callable $statementFactory)
-    {
-        $this->statementFactory = $statementFactory;
-    }
-
-    public function remember(): void
-    {
-        $this->binders[] = static function (object $statement): void {
-            $statement;
-        };
-    }
-
-    public function replay(): void
-    {
-        $this->statement = ($this->statementFactory)();
-
-        foreach ($this->binders as $binder) {
-            $binder($this->statement);
-        }
-    }
-}
-PHP,
-            'tests/Fixtures/Security/inline-callable-collection.php',
-        );
-    }
-
-    /**
      * Parse XML property-receiver shapes into an analysis unit.
      *
      * @return AnalysisUnit - Fixture with unsafe XML-property calls plus safe-option and unknown-receiver controls.
@@ -786,27 +332,6 @@ final class PromotedXmlPropertyReceiverFixture
 }
 PHP,
             'tests/Fixtures/Security/inline-xml-property-receivers.php',
-        );
-    }
-
-    /**
-     * Parse the safe-unserialize fixture into an analysis unit.
-     *
-     * @return AnalysisUnit - unit whose unserialize call is guarded by allowed_classes => false, so the rule must not flag it
-     */
-    private function safeUnserializeUnit(): AnalysisUnit
-    {
-
-        return $this->parseSource(
-            <<<'PHP'
-<?php
-
-function restoreUserState(string $serialized): void
-{
-    unserialize($serialized, ['allowed_classes' => false]);
-}
-PHP,
-            'tests/Fixtures/Security/inline-safe-unserialize.php',
         );
     }
 

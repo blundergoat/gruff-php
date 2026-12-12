@@ -52,25 +52,7 @@ final class SarifReporterTest extends TestCase
      */
     public function testSarifReporterEmitsRegistryRulesResultIdentityAndRunProperties(): void
     {
-        $finding = new Finding(
-            ruleId:           'security.dangerous-function-call',
-            message:          'Dangerous call to eval().',
-            filePath:         './src\\app.php',
-            line:             12,
-            severity:         Severity::Error,
-            pillar:           Pillar::Security,
-            tier:             RuleTier::V01,
-            confidence:       Confidence::High,
-            endLine:          13,
-            column:           5,
-            symbol:           'run',
-            remediation:      'Avoid eval.',
-            secondaryPillars: [Pillar::Maintainability],
-            metadata:         array_merge(
-                ['target' => 'eval'],
-                RemediationAction::Consider->metadata('allowlists.acceptedAbbreviations'),
-            ),
-        );
+        $finding = $this->findingWithRemediationMetadata();
         $findings = [$finding];
         $score    = (new ScoreCalculator())->calculate($findings, 10, null, DiffResult::inactive());
         $report   = $this->report($findings, $score);
@@ -96,12 +78,12 @@ final class SarifReporterTest extends TestCase
         self::assertArrayNotHasKey('informationUri', $driver);
         self::assertSame($sortedRuleIds, $ruleIds);
         self::assertContains('size.file-length', $ruleIds);
-        self::assertSame('security.dangerous-function-call', $this->stringValue($result, 'ruleId'));
-        self::assertSame('security.dangerous-function-call', $this->stringValue($matchingRule, 'id'));
-        self::assertSame('Dangerous function calls', $this->stringValue($matchingRule, 'name'));
+        self::assertSame('security.error-suppression', $this->stringValue($result, 'ruleId'));
+        self::assertSame('security.error-suppression', $this->stringValue($matchingRule, 'id'));
+        self::assertSame('Error suppression operator', $this->stringValue($matchingRule, 'name'));
         self::assertSame('warning', $this->stringValue($this->stringKeyedArray($matchingRule, 'properties'), 'defaultSeverity'));
         self::assertSame('error', $this->stringValue($result, 'level'));
-        self::assertSame('Dangerous call to eval().', $this->stringValue($this->stringKeyedArray($result, 'message'), 'text'));
+        self::assertSame('Error suppression hides a failing fopen().', $this->stringValue($this->stringKeyedArray($result, 'message'), 'text'));
         self::assertSame('src/app.php', $this->stringValue(
             $this->stringKeyedArray(
                 $this->stringKeyedArray(
@@ -133,9 +115,53 @@ final class SarifReporterTest extends TestCase
         $resultProperties = $this->stringKeyedArray($result, 'properties');
         self::assertSame(['maintainability'], $this->listValue($resultProperties, 'secondaryPillars'));
         $resultMetadata = $this->stringKeyedArray($resultProperties, 'metadata');
-        self::assertSame('eval', $resultMetadata['target'] ?? null);
+        self::assertSame('fopen', $resultMetadata['target'] ?? null);
         self::assertSame('CONSIDER', $resultMetadata['remediationAction'] ?? null);
         self::assertSame('allowlists.acceptedAbbreviations', $resultMetadata['configurationKey'] ?? null);
+        $this->assertRunScoreAndJsonMetadata($sarifRun, $score, $report);
+        self::assertArrayNotHasKey('codeFlows', $result);
+        self::assertArrayNotHasKey('threadFlows', $result);
+        self::assertArrayNotHasKey('fixes', $result);
+    }
+
+    /**
+     * Builds the fopen() error-suppression finding with a CONSIDER remediation that points at allowlists.acceptedAbbreviations, plus a full source span.
+     *
+     * @return Finding - Finding shared by the SARIF and JSON checks.
+     */
+    private function findingWithRemediationMetadata(): Finding
+    {
+        return new Finding(
+            ruleId:           'security.error-suppression',
+            message:          'Error suppression hides a failing fopen().',
+            filePath:         './src\\app.php',
+            line:             12,
+            severity:         Severity::Error,
+            pillar:           Pillar::Security,
+            tier:             RuleTier::V01,
+            confidence:       Confidence::High,
+            endLine:          13,
+            column:           5,
+            symbol:           'run',
+            remediation:      'Handle the fopen() failure.',
+            secondaryPillars: [Pillar::Maintainability],
+            metadata:         array_merge(
+                ['target' => 'fopen'],
+                RemediationAction::Consider->metadata('allowlists.acceptedAbbreviations'),
+            ),
+        );
+    }
+
+    /**
+     * Checks the SARIF run's schema version, score and grade, then the same finding's remediation metadata in JSON output.
+     *
+     * @param array<array-key, mixed> $sarifRun - Rendered SARIF run.
+     * @param ScoreReport $score - Expected score and grade.
+     * @param AnalysisReport $report - Original report for JSON rendering.
+     * @return void - Asserts the SARIF run properties and the JSON finding metadata.
+     */
+    private function assertRunScoreAndJsonMetadata(array $sarifRun, ScoreReport $score, AnalysisReport $report): void
+    {
         $runProperties = $this->stringKeyedArray($sarifRun, 'properties');
         self::assertSame('gruff.analysis.v3', $this->stringValue($runProperties, 'gruffSchemaVersion'));
         self::assertNotNull($score->composite, 'the fixture evaluated files, so it must carry a composite');
@@ -147,9 +173,6 @@ final class SarifReporterTest extends TestCase
         $jsonMetadata = $this->stringKeyedArray($jsonFinding, 'metadata');
         self::assertSame('CONSIDER', $jsonMetadata['remediationAction'] ?? null);
         self::assertSame('allowlists.acceptedAbbreviations', $jsonMetadata['configurationKey'] ?? null);
-        self::assertArrayNotHasKey('codeFlows', $result);
-        self::assertArrayNotHasKey('threadFlows', $result);
-        self::assertArrayNotHasKey('fixes', $result);
     }
 
     /**
@@ -472,7 +495,7 @@ final class SarifReporterTest extends TestCase
      * @return Finding - a single finding built from the given fields, ready to render through the SARIF reporter and assert against
      */
     private function finding(
-        string   $ruleId = 'security.dangerous-function-call',
+        string   $ruleId = 'security.error-suppression',
         string   $filePath = 'src/app.php',
         ?int     $line = 1,
         Severity $severity = Severity::Warning,

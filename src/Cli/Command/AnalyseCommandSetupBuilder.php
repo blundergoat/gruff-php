@@ -68,7 +68,12 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
-        $input->setArgument('paths', self::targetsForRoot($launchDirectory, $projectRoot, $positionalPaths));
+        // A file-only scan already has its target. An empty positional list must not add the launch directory to it.
+        $usesChangedPaths = $input->hasParameterOption(['--changed-ranges', '--since', '--diff'], true);
+        // Changed-range commands need an explicit operand. A default launch directory would make an omitted operand look intentional.
+        if ($positionalPaths !== [] || ($fileOptionPaths === [] && !$usesChangedPaths)) {
+            $input->setArgument('paths', self::targetsForRoot($launchDirectory, $projectRoot, $positionalPaths));
+        }
         self::reanchorFileOptionForRoot($input, $launchDirectory, $projectRoot);
 
         // A baseline path means what the user typed from the launch directory, as the targets do.
@@ -86,6 +91,7 @@ final readonly class AnalyseCommandSetupBuilder
             $output,
             $symfonyApplication,
             $projectRoot,
+            $launchDirectory,
             self::targetOutsideLaunchDirectory($launchDirectory, $requestedPaths),
         );
     }
@@ -135,7 +141,7 @@ final readonly class AnalyseCommandSetupBuilder
      * @param string       $projectRoot     - Root chosen by projectRootFromTargets().
      * @param list<string> $paths           - Scan targets as typed on the command line.
      *
-     * @return list<string> - Targets unchanged when both directories match; otherwise relative paths anchored to the launch directory.
+     * @return list<string> - Rebased targets, including the launch directory for an implicit scan when the project root is elsewhere.
      */
     public static function targetsForRoot(string $launchDirectory, string $projectRoot, array $paths): array
     {
@@ -143,6 +149,10 @@ final readonly class AnalyseCommandSetupBuilder
         // Paths the caller supplied already refer to the scan root when the command starts there.
         if ($launchDirectory === $projectRoot) {
             return $paths;
+        }
+
+        if ($paths === []) {
+            return [$launchDirectory];
         }
 
         return array_map(
@@ -248,26 +258,20 @@ final readonly class AnalyseCommandSetupBuilder
     /**
      * Choose a project root from the common ancestor of targets that realpath() can resolve.
      *
-     * Keep the launch directory when all resolved targets lie within it or no target resolves.
-     * For outside targets, use their common directory ancestor; a file contributes its containing directory.
+     * Nested operands keep the launch project's policy. External operands use their nearest shared marker.
      *
      * @param string       $launchDirectory - Working directory the command was started from.
-     * @param list<string> $paths           - CLI scan targets; empty or wholly unresolved lists use the launch directory.
+     * @param list<string> $paths           - CLI scan targets. An omitted operand scans the launch directory.
      *
      * @return string|null - Selected directory, or null when resolved targets have no common filesystem ancestor.
      */
     public static function projectRootFromTargets(string $launchDirectory, array $paths): ?string
     {
 
-        // With no operands, the launch directory is the project the caller asked to scan.
-        if ($paths === []) {
-            return $launchDirectory;
-        }
-
         $common = null;
 
         // Use existing targets to find the root that owns the scan and its config.
-        foreach ($paths as $path) {
+        foreach ($paths === [] ? ['.'] : $paths as $path) {
             $absolute = self::isAbsolutePath($path) ? $path : $launchDirectory . DIRECTORY_SEPARATOR . $path;
             $resolved = realpath($absolute);
 
@@ -295,12 +299,44 @@ final readonly class AnalyseCommandSetupBuilder
             }
         }
 
-        // Keep the launch directory when targets stay inside it or none resolve, so config, ignores, and baselines retain their anchor.
-        if ($common === null || self::isSameOrDescendant($common, $launchDirectory)) {
-            return $launchDirectory;
+        if ($common === null) {
+            // The launch project's config still applies to planned paths, such as a file checked before it has been created.
+            return self::nearestProjectRoot($launchDirectory) ?? $launchDirectory;
         }
 
-        return $common;
+        $launchRoot = self::nearestProjectRoot($launchDirectory);
+        // A nested package inside the launch project remains subject to that project’s ignore policy.
+        if ($launchRoot !== null && self::isSameOrDescendant($common, $launchRoot)) {
+            return $launchRoot;
+        }
+
+        return self::nearestProjectRoot($common) ?? (self::isSameOrDescendant($common, $launchDirectory) ? $launchDirectory : $common);
+    }
+
+    /**
+     * Locate the nearest project marker for a launch directory or an external scan.
+     *
+     * @param string $start - Directory whose ancestors may own the project.
+     *
+     * @return string|null - First marked directory, or null in an unmarked tree.
+     */
+    private static function nearestProjectRoot(string $start): ?string
+    {
+        // Walk toward the filesystem root so a subdirectory uses the nearest enclosing package.
+        for ($directory = $start; ; $directory = dirname($directory)) {
+            // Worktrees have a .git file. A repository with its own metadata has a .git/HEAD file.
+            if (
+                ConfigLoader::hasProjectConfig($directory)
+                || is_file($directory . '/composer.json')
+                || is_file($directory . '/.git')
+                || is_file($directory . '/.git/HEAD')
+            ) {
+                return $directory;
+            }
+            if ($directory === dirname($directory)) {
+                return null;
+            }
+        }
     }
 
     /**
@@ -308,12 +344,14 @@ final readonly class AnalyseCommandSetupBuilder
      *
      * @param string $path - Path as typed on the command line; empty is treated as relative.
      *
-     * @return bool - True for a POSIX path such as /srv/app or a Windows path such as C:\app.
+     * @return bool - True for a POSIX absolute path, a drive-absolute path, or a UNC path.
      */
     private static function isAbsolutePath(string $path): bool
     {
-        // A Windows absolute path is a drive letter, a colon, then either slash: C:\app or C:/app.
-        return $path !== '' && ($path[0] === '/' || preg_match('#^[A-Za-z]:[\\\\/]#', $path) === 1);
+        return str_starts_with($path, '/')
+            || str_starts_with($path, '\\\\')
+            // A drive letter requires a slash after the colon to be absolute.
+            || preg_match('#^[A-Za-z]:[\\\\/]#', $path) === 1;
     }
 
     /**
@@ -344,6 +382,7 @@ final readonly class AnalyseCommandSetupBuilder
      * @param OutputInterface         $output             - Console output used for the optional first-run init prompt.
      * @param SymfonyApplication|null $symfonyApplication - Console application used to dispatch init; null skips the first-run config offer.
      * @param string                  $projectRoot        - Root selected for target resolution and configuration discovery.
+     * @param string                  $launchDirectory    - Directory from which the caller opted into any tool execution.
      * @param string|null             $outsideTarget      - First of several targets outside the launch directory, or null.
      *
      * @return AnalyseCommandSetupResult - Ready setup, the first detected setup error, or an early initialization exit.
@@ -353,6 +392,7 @@ final readonly class AnalyseCommandSetupBuilder
         OutputInterface $output,
         ?SymfonyApplication $symfonyApplication,
         string $projectRoot,
+        string $launchDirectory,
         ?string $outsideTarget,
     ): AnalyseCommandSetupResult {
         $options = AnalyseCommandOptions::fromInput($input);
@@ -386,9 +426,69 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
+        // For an external package, run Infection from that project so its executable and config are the ones the user selected.
+        if ($options->mutation->shouldRunInfection && !self::isSameOrDescendant($launchDirectory, $projectRoot)) {
+            return AnalyseCommandSetupResult::reportError(
+                $this->usageReport($options, $formatResult, $failThreshold->value, 'Start Infection from the selected project to use its executable and configuration.'),
+                $formatResult,
+            );
+        }
+
+        $validated = $this->validateScanOptions($input, $options, $formatResult, $failThreshold, $outsideTarget);
+        // A bad --mutation-budget, a target-policy error or an unsupported flag combination ends setup here with a usage report.
+        if ($validated instanceof AnalyseCommandSetupResult) {
+            return $validated;
+        }
+        $options = $validated;
+
+        $registry = RuleRegistry::defaults();
+        // Both checks use the same registry. Report the first invalid selector before offering to create config.
+        $selectorError = $this->ruleFilterError($registry, $options) ?? $this->profileIncludeRuleError($registry, $options);
+        // Report an invalid rule selection before starting discovery or mutation testing.
+        if ($selectorError !== null) {
+            return AnalyseCommandSetupResult::reportError(
+                $this->usageReport($options, $formatResult, $failThreshold->value, $selectorError),
+                $formatResult,
+            );
+        }
+
+        $promptExitCode = MissingConfigPrompt::maybeOffer(
+            input:                   $input,
+            output:                  $output,
+            symfonyApplication:      $symfonyApplication,
+            projectRoot:             $projectRoot,
+            explicitConfigPath:      $options->configPath,
+            shouldSkipConfig:        $options->noConfig,
+            isMachineReadableFormat: $formatResult->isMachineReadable(),
+        );
+        // Initialization failed after the first-run offer, so return its exit code without starting analysis.
+        if ($promptExitCode !== null) {
+            return AnalyseCommandSetupResult::exitCode($promptExitCode);
+        }
+
+        return $this->loadSetupConfig($input, $projectRoot, $options, $registry, $formatResult, $failThreshold);
+    }
+
+    /**
+     * Checks the mutation budget, target policy and flag combinations before prompting or loading config.
+     *
+     * @param InputInterface $input - Source of the raw mutation budget flag.
+     * @param AnalyseCommandOptions $options - Parsed flags used by the scan and any usage report.
+     * @param OutputFormat $formatResult - Resolved format for usage errors.
+     * @param FailThreshold $failThreshold - Selected failure level for usage reports.
+     * @param string|null $outsideTarget - First out-of-root target, if any.
+     *
+     * @return AnalyseCommandOptions|AnalyseCommandSetupResult - Validated options or the first usage error.
+     */
+    private function validateScanOptions(
+        InputInterface $input,
+        AnalyseCommandOptions $options,
+        OutputFormat $formatResult,
+        FailThreshold $failThreshold,
+        ?string $outsideTarget,
+    ): AnalyseCommandOptions|AnalyseCommandSetupResult {
         $mutationBudget = $this->mutationBudget($input->getOption('mutation-budget'));
-        // --mutation-budget was set to something other than a whole number, so we cannot tell how many
-        // surviving mutants the user is willing to tolerate.
+        // A --mutation-budget that is not a whole number cannot say how many surviving mutants the user will tolerate.
         if ($mutationBudget === false) {
             return AnalyseCommandSetupResult::reportError(
                 $this->usageReport(
@@ -429,40 +529,29 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
-        $registry        = RuleRegistry::defaults();
-        $ruleFilterError = $this->ruleFilterError($registry, $options);
-        // Unknown includes can omit intended checks; unknown excludes leave intended checks enabled.
-        if ($ruleFilterError !== null) {
-            return AnalyseCommandSetupResult::reportError(
-                $this->usageReport($options, $formatResult, $failThreshold->value, $ruleFilterError),
-                $formatResult,
-            );
-        }
+        return $options;
+    }
 
-        $profileIncludeError = $this->profileIncludeRuleError($registry, $options);
-        // The user paired --profile with an --include-rule from a pillar that profile never scores,
-        // so the finding could never move the grade; explain both ways out.
-        if ($profileIncludeError !== null) {
-            return AnalyseCommandSetupResult::reportError(
-                $this->usageReport($options, $formatResult, $failThreshold->value, $profileIncludeError),
-                $formatResult,
-            );
-        }
-
-        $promptExitCode = MissingConfigPrompt::maybeOffer(
-            input:                   $input,
-            output:                  $output,
-            symfonyApplication:      $symfonyApplication,
-            projectRoot:             $projectRoot,
-            explicitConfigPath:      $options->configPath,
-            shouldSkipConfig:        $options->noConfig,
-            isMachineReadableFormat: $formatResult->isMachineReadable(),
-        );
-        // Initialization failed after the first-run offer, so return its exit code without starting analysis.
-        if ($promptExitCode !== null) {
-            return AnalyseCommandSetupResult::exitCode($promptExitCode);
-        }
-
+    /**
+     * Loads the scan config and resolves the effective rule selection and failure gates.
+     *
+     * @param InputInterface $input - Console input used to resolve the gate options.
+     * @param string $projectRoot - Scan root for config and baseline discovery.
+     * @param AnalyseCommandOptions $options - Validated analyse options.
+     * @param RuleRegistry $registry - Built-in rules available for selection.
+     * @param OutputFormat $formatResult - Format for the run or its setup error.
+     * @param FailThreshold $failThreshold - Initial failure level before project config applies.
+     *
+     * @return AnalyseCommandSetupResult - Ready setup or the config or reference error.
+     */
+    private function loadSetupConfig(
+        InputInterface $input,
+        string $projectRoot,
+        AnalyseCommandOptions $options,
+        RuleRegistry $registry,
+        OutputFormat $formatResult,
+        FailThreshold $failThreshold,
+    ): AnalyseCommandSetupResult {
         $options      = $options->withDefaultBaseline($projectRoot);
         $configLoader = new ConfigLoader($projectRoot, shouldResolveFromLaunchDir: true);
         $configResult = $this->config(

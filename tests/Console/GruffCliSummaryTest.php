@@ -19,7 +19,7 @@ final class GruffCliSummaryTest extends CliTestCase
 {
     /**
      * Number of source files gruff-php discovers in the mixed-language summary fixture; its tracked
-     * `vendor/ignored.php` is skipped as a third-party copy (FAMILY-CONTRACT.md section 7, precision-floor M04).
+     * `vendor/ignored.php` is skipped as a third-party copy (FAMILY-CONTRACT.md section 7).
      */
     private const MIXED_FIXTURE_FILES = 6;
 

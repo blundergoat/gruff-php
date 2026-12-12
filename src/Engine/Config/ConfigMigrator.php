@@ -20,8 +20,12 @@ use Symfony\Component\Yaml\Yaml;
  */
 final class ConfigMigrator
 {
+    /** Error-message tail telling the user how to run migrate-config when the loader rejects a 0.5 setting this migrator can rewrite. */
+    public const MIGRATION_HINT = "Run `gruff-php migrate-config --config '.gruff-php.yaml' --output 'gruff-php.migrated.yaml'`. "
+        . "Use your config path for the input, write the new file beside it, and retry analysis with `--config` pointing to the new file.";
+
     /**
-     * Verified rule IDs retired in ADR-006, ADR-014, ADR-018, ADR-023, ADR-026, ADR-027, ADR-034, and 0.6.0.
+     * Verified rule IDs retired in ADR-006, ADR-014, ADR-018, ADR-023, ADR-026, ADR-027, ADR-034, 0.6.0 and 0.7.0.
      * Kept explicit so migration strips known retired IDs without silently deleting a user's mistyped rule name.
      *
      * @var array<string, true>
@@ -50,11 +54,18 @@ final class ConfigMigrator
         'naming.negative-boolean' => true,
         'naming.parameter-type-name' => true,
         'naming.suffix-hungarian' => true,
+        'security.dangerous-function-call' => true,
+        'security.dependency-composer-path' => true,
         'security.dependency-composer-unpinned' => true,
+        'security.dependency-composer-vcs' => true,
         'security.github-actions-risky-workflow' => true,
         'security.insecure-random' => true,
         'security.path-traversal-file-access' => true,
+        'security.process-command-construction' => true,
+        'security.reflected-xss' => true,
         'security.sensitive-data-logging' => true,
+        'security.sql-concatenation' => true,
+        'security.unsafe-unserialize' => true,
         'security.variable-include' => true,
         'security.weak-crypto' => true,
         'sensitive-data.hardcoded-env-value' => true,
@@ -262,7 +273,7 @@ final class ConfigMigrator
             // Leaving selection.rules empty with no tier or pillar filter causes RuleSelection to run every rule in the registry.
             if ($selectionKey === 'rules' && $configuredRuleIds !== [] && $migratedRuleIds === [] && !$hasOtherIncludeSelectors) {
                 throw new ConfigException(
-                    'Every rule in selection.rules was retired in 0.6.0; leaving selection.rules empty would widen the scan to every rule. Choose replacement rules or remove selection.rules explicitly before migrating.',
+                    'Every rule in selection.rules was retired. Leaving selection.rules empty would widen the scan to every rule. Choose replacement rules or remove selection.rules explicitly before migrating.',
                 );
             }
 
@@ -308,7 +319,7 @@ final class ConfigMigrator
                 continue;
             }
 
-            // Drop verified retired rule IDs that no longer exist in the 0.6.0 registry.
+            // Drop retired rule IDs that no longer exist in the current registry.
             if (isset(self::RETIRED_RULE_IDS[$ruleId])) {
                 $removedCount++;
                 continue;

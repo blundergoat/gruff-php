@@ -73,21 +73,23 @@ final readonly class TestdoxReadabilityRule implements RuleInterface
                 continue;
             }
 
-            $methodName = $scope->name;
-            $words      = $this->splitWords($methodName);
+            $title = $this->renderTestdox($scope->name);
+            $words = preg_split('/\s+/', $title, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            $count = count($words);
 
 
-            if (count($words) >= $threshold) {
+            if ($count >= $threshold) {
                 continue;
             }
 
             $findings[] = new Finding(
                 ruleId:      self::ID,
                 message:     sprintf(
-                                 '%s would render as testdox "%s" (%d words), below the %d-word readability threshold.',
+                                 '%s would render as testdox "%s" (%d %s), below the %d-word readability threshold.',
                                  $scope->symbol,
-                                 $this->renderTestdox($words),
-                                 count($words),
+                                 $title,
+                                 $count,
+                                 $count === 1 ? 'word' : 'words',
                                  $threshold,
                              ),
                 filePath:    $analysisUnit->file->displayPath,
@@ -98,7 +100,7 @@ final readonly class TestdoxReadabilityRule implements RuleInterface
                 confidence:  Confidence::Low,
                 symbol:      $scope->symbol,
                 remediation: 'Rename the test so it describes the scenario and expected behaviour (e.g. testProcess -> testProcessRejectsCancelledOrders).',
-                metadata:    ['words' => count($words), 'threshold' => $threshold],
+                metadata:    ['words' => $count, 'threshold' => $threshold],
             );
         }
 
@@ -106,36 +108,22 @@ final readonly class TestdoxReadabilityRule implements RuleInterface
     }
 
     /**
-     * Splits a test method name into TestDox words for the readability check.
+     * Formats a method-name preview using PHPUnit's TestDox casing and word boundaries.
+     * The rule counts the words in this title and quotes it in the finding message.
      *
-     * @param string $methodName - Raw test method name; the test prefix is stripped and CamelCase split into words.
-     *
-     * @return list<string> - the test name's words in order, test prefix removed and CamelCase split; empty when the name reduces to nothing
+     * @param string $methodName - Test method name as declared; a custom TestDox title on the test is not consulted.
+     * @return string - Title with the test prefix removed; empty when nothing follows the prefix.
      */
-    private function splitWords(string $methodName): array
+    private function renderTestdox(string $methodName): string
     {
-        // Ignore PHPUnit naming syntax and treat inner capitals, spaces, and underscores as word boundaries for the threshold.
-        $name   = preg_replace('/^test[_]?/i', '', $methodName) ?? $methodName;
-        $name   = (string)preg_replace('/(?<!^)([A-Z])/', ' $1', $name);
-        $tokens = preg_split('/[\s_]+/', $name) ?: [];
-
-        // Drop empty tokens so the word count reflects real words, not separators between them.
-        return array_values(array_filter($tokens, static fn(string $token): bool => $token !== ''));
-    }
-
-    /**
-     * Renders the split words for this rule's finding preview.
-     *
-     * @param list<string> $words - Words split from the test name, in order; empty when the name reduced to nothing.
-     *
-     * @return string - Lowercase words joined by spaces for the finding preview; empty when no words remain.
-     */
-    private function renderTestdox(array $words): string
-    {
-        if ($words === []) {
-            return '';
+        $name = ucfirst(preg_replace('/^test_?/', '', $methodName) ?? $methodName);
+        // An underscore-separated name already supplies its own word boundaries and case.
+        if (str_contains($name, '_')) {
+            return trim(str_replace('_', ' ', $name));
         }
 
-        return strtolower(implode(' ', $words));
+        $name = preg_replace_callback('/(?!^)([A-Z])/', static fn(array $matches): string => ' ' . strtolower($matches[1]), $name) ?? $name;
+
+        return trim(preg_replace('/(\d+)/', ' $1', $name) ?? $name);
     }
 }

@@ -16,6 +16,48 @@ use Symfony\Component\Process\Process;
 final readonly class GitDiffProvider
 {
     /**
+     * Read a piped patch and select only the paths that belong to this scan.
+     *
+     * @param string $projectRoot - Package selected for analysis, which may sit below the Git repository root.
+     * @param string $patch - A Git diff with repository-relative paths or a plain unified patch with package-relative paths. Empty selects no files.
+     *
+     * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} Changed paths and ranges relative to the selected package.
+     * @throws DiffException When the patch contains an incomplete file or hunk.
+     */
+    public function parseStdinPatch(string $projectRoot, string $patch): array
+    {
+        $parser = new UnifiedDiffParser();
+        $parser->assertStdinPatch($patch);
+        $parsed = $parser->parse($patch);
+        // Plain unified patches use package-relative paths. An empty patch needs no Git lookup.
+        if ($parsed['files'] === [] || preg_match('/^diff --git /m', $patch) !== 1) {
+            return $parsed;
+        }
+
+        $gitPrefix = new Process(['git', 'rev-parse', '--show-prefix'], $projectRoot);
+        $gitPrefix->run();
+        $prefix = rtrim($gitPrefix->getOutput(), "\r\n");
+        // At the repository root or outside a checkout, the paths already describe the scan directory.
+        if (!$gitPrefix->isSuccessful() || $prefix === '') {
+            return $parsed;
+        }
+
+        $files = [];
+        $lines = [];
+        // Git can include changes from elsewhere in the repository when the user runs git diff inside a nested package.
+        foreach ($parsed['files'] as $path) {
+            // A similarly named file at the repository root or in a sibling package cannot select a local finding.
+            if (str_starts_with($path, $prefix)) {
+                $relative = substr($path, strlen($prefix));
+                $files[] = $relative;
+                $lines[$relative] = $parsed['lines'][$path];
+            }
+        }
+
+        return ['files' => $files, 'lines' => $lines];
+    }
+
+    /**
      * Runs the selected Git comparison and parses its changed paths and line ranges.
      * Working-tree mode also includes untracked, non-ignored files.
      *
@@ -23,7 +65,7 @@ final readonly class GitDiffProvider
      * @param string $mode - Which change set to diff: staged, unstaged, working-tree, or a base ref such as main.
      *
      * @return DiffResult - Active diff metadata; base is null for local modes and the requested ref otherwise.
-     * @throws DiffException - When no working tree is found, a Git command fails, or the ref is unsafe.
+     * @throws DiffException - When no working tree is found, a Git command fails, the ref is unsafe, or a staged file also has unstaged edits.
      */
     public function changedLines(string $projectRoot, string $mode): DiffResult
     {
@@ -43,10 +85,41 @@ final readonly class GitDiffProvider
         $parsed      = (new UnifiedDiffParser())->parse($process->getOutput());
         $isLocalMode = in_array($mode, ['staged', 'unstaged', 'working-tree'], true);
 
-        // Working-tree mode includes non-ignored files created but not added to Git; plain git diff HEAD
-        // omits them, which could otherwise produce a falsely clean result for new code.
+        // Working-tree mode adds non-ignored files that are not yet added to Git.
+        // Plain git diff HEAD omits them, which would show new code as falsely clean.
         if ($mode === 'working-tree') {
             $this->appendUntrackedFiles($projectRoot, $parsed['files'], $parsed['lines']);
+        }
+
+        // Analysis reads files from disk, so a staged file with unstaged edits would be scanned on lines the staged ranges do not describe.
+        // The run stops with an error naming each such file instead of reporting a falsely clean result.
+        if ($mode === 'staged') {
+            $staged = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '-z', '--']);
+            $unstaged = $this->gitPathList($projectRoot, ['diff', '--relative', '--name-only', '--no-renames', '-z', '--']);
+            $deleted = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '--diff-filter=D', '-z', '--']);
+            // A file removed from the index can already have a new, untracked replacement on disk.
+            foreach ($deleted as $path) {
+                $absolutePath = $projectRoot . DIRECTORY_SEPARATOR . $path;
+                // A replacement, including a dangling symlink, makes the staged deletion disagree with the working tree.
+                if (file_exists($absolutePath) || is_link($absolutePath)) {
+                    $unstaged[] = $path;
+                }
+            }
+            $diverged = array_values(array_intersect($staged, $unstaged));
+            // Name every conflicting file so the user can stage its edits or choose a working-tree diff.
+            if ($diverged !== []) {
+                sort($diverged, SORT_STRING);
+                throw new DiffException(sprintf(
+                    'Staged diff cannot be checked against working-tree files because %s also has unstaged edits; stage or stash unstaged changes, or use --diff working-tree.',
+                    implode(', ', $diverged),
+                ));
+            }
+            // Keep staged paths even for changes with no text hunk, such as a mode change.
+            foreach ($staged as $path) {
+                $this->appendChangedFile($path, $parsed['files'], $parsed['lines']);
+            }
+            sort($parsed['files'], SORT_STRING);
+            ksort($parsed['lines'], SORT_STRING);
         }
 
         // Local modes (staged/unstaged/working-tree) have no ref to name, so base stays null;
@@ -100,6 +173,25 @@ final readonly class GitDiffProvider
     }
 
     /**
+     * Read Git's NUL-separated path list using the selected project as its origin.
+     * @param string $projectRoot - Working directory for the repository comparison.
+     * @param list<string> $arguments - Git subcommand and options that request NUL-terminated paths.
+     * @return list<string> Paths relative to the selected project. An empty list means Git found no matching changes.
+     */
+    private function gitPathList(string $projectRoot, array $arguments): array
+    {
+        $process = new Process(['git', ...$arguments], $projectRoot);
+        $process->run();
+        // A failed Git command cannot establish a clean staged diff. Return its diagnostic to the CLI.
+        if (!$process->isSuccessful()) {
+            throw new DiffException(trim($process->getErrorOutput()) ?: 'Unable to list paths for staged diff mode.');
+        }
+
+        $output = $process->getOutput();
+        return $output === '' ? [] : explode("\0", substr($output, 0, -1));
+    }
+
+    /**
      * Guards diff mode behind a real git checkout, so running gruff-php analyse --diff outside a
      * repository fails fast with a clear message instead of a confusing empty or half-broken diff.
      *
@@ -131,10 +223,10 @@ final readonly class GitDiffProvider
         // --unified=0 reports the exact changed-line ranges; --find-renames lets the parser
         // recognise moved paths and retain both path names.
         return match ($mode) {
-            'staged' => ['git', 'diff', '--cached', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'unstaged' => ['git', 'diff', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'working-tree' => ['git', 'diff', '--unified=0', '--no-ext-diff', '--find-renames', 'HEAD', '--'],
-            default => ['git', 'diff', '--merge-base', '--unified=0', '--no-ext-diff', '--find-renames', $this->validatedRef($mode), '--'],
+            'staged' => ['git', 'diff', '--cached', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
+            'unstaged' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
+            'working-tree' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', 'HEAD', '--'],
+            default => ['git', 'diff', '--merge-base', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', $this->validatedRef($mode), '--'],
         };
     }
 
