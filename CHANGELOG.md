@@ -6,7 +6,9 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Added
 
-- **Two new security rules, on by default** - `security.jwt-verify-bypass` flags disabled signature checks and warns when a function uses a parsed token beyond logging without a check Gruff recognises. A clean scan doesn't prove the application verified the signature. `security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches cURL, a stream read such as `file_get_contents()`, or a Guzzle, Symfony or Laravel HTTP client. Guzzle, phpMyAdmin and Laravel's framework report none of them. Set `rules.<id>.enabled: false` to turn one off.
+- **Two new security rules run by default** - Neither reported findings in Guzzle, phpMyAdmin or Laravel's framework. Set `rules.<id>.enabled: false` to turn one off.
+  - `security.jwt-verify-bypass` flags disabled signature checks and warns when a function uses a parsed token beyond logging without a check Gruff recognises. A clean scan doesn't prove the application verified the signature.
+  - `security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches cURL, a stream read such as `file_get_contents()`, or a Guzzle, Symfony or Laravel HTTP client.
 - Gruff suppression comments that name an unknown or retired rule ID now give a `suppression-unknown-rule` warning, including for files a previous scan cached and for each directive in a docblock. The run still passes; `hook --fail-on-diagnostics` exits `1` on it.
 
 ### Changed
