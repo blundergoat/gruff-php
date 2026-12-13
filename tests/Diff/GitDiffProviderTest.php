@@ -959,6 +959,13 @@ PHP;
         // Once the index moves on too, no content matches anywhere, and the only directory holding the file decides.
         $this->runGit($package, 'add', 'src/Only.php');
         self::assertSame(['src/Only.php'], $selected($stagedOnly));
+        $rename = "diff --git a/src/Old.php b/src/Only.php\nsimilarity index 100%\nrename from src/Old.php\nrename to src/Only.php\n";
+        // Only surviving destinations can locate the patch, even when a source name exists elsewhere.
+        file_put_contents($repository . '/src/Old.php', "<?php\n// unrelated\n");
+        self::assertSame(['src/Old.php', 'src/Only.php'], $selected($rename));
+        self::assertSame(['src/Only.php'], $selected("diff --git a/src/Only.php b/src/Only.php\nold mode 100644\nnew mode 100755\n"));
+        file_put_contents($repository . '/src/Only.php', "<?php\n// competing destination\n");
+        self::assertSame([], $selected($rename));
         // Identical files with identical edits tie, and a tie reads the patch as Git's default: the root file, outside the package.
         self::assertSame([], $selected($gitDiff($package, '--relative', '--', 'src/Twin.php')));
     }

@@ -31,7 +31,7 @@ final readonly class AnalyseCommandSetupBuilder
 {
     /**
      * Resolve the launch directory and project root, then validate the run configuration.
-     * Re-anchor target and baseline paths before preparing the setup.
+     * Re-anchor target, baseline and history paths before preparing the setup.
      *
      * @param InputInterface          $input              - Symfony console input for the analyse command.
      * @param OutputInterface         $output             - Symfony console output for the optional first-run init prompt.
@@ -76,13 +76,13 @@ final readonly class AnalyseCommandSetupBuilder
         }
         self::reanchorFileOptionForRoot($input, $launchDirectory, $projectRoot);
 
-        // A baseline path means what the user typed from the launch directory, as the targets do.
-        foreach (['baseline', 'generate-baseline', 'migrate-baseline'] as $baselineOption) {
-            $typedPath = $input->hasOption($baselineOption) ? $input->getOption($baselineOption) : null;
+        // A baseline or history path means what the user typed from the launch directory, as the targets do.
+        foreach (['baseline', 'generate-baseline', 'migrate-baseline', 'history-file'] as $pathOption) {
+            $typedPath = $input->hasOption($pathOption) ? $input->getOption($pathOption) : null;
 
             // A bare --baseline names the default file at the project root, so only a typed path is rewritten.
             if (is_string($typedPath) && $typedPath !== '') {
-                $input->setOption($baselineOption, self::pathForRoot($launchDirectory, $projectRoot, $typedPath));
+                $input->setOption($pathOption, self::pathForRoot($launchDirectory, $projectRoot, $typedPath));
             }
         }
 
@@ -426,8 +426,8 @@ final readonly class AnalyseCommandSetupBuilder
             );
         }
 
-        // For an external package, run Infection from that project so its executable and config are the ones the user selected.
-        if ($options->mutation->shouldRunInfection && !self::isSameOrDescendant($launchDirectory, $projectRoot)) {
+        // Executable discovery must stay in the directory the user explicitly selected at launch.
+        if ($options->mutation->shouldRunInfection && $launchDirectory !== $projectRoot) {
             return AnalyseCommandSetupResult::reportError(
                 $this->usageReport($options, $formatResult, $failThreshold->value, 'Start Infection from the selected project to use its executable and configuration.'),
                 $formatResult,

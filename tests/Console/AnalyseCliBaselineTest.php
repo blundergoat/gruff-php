@@ -113,6 +113,10 @@ final class AnalyseCliBaselineTest extends CliTestCase
         $project = $this->createBaselineProject();
 
         try {
+            file_put_contents($project . '/composer.json', '{}');
+            $this->runInProject($project . '/src', ['analyse', 'OrderCalculator.php', '--fail-on', 'none', '--history-file', 'local.json']);
+            self::assertFileExists($project . '/src/local.json');
+            self::assertFileDoesNotExist($project . '/local.json');
             $fullRun    = $this->runInProject($project, ['analyse', 'src', '--format', 'json', '--fail-on', 'none', '--no-baseline', '--history-file', 'gruff-history.json']);
             $fullReport = $this->decodeJsonOutput($fullRun);
             $fullTrend  = $this->decodedJsonObjectAt($fullReport, 'extensions', 'php', 'topLevel', 'trend');

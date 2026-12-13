@@ -21,10 +21,11 @@ final readonly class UnifiedDiffParser
      * Additions and delete-only hunk anchors contribute ranges; whole-file deletions keep an empty range list.
      *
      * @param string $diff - Unified diff text; file and rename headers can register paths without hunks.
+     * @param bool $destinationsOnly - Omit removed paths when matching the patch to files still on disk.
      *
      * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} - Sorted changed paths and their new-side ranges.
      */
-    public function parse(string $diff): array
+    public function parse(string $diff, bool $destinationsOnly = false): array
     {
         $changedFiles = [];
         $changedLines = [];
@@ -55,6 +56,10 @@ final readonly class UnifiedDiffParser
             // A `--- ` line opens a file's diff; note its old path in case the new side turns out to be a deletion.
             if ($this->hasConsumedOldFileHeader($line, $oldFile, $currentNewLine, $isCurrentFileDeleted)) {
                 $gitHeader = '';
+                // A deletion has no destination, so suppress the fallback to the old path.
+                if ($destinationsOnly) {
+                    $oldFile = null;
+                }
                 continue;
             }
 
@@ -71,6 +76,10 @@ final readonly class UnifiedDiffParser
                 continue;
             }
 
+            // A move's source cannot identify the directory containing its destination.
+            if ($destinationsOnly && str_starts_with($line, 'rename from ')) {
+                continue;
+            }
             // An unchanged file can enter the project through a move or copy without a text hunk.
             if ($this->hasConsumedRenameOrCopyHeader($line, $changedFiles, $changedLines)) {
                 continue;

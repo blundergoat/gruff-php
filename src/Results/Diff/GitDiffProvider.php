@@ -117,7 +117,7 @@ final readonly class GitDiffProvider
      *
      * For each file it edits or adds, the patch records the ID of that file's new content. The patch describes the directory in which
      * more of those files hold their recorded content, on disk or staged. When none does in either directory, the directory that holds
-     * more of the files decides. A tie keeps Git's default: the repository root.
+     * more of the destinations decides. A tie keeps Git's default, the repository root.
      *
      * @param string $repositoryRoot - Root of the Git repository holding the project.
      * @param string $launchPath - Launch directory relative to the repository root, ending in a slash.
@@ -130,19 +130,23 @@ final readonly class GitDiffProvider
     {
         $isBelowLaunchDirectory = static fn(string $path): bool => is_file($repositoryRoot . '/' . $launchPath . $path);
         // A repository-relative path rarely exists below the launch directory, so the usual default diff stops here without asking Git.
-        if (array_filter($paths, $isBelowLaunchDirectory) === []) {
+        $presentBelow = count(array_filter($paths, $isBelowLaunchDirectory));
+        if ($presentBelow === 0) {
             return false;
         }
 
         $contentIds = $this->newContentIds($patch);
-        $below = $this->patchFilesIn($repositoryRoot, $launchPath, $contentIds);
-        $atRoot = $this->patchFilesIn($repositoryRoot, '', $contentIds);
+        $below = $this->matchingPatchFilesIn($repositoryRoot, $launchPath, $contentIds);
+        $atRoot = $this->matchingPatchFilesIn($repositoryRoot, '', $contentIds);
         // Content is the stronger evidence. The same count above zero in both directories is a real tie.
-        if ($below['matching'] !== $atRoot['matching']) {
-            return $below['matching'] > $atRoot['matching'];
+        if ($below > 0 || $atRoot > 0) {
+            return $below > $atRoot;
         }
 
-        return $below['matching'] === 0 && $below['present'] > $atRoot['present'];
+        // A rename's old name or a deletion may coincidentally exist in the other directory.
+        $destinations = (new UnifiedDiffParser())->parse($patch, destinationsOnly: true)['files'];
+        return count(array_filter($destinations, $isBelowLaunchDirectory))
+            > count(array_filter($destinations, static fn(string $path): bool => is_file($repositoryRoot . '/' . $path)));
     }
 
     /**
@@ -175,16 +179,16 @@ final readonly class GitDiffProvider
     }
 
     /**
-     * Count the patch's files that exist in one directory, and those among them that hold the content the patch records for them,
+     * Count the files that hold the content the patch records for them,
      * either on disk or in Git's index.
      *
      * @param string $repositoryRoot - Root of the Git repository holding the project.
      * @param string $directory - Directory the paths are read from, relative to the repository root and ending in a slash. Empty for the root.
      * @param array<string, string> $contentIds - New-content ID by path, for the files the patch edits or adds.
      *
-     * @return array{present: int, matching: int} - Files found, and files holding their recorded content.
+     * @return int - Number of files matching their recorded content.
      */
-    private function patchFilesIn(string $repositoryRoot, string $directory, array $contentIds): array
+    private function matchingPatchFilesIn(string $repositoryRoot, string $directory, array $contentIds): int
     {
         $expected = [];
         // Keep the files that exist, named from the repository root.
@@ -197,7 +201,7 @@ final readonly class GitDiffProvider
         }
         // Without a file to hash, this directory offers no evidence.
         if ($expected === []) {
-            return ['present' => 0, 'matching' => 0];
+            return 0;
         }
 
         $files = array_column($expected, 0);
@@ -213,7 +217,7 @@ final readonly class GitDiffProvider
             }
         }
 
-        return ['present' => count($expected), 'matching' => $matching];
+        return $matching;
     }
 
     /**

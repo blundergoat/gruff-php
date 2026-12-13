@@ -39,6 +39,14 @@ final class AnalyseCliMutationTest extends CliTestCase
             $run->run();
             self::assertSame(2, $run->getExitCode());
             self::assertStringContainsString('Start Infection from the selected project', $run->getOutput());
+
+            self::assertTrue(mkdir($package . '/src'));
+            $nested = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '.',
+                '--no-config', '--no-cache', '--format', 'json', '--infection-run', '--infection-bin', './absent',
+                '--infection-report', 'mutation.json'], $package . '/src');
+            $nested->run();
+            self::assertSame(2, $nested->getExitCode());
+            self::assertStringContainsString('Start Infection from the selected project', $nested->getOutput());
         } finally {
             $this->removeDir($workspace);
         }

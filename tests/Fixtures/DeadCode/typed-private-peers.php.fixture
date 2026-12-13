@@ -40,6 +40,40 @@ final class Money
         $shadow = fn (ForeignMoney $other) => $other->foreignOnly();
     }
 
+    public function alternatives(self $peer, bool $flag, ForeignMoney $foreign): void
+    {
+        $flag && ($peer = $foreign);
+        $peer->shortCircuit();
+        for ($item = $this; $flag; $item = $foreign) { $item->firstIteration(); }
+        if ($flag) {
+        } elseif (($candidate = $this) === $foreign) {
+        } else {
+            $candidate->afterCondition();
+        }
+        $call = function () use (&$later) { $later->indirectCapture(); };
+        $alias = $this;
+        $later = $alias;
+        $call();
+    }
+
+    private function shortCircuit(): void {}
+    private function firstIteration(): void {}
+    private function afterCondition(): void {}
+    private function indirectCapture(): void {}
+    public function captureAfterBranch(bool $flag, ForeignMoney $foreign): void
+    {
+        $possible = $definite = $this;
+        $call = function () use (&$first, &$second) {
+            $first->conditionalCapture();
+            $second->foreignOnly();
+        };
+        if ($flag) { $possible = $foreign; }
+        $definite = $foreign;
+        $first = $possible;
+        $second = $definite;
+        $call();
+    }
+    private function conditionalCapture(): void {}
     private function raw(): void {}
     private function chained(): void {}
     private function beforeArgumentRebind(?self $value): void {}

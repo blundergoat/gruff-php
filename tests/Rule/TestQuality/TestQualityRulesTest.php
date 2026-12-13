@@ -43,6 +43,73 @@ final class TestQualityRulesTest extends TestCase
     /** Project root for fixture paths, configuration loading, and rule context. */
     private const PROJECT_ROOT = __DIR__ . '/../../..';
 
+    /** Exercises reflection metadata and member access through alternative receiver bindings. */
+    private const REFLECTION_ACCESS_TEST = <<<'PHP'
+<?php
+use PHPUnit\Framework\TestCase;
+use ReflectionClass as ClassInfo;
+final class ReflectionAccessTest extends TestCase
+{
+    public function testClassIsFinal(): void
+    {
+        $reflection = new ClassInfo(Subject::class);
+        self::assertTrue($reflection->isFinal());
+    }
+    public function testPropertyValue(): void
+    {
+        $property = (new ClassInfo(Subject::class))->getProperty('value');
+        $alias = $property;
+        self::assertNull($alias->getValue(new Subject()));
+    }
+    public function testLoopedProperties(): void
+    {
+        foreach ((new ClassInfo(Subject::class))->getProperties() as $property) {
+            $property->getValue(new Subject());
+        }
+        self::assertTrue(true);
+    }
+    public function testIndexedMethod(): void
+    {
+        $methods = (new ClassInfo(Subject::class))->getMethods();
+        $methods[0]->invoke(new Subject());
+    }
+    public function testOptionalAndClosureOverwrite(): void
+    {
+        $property = new \ReflectionProperty(Subject::class, 'value');
+        $callback = static function () { $property = null; };
+        if (random_int(0, 1)) { $property = null; }
+        $property->getValue(new Subject());
+    }
+    public function testChain(): void
+    {
+        $outer = $inner = new \ReflectionProperty(Subject::class, 'value');
+        $outer->getValue(new Subject());
+    }
+    public function testCondition(): void
+    {
+        if (random_int(0, 1)) {
+        } elseif (($value = new \ReflectionProperty(Subject::class, 'value'))->isPublic()) {
+        } else {
+            $value->getValue(new Subject());
+        }
+    }
+    public function testEmptyFirstArm(): void
+    {
+        $value = new \ReflectionProperty(Subject::class, 'value');
+        if (random_int(0, 1)) {
+        } elseif (($value = new ForeignValue())->ok()) {
+        }
+        $value->getValue(new Subject());
+    }
+    public function testForeignAfterReassignment(): void
+    {
+        $value = new \ReflectionProperty(Subject::class, 'value');
+        if (random_int(0, 1)) { $value = new ForeignValue(); } else { $value = new OtherValue(); }
+        $value->getValue();
+    }
+}
+PHP;
+
     /**
      * Count NoAssertionsRule findings across the combined PHPUnit and Pest fixtures.
      *
@@ -275,7 +342,7 @@ final class TestQualityRulesTest extends TestCase
      * Verifies that reading class metadata through ReflectionClass, even under an import alias, is not reported as private access.
      * Tests that read a property value or call setAccessible(true) on a member are still reported.
      *
-     * @return void - Asserts findings only for testPropertyValue() and testLoopedProperties().
+     * @return void - Checks which receiver bindings can still reach a reflected member.
      */
     public function testReflectionClassMetadataDoesNotCountAsPrivateAccess(): void
     {
@@ -283,55 +350,16 @@ final class TestQualityRulesTest extends TestCase
         self::assertIsString($path);
 
         try {
-            file_put_contents($path, <<<'PHP'
-<?php
-use PHPUnit\Framework\TestCase;
-use ReflectionClass as ClassInfo;
-final class ReflectionAccessTest extends TestCase
-{
-    public function testClassIsFinal(): void
-    {
-        $reflection = new ClassInfo(Subject::class);
-        self::assertTrue($reflection->isFinal());
-    }
-    public function testPropertyValue(): void
-    {
-        $property = (new ClassInfo(Subject::class))->getProperty('value');
-        $alias = $property;
-        self::assertNull($alias->getValue(new Subject()));
-    }
-    public function testLoopedProperties(): void
-    {
-        foreach ((new ClassInfo(Subject::class))->getProperties() as $property) {
-            $property->getValue(new Subject());
-        }
-        self::assertTrue(true);
-    }
-    public function testIndexedMethod(): void
-    {
-        $methods = (new ClassInfo(Subject::class))->getMethods();
-        $methods[0]->invoke(new Subject());
-    }
-    public function testOptionalAndClosureOverwrite(): void
-    {
-        $property = new \ReflectionProperty(Subject::class, 'value');
-        $callback = static function () { $property = null; };
-        if (random_int(0, 1)) { $property = null; }
-        $property->getValue(new Subject());
-    }
-    public function testForeignAfterReassignment(): void
-    {
-        $value = new \ReflectionProperty(Subject::class, 'value');
-        if (random_int(0, 1)) { $value = new ForeignValue(); } else { $value = new OtherValue(); }
-        $value->getValue();
-    }
-}
-PHP);
+            file_put_contents($path, self::REFLECTION_ACCESS_TEST);
             $unit = (new PhpFileParser())->parse(new SourceFile($path, 'ReflectionAccessTest.php', SourceFile::TYPE_PHP));
             $registry = RuleRegistry::defaults();
             $findings = (new PrivateReflectionRule())->analyse($unit, new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry($registry)));
 
-            self::assertSame(['ReflectionAccessTest::testPropertyValue()', 'ReflectionAccessTest::testLoopedProperties()', 'ReflectionAccessTest::testIndexedMethod()', 'ReflectionAccessTest::testOptionalAndClosureOverwrite()'], array_column($findings, 'symbol'));
+            self::assertSame([
+                'ReflectionAccessTest::testPropertyValue()', 'ReflectionAccessTest::testLoopedProperties()',
+                'ReflectionAccessTest::testIndexedMethod()', 'ReflectionAccessTest::testOptionalAndClosureOverwrite()',
+                'ReflectionAccessTest::testChain()', 'ReflectionAccessTest::testCondition()', 'ReflectionAccessTest::testEmptyFirstArm()',
+            ], array_column($findings, 'symbol'));
         } finally {
             unlink($path);
         }

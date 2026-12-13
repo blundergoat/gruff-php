@@ -214,11 +214,14 @@ final readonly class PrivateReflectionRule implements RuleInterface
             if ($node instanceof Stmt\If_ && $field === 'elseifs') {
                 // An assignment in one elseif must not change how a sibling elseif is analysed.
                 foreach ($node->elseifs as $alternative) {
-                    yield $field => [$alternative];
+                    // A failed condition still updates the locals seen by the next alternative.
+                    yield 'cond' => [$alternative->cond];
+                    yield 'stmts' => $alternative->stmts;
                 }
             } elseif ($child instanceof Node) {
                 yield $field => [$child];
-            } elseif (is_array($child) && $child !== []) {
+            } elseif (is_array($child) && ($child !== [] || ($node instanceof Stmt\If_ && $field === 'stmts'))) {
+                // Even an empty first arm skips assignments in every later elseif condition.
                 yield $field => $child;
             }
         }
@@ -280,6 +283,9 @@ final readonly class PrivateReflectionRule implements RuleInterface
      */
     private function reflectionTypes(Expr $expr, array $locals): array
     {
+        if ($expr instanceof Expr\Assign) {
+            return $this->reflectionTypes($expr->expr, $locals);
+        }
         if ($expr instanceof Expr\Variable && is_string($expr->name)) {
             return $locals[$expr->name] ?? [];
         }
