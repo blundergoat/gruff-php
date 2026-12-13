@@ -1,6 +1,6 @@
 # AGENTS.md - instructions v1.5.3 (2026-11-23)
 
-<!-- goat-flow version: 1.20.0 -->
+<!-- goat-flow version: 1.21.0 -->
 gruff-php is an opinionated PHP code-quality analyzer; its mission is to govern AI-generated code so a human can verify, trust, and sign off on it (legible, secure, genuinely tested). Current invariant: keep app claims and commands grounded in real source/config files.
 
 ## Truth Order
@@ -15,7 +15,7 @@ The Never tier and accepted architecture/ADR safety constraints are non-overrida
 
 ## Autonomy Tiers
 
-**Always:** Read files, inspect git status, run goat-flow audits, and edit `AGENTS.md`, `.codex/**`, `.agents/**`, and `.goat-flow/**` when asked to maintain Codex/goat-flow setup.
+**Always:** Read files, inspect git status, run goat-flow audits, and edit `AGENTS.md`, `.codex/**`, `.agents/**`, and `.goat-flow/**` when asked to maintain Codex/Antigravity/goat-flow setup.
 
 **Ask First:** Before changing `README.md`, deleting files, changing peer agent surfaces (`CLAUDE.md`, `.claude/**`, `.github/copilot-instructions.md`, `.github/skills/**`, `.github/hooks/hooks.json`), or adding application structure beyond the user's request, state the boundary, files read, learning-loop check, local instruction check, and rollback command.
 
@@ -36,7 +36,7 @@ The Never tier and accepted architecture/ADR safety constraints are non-overrida
 - Skill reference: `.goat-flow/skill-docs/`
 - Tool playbooks: `.goat-flow/skill-docs/playbooks/README.md` is the full index (tools such as `browser-use.md` and `page-capture.md`; disciplines such as `writing-human-facing-prose.md` and `test-selection.md`) - read when a request names one and BEFORE declaring a tool unavailable
 - Orientation: `.goat-flow/architecture.md`, `.goat-flow/code-map.md`, `.goat-flow/glossary.md`
-- Codex hook reality: `.codex/hooks.json` registers `deny-dangerous` and `deny-git-mutations` (PreToolUse), `gruff-code-quality` (PostToolUse on `apply_patch`), and `post-turn-safety` (Stop). Upstream provider-delivery evidence expires on fixed dates, so run `goat-flow hooks list . --agent codex` before claiming Codex hook coverage.
+- Codex & Antigravity hook reality: `.codex/hooks.json` and `.agents/hooks.json` register `deny-dangerous`, `deny-git-mutations`, `gruff-code-quality`, and `post-turn-safety`. Upstream provider-delivery captures have no calendar expiry, but hook or runtime updates invalidate earlier-build evidence, so run `goat-flow hooks list . --agent <id>` before claiming live hook coverage.
 
 ## Commit Messages
 
@@ -101,7 +101,7 @@ Footguns go in `.goat-flow/learning-loop/footguns/<category>.md`; lessons in `.g
 
 | Resource | Path |
 |----------|------|
-| Codex instruction file | `AGENTS.md` |
+| Codex & Antigravity instruction file | `AGENTS.md` |
 | Claude peer instruction file | `CLAUDE.md` |
 | Learning loop | `.goat-flow/learning-loop/footguns/`, `.goat-flow/learning-loop/lessons/`, `.goat-flow/learning-loop/patterns/`, `.goat-flow/learning-loop/decisions/` |
 | Skill reference (meta) | `.goat-flow/skill-docs/` |
@@ -109,7 +109,7 @@ Footguns go in `.goat-flow/learning-loop/footguns/<category>.md`; lessons in `.g
 | Skill-authoring methodology | `.goat-flow/skill-docs/skill-quality-testing/` - load the README, then the topical authoring guide |
 | Orientation | `.goat-flow/architecture.md`, `.goat-flow/code-map.md`, `.goat-flow/glossary.md` |
 | Security policy (optional; read by `goat-security`) | `.goat-flow/security-policy.md` |
-| Codex skills/config | `.agents/skills/`, `.codex/config.toml`, `.codex/hooks.json` |
+| Codex & Antigravity skills/config | `.agents/skills/`, `.agents/hooks.json`, `.codex/config.toml`, `.codex/hooks.json` |
 | Claude skills/config | `.claude/skills/`, `.claude/settings.json` |
 | Copilot instructions/skills/config | `.github/copilot-instructions.md`, `.github/skills/`, `.github/hooks/hooks.json` |
 | Shared hook scripts | `.goat-flow/hooks/` |

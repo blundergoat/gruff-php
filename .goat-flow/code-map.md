@@ -57,7 +57,7 @@ Application source map:
 
     src/
     |-- Cli/ = Symfony Console entrypoint and command-facing orchestration
-    |   |-- Application.php = application named gruff-php; registers analyse, check-ignore, dashboard, hook, init, list-rules, report, and summary
+    |   |-- Application.php = application named gruff-php; registers analyse, check-ignore, dashboard, hook, init, list-rules, migrate-config, report, and summary
     |   |-- Command/ = CLI command handlers and analyse/report orchestration helpers
     |   |   |-- AnalyseCommand.php = analyse command pipeline entry
     |   |   |-- HookCommand.php = hook contract endpoint used by coding-agent changed-line quality checks
@@ -239,4 +239,4 @@ tests/
 - CI lives in `.github/workflows/ci.yml`: `verify` runs Composer checks and preflight on PHP 8.3/8.4, `security` gates on `composer security:scan` with read-only permissions, and `security-sarif` uploads gruff SARIF on non-PR events with `security-events: write`.
 - `composer.json`'s `check` script lints every committed PHP source/test file with `php -l` via `find src tests -name '*.php'` (excluding the intentional `tests/Fixtures/Source/syntax-error` fixtures), so new files are linted automatically rather than from a hand-maintained list.
 - Pillars currently emitted by registered static rules: Size, Complexity, Maintainability, DeadCode, Naming, Documentation, Modernisation, Security, SensitiveData, TestQuality. Optional Infection ingestion emits Mutation findings. Other `Pillar::*` cases (Coupling, Architecture, Design) are reserved; Design emptied when the project rules were retired (ADR-026).
-- Static baselines are explicit `gruff.baseline.v3` JSON files with one `occurrences` row per line-free identity and its accepted count (ADR-033, superseding ADR-029), so line shifts never resurface accepted debt. A `gruff.baseline.v2` file fails closed until `--migrate-baseline` carries its reviews into a separate v3 file; a v1 file fails closed with a regenerate instruction. Inline suppression comments are intentionally absent.
+- Static baselines are explicit `gruff.baseline.v3` JSON files with one `occurrences` row per line-free identity and its accepted count (ADR-033, superseding ADR-029), so line shifts never resurface accepted debt. A `gruff.baseline.v2` file fails closed until `--migrate-baseline` carries its reviews into a separate v3 file; a v1 file fails closed with a regenerate instruction. Inline `phpcs:ignore` and `@psalm-suppress` comments are recognised and counted under `FAMILY-CONTRACT.md` §13c via `src/Engine/Analysis/InlineSuppressionFilter.php`.
