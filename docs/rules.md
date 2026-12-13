@@ -326,6 +326,9 @@ variable after the try, such as `if ($error !== null) { log($error); }`; a new b
 `security.jwt-verify-bypass` reports `JWT::decode()` with a false verify flag (firebase/php-jwt 1.x), including a local set to `false` in any branch, lcobucci's `Configuration::forUnsecuredSigner()`, a `None` signer or algorithm, and namshi's `JWS::load($jwt, true)`.
 It also reports use of an lcobucci `parse()` or namshi `JWS::load()` result when the rule cannot see a check covering that use in the same function.
 A recognized lcobucci `assert()` must precede the use. A recognized boolean check must guard the use or stop execution on failure.
+
+**A clean scan doesn't prove that the application verified the signature.** With lcobucci, the [configured constraints](https://lcobucci-jwt.readthedocs.io/en/stable/validating-tokens/#available-constraints) determine what the validator checks.
+
 A token passed only to a PSR-3 logger method, `error_log()` or `syslog()` stays quiet. A token returned or chained straight away reports, because the rule cannot see it verified.
 A no-argument `parser()` call on any object counts as lcobucci's parser, so another library's `parser()->parse()` result can report. A token read only inside a closure or arrow function stays quiet, because the rule does not follow it there.
 

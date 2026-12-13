@@ -1,9 +1,19 @@
 ---
 category: tests
-last_reviewed: 2026-12-08
+last_reviewed: 2026-12-13
 ---
 
 # Test Footguns
+
+## Footgun: An empty findings list only proves what Gruff reported
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** OBSERVED
+**Decision changed:** What a reviewer can claim about a library from a rule test.
+**Trigger phase:** READ
+
+**Prevention:** Read the assertion and the fixture helper before quoting a test case as evidence. If the helper only parses the sample, describe the expected findings. Check the library's own contract separately before making a claim about runtime behaviour.
+
+**Evidence:** The case in `tests/Rule/Security/JwtVerifyBypassRuleTest.php` (search: `a token verified in the same function stays quiet`) expects an empty list of line numbers. `findingsFor` parses the sample and runs Gruff. It never executes the sample or checks what the library verified.
 
 ## Footgun: Anonymous-class test fakes are scored by gruff's production rules
 
