@@ -5,6 +5,16 @@ last_reviewed: 2026-12-13
 
 # Test Footguns
 
+## Footgun: Passing `canFork` skips the worker capability check
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** How to test single-process fallback when PHP disables a worker function.
+**Trigger phase:** ACT
+
+**Prevention:** Set only the processor count, leave `canFork` at its default and disable one function at a time in a fresh PHP process. Compare the report, stderr and exit code with a single-process scan. Run the default scan in a Git worktree too. Using `--include-ignored` hid a second `stream_select` failure during discovery, before worker selection.
+
+**Evidence:** In `src/Cli/Command/ScanWorkerPolicy.php` (search: `$this->canFork ?? self::hasForkFunctions()`), either boolean skips the live check. Disabling `stream_socket_pair`, `stream_set_chunk_size` or `stream_select` separately made the worker scan exit `255` instead of `2` for its two parse errors. After the worker fix, the default scan still exited `255` with `stream_select` disabled. See `tests/Console/AnalyseCliGitDiscoveryTest.php` (search: `disable_functions=stream_select`) for the Git visibility and ignore-rule checks.
+
 ## Footgun: An empty findings list only proves what Gruff reported
 
 **Status:** active | **Created:** 2026-12-13 | **Evidence:** OBSERVED

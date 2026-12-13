@@ -4,12 +4,9 @@ declare(strict_types=1);
 
 namespace GruffPhp\Engine\Source;
 
-use Symfony\Component\Process\Process;
-
 /**
- * Shares path-exclusion rules between source discovery and the check-ignore command.
- * Configured globs, VCS internals, default directories, and minified files are classified here.
- * Git rule lookup is separate so callers can combine it with their discovery strategy.
+ * Gives source discovery and check-ignore the same reason for excluding a path.
+ * Callers can check Gruff's rules without running Git and ask Git separately for the matching ignore pattern.
  */
 final readonly class PathIgnoreResolver
 {
@@ -41,8 +38,8 @@ final readonly class PathIgnoreResolver
     ];
 
     /**
-     * Gruff's own result-cache directory; skipped by default regardless of ancestor `.gitignore` files
-     * (overridable with `--include-ignored` or an explicit file operand) so repeated runs never scan their own cache artifacts.
+     * Directory scans skip Gruff's own results even when .gitignore omits the cache.
+     * Users can still request a cached file explicitly or pass --include-ignored.
      *
      * @var list<string>
      */
@@ -77,7 +74,7 @@ final readonly class PathIgnoreResolver
     public const MINIFIED_FILE_PATTERN = '*.min.*';
 
     /**
-     * Wraps the project root the resolver evaluates Git ignore rules against.
+     * Sets the root for Git queries and the upward search for .gitignore files.
      *
      * @param string $projectRoot - Project root used to evaluate Git ignore rules.
      */
@@ -86,16 +83,15 @@ final readonly class PathIgnoreResolver
     }
 
     /**
-     * Applies configured ignores and VCS exclusions before considering caller overrides and default exclusions.
-     * Explicit files and include-ignored bypass third-party, build-output, minified-file, and fallback-directory exclusions.
-     * Git ignore rules are queried separately through `gitIgnoreRule()`; this method never queries Git.
+     * An explicit file or --include-ignored bypasses Gruff's defaults except for VCS internals.
+     * Use gitIgnoreRule() separately to find the Git pattern behind an exclusion.
      *
      * @param string       $displayPath - Project-relative display path used for glob and directory matching.
      * @param string       $absolutePath - Absolute path used for directory detection and ancestor `.gitignore` checks.
      * @param list<string> $configuredPatterns - Configured paths.ignore glob patterns.
      * @param bool         $shouldIncludeIgnored - When true, bypass non-config, non-VCS exclusions.
      * @param bool         $isExplicitFile - When true, the caller requested this existing file directly.
-     * @param bool|null    $isDirectory - Directory status; null asks the filesystem, so supply it explicitly for nonexistent paths.
+     * @param bool|null    $isDirectory          - Null checks the filesystem. Pass true to test a directory that does not exist yet.
      *
      * @return IgnoreDecision - Whether the path is ignored and, if so, the source and pattern behind it.
      */
@@ -108,7 +104,6 @@ final readonly class PathIgnoreResolver
         ?bool $isDirectory = null,
     ): IgnoreDecision {
         $configuredPattern = $this->matchedConfiguredPattern($displayPath, $configuredPatterns);
-        // The user's own paths.ignore wins first and always, even when they asked to include ignored files.
         if ($configuredPattern !== null) {
             // Configured paths.ignore wins first and unconditionally, even when ignored files are requested.
             return IgnoreDecision::ignored(self::SOURCE_CONFIG, $configuredPattern);
@@ -125,13 +120,12 @@ final readonly class PathIgnoreResolver
 
         $isDirectory ??= is_dir($absolutePath);
         $toolCacheDirectory = self::matchedDirectorySegment($displayPath, self::TOOL_CACHE_DIRECTORIES, $isDirectory);
-        // Never scan Gruff's own result cache by default, even in Git repositories whose .gitignore omits .gruff-cache/.
         if ($toolCacheDirectory !== null) {
             return IgnoreDecision::ignored(self::SOURCE_DEFAULT, $toolCacheDirectory);
         }
 
         $thirdPartyDirectory = self::matchedThirdPartyDirectory($displayPath, $isDirectory);
-        // A committed copy is still someone else's code, so these classes skip whatever the .gitignore says.
+        // Directory scans skip dependency copies and build output such as dist even when Git tracks them.
         if ($thirdPartyDirectory !== null) {
             return IgnoreDecision::ignored(self::SOURCE_DEFAULT, $thirdPartyDirectory);
         }
@@ -161,11 +155,11 @@ final readonly class PathIgnoreResolver
     }
 
     /**
-     * Finds the first matching single-segment directory token on a path.
+     * Reports the first matching directory along the path, even when several exclusions apply.
      *
      * @param string       $displayPath - Project-relative display path being tested.
      * @param list<string> $directories - Exact directory segment names to look for.
-     * @param bool         $isDirectory - True when the path itself is a directory (or unknown for VCS matching); false drops the trailing filename.
+     * @param bool         $isDirectory - False skips the filename. VCS checks include the last segment even when the path type is unknown.
      *
      * @return string|null - The matched directory name, or null when absent from the path.
      */
@@ -173,14 +167,11 @@ final readonly class PathIgnoreResolver
     {
         $segments = explode('/', trim(str_replace('\\', '/', $displayPath), '/'));
 
-        // A regular file named like a cache directory is not a directory itself, so inspect only parent directory segments.
         if (!$isDirectory) {
             array_pop($segments);
         }
 
-        // Inspect each path component so nested caches or VCS folders match at any depth.
         foreach ($segments as $segment) {
-            // The first matched folder name on the path, such as .gruff-cache or .git, is reported as the ignore pattern.
             if (in_array($segment, $directories, true)) {
                 return $segment;
             }
@@ -190,13 +181,12 @@ final readonly class PathIgnoreResolver
     }
 
     /**
-     * Finds which configured ignore glob matches a path, so a report can name the exact rule that
-     * excluded it, or null when the user's config does not cover it.
+     * When several globs match, check-ignore reports the first one in paths.ignore order.
      *
      * @param string       $displayPath - Project-relative display path being tested.
      * @param list<string> $patterns - Configured paths.ignore glob patterns.
      *
-     * @return string|null - The matching pattern; null when the path is not configured-ignored.
+     * @return string|null - The matching pattern, or null if no configured glob matches.
      */
     public function matchedConfiguredPattern(string $displayPath, array $patterns): ?string
     {
@@ -215,8 +205,7 @@ final readonly class PathIgnoreResolver
     }
 
     /**
-     * Finds the first fallback-directory token present in a path, in fallback-list order.
-     * A match alone does not exclude the path; decide() checks caller overrides and .gitignore presence.
+     * Finds the first match in fallback list order. The caller decides whether fallback exclusions apply.
      *
      * @param string $displayPath - Project-relative display path being tested.
      *
@@ -232,9 +221,10 @@ final readonly class PathIgnoreResolver
             $ignoredSegments = explode('/', $ignoredDirectory);
             $ignoredCount    = count($ignoredSegments);
 
-            for ($i = 0, $max = count($segments) - $ignoredCount; $i <= $max; $i++) {
+            // A pattern such as var/cache must match consecutive path segments at any depth.
+            for ($start = 0, $lastStart = count($segments) - $ignoredCount; $start <= $lastStart; $start++) {
 
-                if (array_slice($segments, $i, $ignoredCount) === $ignoredSegments) {
+                if (array_slice($segments, $start, $ignoredCount) === $ignoredSegments) {
 
                     return $ignoredDirectory;
                 }
@@ -245,18 +235,17 @@ final readonly class PathIgnoreResolver
     }
 
     /**
-     * Finds the outermost third-party or build-output directory on a path, lowercased over ASCII.
-     * A file's own name is not a directory: a/Vendor/X.php yields vendor, while a file named dist does not match.
+     * Matches the outermost dependency or build directory using ASCII case folding.
+     * For example, a/Vendor/X.php matches vendor, while a file named dist has no matching directory.
      *
      * @param string $displayPath - Project-relative display path being tested.
      * @param bool   $isDirectory - Whether the path itself is a directory, which makes its own name eligible.
      *
-     * @return string|null - The matched directory name in lowercase; null when no directory on the path is in the class.
+     * @return string|null - The lowercase directory name, or null if no directory matches.
      */
     private static function matchedThirdPartyDirectory(string $displayPath, bool $isDirectory): ?string
     {
         $segments = explode('/', trim(str_replace('\\', '/', $displayPath), '/'));
-        // A file's last segment is its own name, never a directory.
         if (!$isDirectory) {
             array_pop($segments);
         }
@@ -273,8 +262,7 @@ final readonly class PathIgnoreResolver
     }
 
     /**
-     * Reports whether a base name uses .min. before its final extension; jquery.min.js matches, but app.min.js.map and admin.mini.php do not.
-     * Comparison lowercases ASCII A-Z only, so JQUERY.MIN.JS matches while non-ASCII look-alikes do not, consistently across ports.
+     * Recognises minified filenames such as JQUERY.MIN.JS regardless of ASCII case.
      *
      * @param string $fileName - Base name of the candidate file.
      *
@@ -282,13 +270,12 @@ final readonly class PathIgnoreResolver
      */
     public static function isMinifiedName(string $fileName): bool
     {
-        // Match .min. plus one final dot-free extension after lowercasing ASCII A-Z.
+        // Require one dot-free extension after .min. so the source map app.min.js.map stays outside this rule.
         return preg_match('/\\.min\\.[^.]+$/D', strtr($fileName, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')) === 1;
     }
 
     /**
-     * Checks whether fallback exclusions apply because no governing ancestor .gitignore is present.
-     * Paths outside the resolved project root use fallback exclusions without inspecting their ancestors.
+     * A .gitignore between the parent directory and the project root disables fallback exclusions even if no pattern matches.
      *
      * @param string $absolutePath - Candidate path, resolved when possible before its parent chain is inspected.
      *
@@ -321,33 +308,30 @@ final readonly class PathIgnoreResolver
     }
 
     /**
-     * Asks Git whether it ignores a path and returns the rule that does, or null when Git does not -
-     * how the check-ignore command explains a .gitignore exclusion to the user.
+     * Supplies the Git pattern that check-ignore shows as the reason for an exclusion.
      *
      * @param string $pathspec - Project-relative pathspec to test against Git ignore rules.
      *
-     * @return string|null - The matching git rule (or the pathspec when git reports no rule text); null when the path is not git-ignored.
+     * @return string|null - The pattern, the pathspec if Git omits the pattern, or null if Git exits unsuccessfully.
      */
     public function gitIgnoreRule(string $pathspec): ?string
     {
-        $process = new Process(['git', 'check-ignore', '--verbose', '--', $pathspec], $this->projectRoot);
-        $process->run();
+        $output = GitFileQuery::run($this->projectRoot, ['check-ignore', '--verbose', '--', $pathspec]);
 
-        // A non-zero exit is git's "not ignored" answer, not an error to surface.
-        if ($process->getExitCode() !== 0) {
+        // Both an unmatched path and a failed Git query leave the caller without a rule to report.
+        if ($output === null) {
             return null;
         }
 
-        $output = trim($process->getOutput());
-        // Git confirmed the ignore but named no rule, so use the pathspec itself as the label.
+        $output = trim($output);
         if ($output === '') {
             return $pathspec;
         }
 
-        // `git check-ignore -v` prints "<source>:<line>:<pattern>\t<path>"; keep the pattern.
-        $parts = explode("\t", $output, 2);
-        $rule  = explode(':', $parts[0]);
-        $patternText = trim((string) end($rule));
+        // Git puts the source, line number and pattern before the tab that separates them from the path.
+        $columns     = explode("\t", $output, 2);
+        $ruleFields  = explode(':', $columns[0]);
+        $patternText = trim((string) end($ruleFields));
 
         return $patternText === '' ? $pathspec : $patternText;
     }

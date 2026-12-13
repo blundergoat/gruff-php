@@ -4,17 +4,19 @@ declare(strict_types=1);
 
 namespace GruffPhp\Tests\Console;
 
+use PHPUnit\Framework\Attributes\RequiresOperatingSystemFamily;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
- * Covers scans whose files are shared among forked worker processes.
- * Compares one worker with four on a project that has no README, a file that fails to parse and a file holding a NUL byte.
- * Checks the report, the exit code, the result cache the workers fill, and the per-rule invocation counts.
+ * Compares scan reports, exit codes and rule invocation counts with one or four processors available.
+ * One processor keeps the scan in the original process. Four allow workers on supported Linux builds.
  */
 final class AnalyseCliWorkersTest extends CliTestCase
 {
     /**
-     * Entry script that runs the command line as if the machine offered the number of processors given first.
+     * The runner sets the available processor count and leaves the worker policy in control of forking.
      */
     private const RUNNER = __DIR__ . '/analyse-with-processor-count.php';
 
@@ -24,7 +26,7 @@ final class AnalyseCliWorkersTest extends CliTestCase
     private string $project = '';
 
     /**
-     * Build a temporary project of twelve PHP files of different sizes, two of which cannot be parsed, and no README.
+     * Omit the README to trigger a project-wide finding and include two files that produce parse diagnostics.
      *
      * @return void - Creates the temporary project and writes its twelve source files.
      */
@@ -33,7 +35,7 @@ final class AnalyseCliWorkersTest extends CliTestCase
         $this->project = $this->tempDir();
         self::assertTrue(mkdir($this->project . '/src'));
 
-        // Ten classes that grow by one undocumented method each, so the workers get shares of different sizes.
+        // Vary file sizes so the scan has to divide an uneven workload.
         foreach (range(1, 10) as $number) {
             $methods = '';
 
@@ -62,7 +64,7 @@ final class AnalyseCliWorkersTest extends CliTestCase
     }
 
     /**
-     * Verify one worker and four print the same report and exit with the same code.
+     * Changing the processor count must leave the report and the exit code unchanged.
      *
      * @return void - Asserts equal stdout, stderr and exit code, one missing-README finding, and both parse diagnostics.
      */
@@ -78,13 +80,38 @@ final class AnalyseCliWorkersTest extends CliTestCase
 
         $report = $this->decodeJsonOutput($four);
 
-        // Each worker meets a project with no README; the report must still say so once.
+        // A project-wide finding belongs in the report once, even when several workers scan the files.
         self::assertCount(1, array_keys($this->columnOf($report, 'findings', 'ruleId'), 'docs.missing-readme', true));
         self::assertSame(['src/Broken.php', 'src/Nul.php'], $this->columnOf($report, 'diagnostics', 'file'));
     }
 
     /**
-     * Verify a second scan replays the cache four workers filled and prints the same report.
+     * A missing worker stream function must leave the single-process report intact, including both parse errors.
+     *
+     * @param string $function - Worker function disabled at PHP startup for the multi-processor run.
+     *
+     * @return void - Asserts identical output, empty stderr and the fixture's usual exit code.
+     */
+    #[RequiresOperatingSystemFamily('Linux')]
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    #[TestWith(['stream_socket_pair'])]
+    #[TestWith(['stream_set_chunk_size'])]
+    #[TestWith(['stream_select'])]
+    public function testDisabledStreamFunctionPreservesSingleProcessReport(string $function): void
+    {
+        $arguments = ['--no-cache'];
+        $reference = $this->runScan(1, $arguments);
+        $fallback  = $this->runScan(4, $arguments, ['-d', 'disable_functions=' . $function]);
+
+        // Both malformed inputs still produce diagnostics, so a successful fallback exits with code 2.
+        self::assertSame(2, $fallback->getExitCode(), $fallback->getErrorOutput());
+        self::assertSame('', $fallback->getErrorOutput());
+        self::assertSame($reference->getOutput(), $fallback->getOutput());
+    }
+
+    /**
+     * Check that populating the cache leaves the next scan's report and exit code unchanged.
      *
      * @return void - Asserts one cache entry per parsed file after the first scan, then equal stdout and exit code on the second.
      */
@@ -94,9 +121,9 @@ final class AnalyseCliWorkersTest extends CliTestCase
         $entries = glob($this->project . '/.gruff-cache/*.json');
         $warm    = $this->runScan(4, []);
 
-        // Workers that store their first entries together must not print a warning about the cache directory.
+        // Workers may try to create the same cache directory at the same time.
         self::assertSame('', $cold->getErrorOutput());
-        // The two files that cannot be parsed are never cached.
+        // Only the ten files that parsed successfully qualify for the cache.
         self::assertIsArray($entries);
         self::assertCount(10, $entries);
         self::assertSame($cold->getOutput(), $warm->getOutput());
@@ -104,9 +131,9 @@ final class AnalyseCliWorkersTest extends CliTestCase
     }
 
     /**
-     * Verify the detailed runtime payload counts the same rule invocations with one worker and with four.
+     * Check that combining worker results preserves the number of times each rule ran.
      *
-     * @return void - Asserts a nonempty map of rule IDs to invocation counts that is equal for both worker counts.
+     * @return void - Asserts the same nonempty map of rule IDs to invocation counts for both processor settings.
      */
     public function testRuleInvocationCountsMatchBetweenOneWorkerAndFour(): void
     {
@@ -119,19 +146,20 @@ final class AnalyseCliWorkersTest extends CliTestCase
     }
 
     /**
-     * Run a JSON scan of the fixture's src folder with a fixed number of processors.
-     * Scanning the folder keeps the cache directory the first scan creates out of the second scan's report.
+     * Scan only src so the cache directory created on the first run stays out of the second report.
      *
-     * @param int          $processors - Processors the command line should believe the machine offers.
+     * @param int          $processors - Available processor count supplied to the worker policy.
      * @param list<string> $extraArgs  - Arguments appended to the fixed analyse command.
+     * @param list<string> $phpArgs    - PHP startup options for this scan only.
      *
      * @return Process - Completed analyse process.
      */
-    private function runScan(int $processors, array $extraArgs): Process
+    private function runScan(int $processors, array $extraArgs, array $phpArgs = []): Process
     {
         $process = new Process(
             [
                 PHP_BINARY,
+                ...$phpArgs,
                 self::RUNNER,
                 (string)$processors,
                 'analyse',

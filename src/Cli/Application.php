@@ -20,9 +20,8 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * Registers the gruff-php command set with Symfony Console.
- * Supplies the name and version used by the console application.
- * Rewraps escaping Symfony Console exceptions with code 2 while retaining their messages.
+ * Registers the gruff-php commands with Symfony Console.
+ * Maps Console exceptions to exit code 2 so scripts can recognise command-line errors.
  */
 final class Application extends SymfonyApplication
 {
@@ -32,7 +31,7 @@ final class Application extends SymfonyApplication
     public const NAME = 'gruff-php';
 
     /**
-     * Version shown by `--version` and stamped onto every report the user sees.
+     * Version shown by --version and recorded in analysis reports.
      */
     public const VERSION = '0.7.0';
 
@@ -57,8 +56,29 @@ final class Application extends SymfonyApplication
     }
 
     /**
-     * Runs the requested command and rethrows Symfony Console exceptions with code 2.
-     * Preserves each exception's message and cause for the caller.
+     * When proc_close is disabled, fill in missing terminal dimensions with Symfony's defaults.
+     *
+     * @param InputInterface|null  $input  - Command input, defaulting to the CLI arguments.
+     * @param OutputInterface|null $output - Command output, defaulting to the console.
+     *
+     * @return int - Command exit code when automatic exit is disabled.
+     */
+    public function run(?InputInterface $input = null, ?OutputInterface $output = null): int
+    {
+        // Even --version can fail at startup if Symfony launches a terminal probe it cannot close.
+        if (!function_exists('proc_close') && function_exists('putenv')) {
+            foreach (['COLUMNS' => 80, 'LINES' => 50] as $name => $defaultSize) {
+                if (getenv($name) === false) {
+                    putenv($name . '=' . $defaultSize);
+                }
+            }
+        }
+
+        return parent::run($input, $output);
+    }
+
+    /**
+     * Keeps Symfony's error message and the original exception when a command or option is invalid.
      *
      * @param InputInterface $input - Command line passed to Symfony for command selection and execution.
      * @param OutputInterface $output - Destination passed to Symfony for command output.
@@ -71,7 +91,6 @@ final class Application extends SymfonyApplication
         try {
             return parent::doRun($input, $output);
         } catch (ConsoleException $usageError) {
-            // Symfony's message stays verbatim while the wrapper sets exit code 2 and retains the original exception as its cause.
             throw new ConsoleRuntimeException($usageError->getMessage(), 2, $usageError);
         }
     }

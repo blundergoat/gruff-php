@@ -6,6 +6,7 @@ namespace GruffPhp\Tests\Console;
 
 use GruffPhp\Cli\Application;
 use GruffPhp\Rules\Docs\MissingPropertyPhpdocRule;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
@@ -17,22 +18,31 @@ use Symfony\Component\Process\Process;
 final class ListRulesCliTest extends CliTestCase
 {
     /**
-     * Verify version command runs through binary.
+     * Verify the binary can print its version without probing the terminal when proc_close is disabled.
+     *
+     * @param list<string> $phpArgs - PHP startup options for the CLI process.
      *
      * @return void - Asserts a successful exit and the product name and version in stdout.
      */
-    public function testVersionCommandRunsThroughBinary(): void
+    #[TestWith([[]])]
+    #[TestWith([['-d', 'disable_functions=proc_close']])]
+    public function testVersionCommandRunsThroughBinary(array $phpArgs): void
     {
-        $process = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', '--version']);
+        $process = new Process(
+            [PHP_BINARY, ...$phpArgs, self::PROJECT_ROOT . '/bin/gruff-php', '--version'],
+            // Inherited dimensions would let Symfony skip the terminal probe even without the startup fallback.
+            env: ['COLUMNS' => false, 'LINES' => false],
+        );
         $process->run();
 
         self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertSame('', $process->getErrorOutput());
         self::assertStringContainsString('gruff-php', $process->getOutput());
         self::assertStringContainsString(Application::VERSION, $process->getOutput());
     }
 
     /**
-     * Verify list command runs through binary.
+     * Check that the installed command list includes the scan and reporting commands.
      *
      * @return void - Asserts a successful exit and analyse, dashboard and report in the command list.
      */
@@ -62,7 +72,7 @@ final class ListRulesCliTest extends CliTestCase
     }
 
     /**
-     * Verify list-rules with a rule id argument renders the per-rule detail view.
+     * A rule ID opens the detail view with configuration options and false-positive guidance.
      *
      * @return void - Asserts the rule identity, option and escape-hatch text, and false-positive guidance heading.
      */
@@ -106,7 +116,7 @@ final class ListRulesCliTest extends CliTestCase
     }
 
     /**
-     * Verify list-rules detail view JSON includes the structured payload.
+     * Consumers of the JSON detail view can look up escape hatches and false-positive guidance by key.
      *
      * @return void - Asserts the requested ID, guidance-key presence and nonempty escape hatches.
      */
@@ -134,10 +144,9 @@ final class ListRulesCliTest extends CliTestCase
     }
 
     /**
-     * Verify the catalogue publishes false-positive guidance for every medium and low confidence rule.
-     * Checks catalogue counts, nonblank guidance entries and high confidence for rows without guidance.
+     * Every medium- or low-confidence rule needs both a description of each false positive and a way to mitigate it.
      *
-     * @return void - Asserts catalogue counts, complete medium/low guidance and high confidence for rows without guidance.
+     * @return void - Checks catalogue counts, nonblank guidance and the confidence of rules that omit the guidance key.
      */
     public function testCatalogueJsonPublishesGuidanceForEveryMediumAndLowConfidenceRule(): void
     {
@@ -162,7 +171,7 @@ final class ListRulesCliTest extends CliTestCase
                 static fn(array $rule): bool => ($rule['falsePositiveShapes'] ?? []) === [],
             ),
         ));
-        // Name every rule with a blank half so one failure lists them all rather than only the first.
+        // Collect every affected rule ID so one failure identifies all blank descriptions or mitigations.
         $blankGuidance = array_values(array_map(
             static fn(array $rule): string => $rule['id'],
             array_filter($mediumOrLowRules, static fn(array $rule): bool => array_filter(
@@ -171,26 +180,25 @@ final class ListRulesCliTest extends CliTestCase
             ) !== []),
         ));
 
-        // A rule that catalogues nothing omits the key rather than publishing an empty list, so an
-        // absent key never reads as "reviewed and found to have no false positives".
-        $shapelessRules       = array_values(array_filter(
+        // The catalogue omits falsePositiveShapes when a rule has no guidance. Only high-confidence rules may omit it.
+        $rulesWithoutGuidanceKey = array_values(array_filter(
             $rules,
             static fn(array $rule): bool => !array_key_exists('falsePositiveShapes', $rule),
         ));
-        $shapelessConfidences = array_values(array_unique(array_map(
+        $confidencesWithoutGuidance = array_values(array_unique(array_map(
             static fn(array $rule): string => (string)$rule['confidence'],
-            $shapelessRules,
+            $rulesWithoutGuidanceKey,
         )));
 
         self::assertSame(0, $exitCode, $process->getErrorOutput());
 
-        // 0.7.0 deletes six medium-confidence security rules (84 -> 78, 43 -> 37).
+        // Check both counts so dropping a rule cannot silently reduce the set checked for guidance.
         self::assertCount(78, $rules);
         self::assertCount(37, $mediumOrLowRules);
         self::assertSame([], $withoutGuidance);
         self::assertSame([], $blankGuidance);
-        self::assertNotEmpty($shapelessRules);
-        self::assertSame(['high'], $shapelessConfidences);
+        self::assertNotEmpty($rulesWithoutGuidanceKey);
+        self::assertSame(['high'], $confidencesWithoutGuidance);
     }
 
     /**
@@ -309,7 +317,7 @@ final class ListRulesCliTest extends CliTestCase
     /**
      * Verifies that a package copy runs CLI help after installing dependencies without development packages.
      *
-     * @return void - Asserts successful dependency installation and a successful help response containing Description:.
+     * @return void - Checks that installation succeeds and the help output includes the description heading.
      */
     public function testCleanCheckoutInstallRunsCliHelp(): void
     {
@@ -444,11 +452,11 @@ final class ListRulesCliTest extends CliTestCase
             array_map(static fn(array $rule): string => $rule['id'], $rules),
             $rules,
         );
-        $pairShaped = array_keys(array_filter(
+        $ruleIdsWithSeverityKey = array_keys(array_filter(
             $rulesById,
             static fn(array $rule): bool => array_key_exists('severity', $rule['thresholds'] ?? []),
         ));
-        $emptyMaps = array_keys(array_filter(
+        $ruleIdsWithEmptyThresholds = array_keys(array_filter(
             $rulesById,
             static fn(array $rule): bool => array_key_exists('thresholds', $rule) && $rule['thresholds'] === [],
         ));
@@ -462,8 +470,8 @@ final class ListRulesCliTest extends CliTestCase
         self::assertSame(['threshold' => 10], $rulesById['docs.todo-density']['thresholds'] ?? null);
         self::assertSame(['minWords' => 2], $rulesById['test-quality.testdox-readability']['thresholds'] ?? null);
         self::assertArrayNotHasKey('thresholds', $rulesById['security.header-injection'] ?? []);
-        self::assertSame([], $pairShaped);
-        self::assertSame([], $emptyMaps);
+        self::assertSame([], $ruleIdsWithSeverityKey);
+        self::assertSame([], $ruleIdsWithEmptyThresholds);
 
         self::assertSame(['maxLines' => 100], $detail['thresholds'] ?? null);
     }
