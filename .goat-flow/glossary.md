@@ -102,7 +102,7 @@ Default scans are local source inspections. `gruff-php` parses files and may cal
 
 ### Symfony Console Application
 
-`src/Cli/Application.php` registers the CLI commands: `analyse`, `check-ignore`, `dashboard`, `hook`, `init`, `list-rules`, `report`, and `summary`, plus Symfony-provided help/list/completion behavior.
+`src/Cli/Application.php` registers the CLI commands: `analyse`, `check-ignore`, `dashboard`, `hook`, `init`, `list-rules`, `migrate-config`, `report`, and `summary`, plus Symfony-provided help/list/completion behavior.
 
 ### PHP Parser
 
@@ -144,7 +144,7 @@ Local agent workflow framework installed from `@blundergoat/goat-flow`. It provi
 
 ### Agent-Owned Surface
 
-Files one agent setup owns without widening scope. Claude owns `CLAUDE.md` and `.claude/**`; Codex owns `AGENTS.md` and `.codex/**`; shared agent skills live under `.agents/skills/**`.
+Files one agent setup owns without widening scope. Claude owns `CLAUDE.md` and `.claude/**`; Codex owns `AGENTS.md` and `.codex/**`; shared agent skills live under `.agents/skills/**` and Antigravity hook registrations live in `.agents/hooks.json`.
 
 ### Learning Loop
 
