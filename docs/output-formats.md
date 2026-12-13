@@ -124,24 +124,16 @@ Matching inline suppression comments from other tools suppress the corresponding
 it (FAMILY-CONTRACT.md section 13c):
 
 - phpcs `WordPress.PHP.NoSilencedErrors` suppresses `security.error-suppression`.
-- phpcs `WordPress.DB.PreparedSQL` (or a narrower code such as
-  `WordPress.DB.PreparedSQL.InterpolatedNotPrepared`) suppresses
-  `security.sql-concatenation`.
-- A bare `phpcs:ignore` with no sniff name suppresses both phpcs rows above.
-- psalm `ForbiddenCode` suppresses `security.dangerous-function-call` and
-  `security.process-command-construction`.
+- A bare `phpcs:ignore` with no sniff name, or one naming the `WordPress` standard,
+  suppresses that rule too.
+- phpcs `WordPress.DB.PreparedSQL` and psalm `@psalm-suppress` comments are not
+  read, because 0.7.0 deleted the SQL and shell rules they covered.
 - Type-checker comments (`@phpstan-ignore`) and region directives
   (`phpcs:disable`) are not honoured.
 
-When both `security.dangerous-function-call` and
-`security.process-command-construction` match the same `exec`-family call, it
-reports once under `security.process-command-construction`.
-
 Each inline suppression adds one row per file and rule after the built-in rows
-with `source: "inline"` and the reason `"Another tool's suppression comment names this check, so the finding is suppressed where it was written."`. Each
-deduplicated `exec`-family finding adds a row with `source: "duplicate"` and the
-reason `"Another rule reports the same claim on this line, so the line reports it once."`. Text output labels them `inline[<path>]` and `duplicate[<path>]`, and
-SARIF keeps each removed finding with
+with `source: "inline"` and the reason `"Another tool's suppression comment names this check, so the finding is suppressed where it was written."`.
+Text output labels them `inline[<path>]`, and SARIF keeps each removed finding with
 `"suppressions": [{"kind": "inSource", "justification": <reason>}]`.
 
 ### Baseline, trend, and changed-region data

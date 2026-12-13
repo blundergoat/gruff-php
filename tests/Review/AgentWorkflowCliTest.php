@@ -249,10 +249,10 @@ final class AgentWorkflowCliTest extends TestCase
             $this->runGit($repo, 'init');
             $this->runGit($repo, 'config', 'user.email', 'test@example.com');
             $this->runGit($repo, 'config', 'user.name', 'Gruff Test');
-            // security.dangerous-function-call emits no symbol, so this finding exercises the symbol-less identity.
+            // security.error-suppression emits no symbol, so this finding exercises the symbol-less identity.
             file_put_contents(
                 $repo . '/src/Sink.php',
-                "<?php\n\nfunction runSink(string \$code): mixed\n{\n    return eval(\$code);\n}\n",
+                "<?php\n\nfunction readSink(string \$path): string|false\n{\n    return @file_get_contents(\$path);\n}\n",
             );
             $this->runGit($repo, 'add', 'src/Sink.php');
             $this->runGit($repo, 'commit', '-m', 'base');
@@ -260,7 +260,7 @@ final class AgentWorkflowCliTest extends TestCase
             // Insert one line above the finding so its source line shifts without changing its durable identity.
             file_put_contents(
                 $repo . '/src/Sink.php',
-                "<?php\n\n// Unrelated line inserted above the finding.\nfunction runSink(string \$code): mixed\n{\n    return eval(\$code);\n}\n",
+                "<?php\n\n// Unrelated line inserted above the finding.\nfunction readSink(string \$path): string|false\n{\n    return @file_get_contents(\$path);\n}\n",
             );
 
             $process = new Process([
@@ -274,7 +274,7 @@ final class AgentWorkflowCliTest extends TestCase
                                        self::PROJECT_ROOT . '/tests/Fixtures/Config/enable-default-off-rules.yaml',
                                        '--no-baseline',
                                        '--diff-vs=HEAD',
-                                       '--include-rule=security.dangerous-function-call',
+                                       '--include-rule=security.error-suppression',
                                    ], $repo);
             $process->run();
 
@@ -473,20 +473,7 @@ final class AgentWorkflowCliTest extends TestCase
 
             unlink($repo . '/src/Deleted.php');
 
-            $process = new Process([
-                                       PHP_BINARY,
-                                       self::PROJECT_ROOT . '/bin/gruff-php',
-                                       'analyse',
-                                       'src',
-                                       '--format=json',
-                                       '--fail-on=none',
-                                       '--no-config',
-                                       '--no-baseline',
-                                       '--diff-vs=HEAD',
-                                       '--changed-only',
-                                       '--exclude-rule=docs.return-comment',
-                                   ], $repo);
-            $process->run();
+            $process = $this->runDeletedFileReview($repo, 'src', true);
 
             self::assertSame(0, $process->getExitCode(), $process->getOutput() . $process->getErrorOutput());
             $report = $this->decodeJson($process);
@@ -502,20 +489,7 @@ final class AgentWorkflowCliTest extends TestCase
             self::assertArrayHasKey('deltaScore', $review);
             self::assertNull($review['deltaScore']);
 
-            $explicitPathProcess = new Process([
-                                                   PHP_BINARY,
-                                                   self::PROJECT_ROOT . '/bin/gruff-php',
-                                                   'analyse',
-                                                   'src/Deleted.php',
-                                                   '--format=json',
-                                                   '--fail-on=none',
-                                                   '--no-config',
-                                                   '--no-baseline',
-                                                   '--diff-vs=HEAD',
-                                                   '--changed-only',
-                                                   '--exclude-rule=docs.return-comment',
-                                               ], $repo);
-            $explicitPathProcess->run();
+            $explicitPathProcess = $this->runDeletedFileReview($repo, 'src/Deleted.php', true);
 
             self::assertSame(0, $explicitPathProcess->getExitCode(), $explicitPathProcess->getOutput() . $explicitPathProcess->getErrorOutput());
             $explicitPathReport = $this->decodeJson($explicitPathProcess);
@@ -529,19 +503,7 @@ final class AgentWorkflowCliTest extends TestCase
             self::assertArrayHasKey('deltaScore', $explicitPathReview);
             self::assertNull($explicitPathReview['deltaScore']);
 
-            $textProcess = new Process([
-                                           PHP_BINARY,
-                                           self::PROJECT_ROOT . '/bin/gruff-php',
-                                           'analyse',
-                                           'src',
-                                           '--fail-on=none',
-                                           '--no-config',
-                                           '--no-baseline',
-                                           '--diff-vs=HEAD',
-                                           '--changed-only',
-                                           '--exclude-rule=docs.return-comment',
-                                       ], $repo);
-            $textProcess->run();
+            $textProcess = $this->runDeletedFileReview($repo, 'src', false);
 
             self::assertSame(0, $textProcess->getExitCode(), $textProcess->getOutput() . $textProcess->getErrorOutput());
             $textReport = $textProcess->getOutput();
@@ -553,6 +515,35 @@ final class AgentWorkflowCliTest extends TestCase
         } finally {
             $this->removeDir($repo);
         }
+    }
+
+    /**
+     * Runs analyse in branch-review mode (--diff-vs=HEAD --changed-only) in the fixture repository and waits for it to exit.
+     * Config, baseline and the docs.return-comment rule are switched off, and --fail-on=none keeps findings from failing the run.
+     *
+     * @param string $repo - Fixture Git repository, used as the working directory.
+     * @param string $operand - Path to analyse: the src directory or the deleted file itself.
+     * @param bool $json - True adds --format=json; false keeps the default text report.
+     * @return Process - Completed process for the caller to inspect.
+     */
+    private function runDeletedFileReview(string $repo, string $operand, bool $json): Process
+    {
+        $process = new Process([
+            PHP_BINARY,
+            self::PROJECT_ROOT . '/bin/gruff-php',
+            'analyse',
+            $operand,
+            ...($json ? ['--format=json'] : []),
+            '--fail-on=none',
+            '--no-config',
+            '--no-baseline',
+            '--diff-vs=HEAD',
+            '--changed-only',
+            '--exclude-rule=docs.return-comment',
+        ], $repo);
+        $process->run();
+
+        return $process;
     }
 
     /**

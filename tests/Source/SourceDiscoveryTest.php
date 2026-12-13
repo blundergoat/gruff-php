@@ -103,7 +103,7 @@ final class SourceDiscoveryTest extends TestCase
         $this->writeFile($root, '.goat-flow/dashboard-state.json', "{}\n");
         $this->writeFile($root, '.goat-flow/tasks/.gitignore', "*\n!.gitignore\n!README.md\n");
         $this->writeFile($root, '.goat-flow/tasks/README.md', "# Tasks\n");
-        $this->writeFile($root, '.goat-flow/tasks/M41.md', "# Local task\n");
+        $this->writeFile($root, '.goat-flow/tasks/local-task.md', "# Local task\n");
         $this->writeFile($root, 'src/Tracked.php', "<?php\n");
         $this->writeFile($root, 'src/Untracked.php', "<?php\n");
         $this->runGit($root, [
@@ -136,7 +136,7 @@ final class SourceDiscoveryTest extends TestCase
                          ], $paths);
         self::assertNotContains('.claude/settings.local.json', $paths);
         self::assertNotContains('.goat-flow/dashboard-state.json', $paths);
-        self::assertNotContains('.goat-flow/tasks/M41.md', $paths);
+        self::assertNotContains('.goat-flow/tasks/local-task.md', $paths);
         self::assertSame([], $result->missingPaths);
     }
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Refresh this checkout's PHP and JavaScript dependencies, then audit each set.
+# Extra arguments go to Composer, for example to limit which PHP packages it updates.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

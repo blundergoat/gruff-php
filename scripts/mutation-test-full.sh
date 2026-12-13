@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Run Infection against the PHPUnit unit suite and summarize the resulting JSON report.
+# The diff wrapper selects only edited or untracked unit-test files for the PHPUnit filter.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -388,6 +390,7 @@ run_infection() {
         cmd+=("--test-framework-options=$test_framework_options")
     fi
 
+    # Clear the old report before launching Infection so the summary describes the current run.
     rm -f "$REPORT"
     export XDEBUG_MODE="${XDEBUG_MODE:-coverage}"
 
@@ -423,6 +426,7 @@ if ((FAILED > 0)); then
     die_after_summary
 fi
 
+# Require a selected unit test in diff mode so an empty filter cannot run the full suite.
 if [[ "$MODE" == "full" || ${#EDITED_TEST_FILES[@]} -gt 0 ]]; then
     run_infection
 fi

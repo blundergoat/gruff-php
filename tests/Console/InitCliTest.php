@@ -6,7 +6,6 @@ namespace GruffPhp\Tests\Console;
 
 use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Rules\Docs\MissingPropertyPhpdocRule;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
@@ -543,10 +542,6 @@ final class InitCliTest extends CliTestCase
         self::assertSame(
             ['enabled' => true, 'options' => ['acceptLineComments' => false]],
             $rules[MissingPropertyPhpdocRule::ID] ?? null,
-        );
-        self::assertSame(
-            ['enabled' => false, 'options' => ['additionalFunctions' => []]],
-            $rules[DangerousFunctionCallRule::ID] ?? null,
         );
     }
 

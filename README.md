@@ -22,11 +22,11 @@ Run it as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verific
 
 | Field | Value |
 | --- | --- |
-| Current source | `0.6.0` |
+| Current source | `0.7.0` |
 | Runtime | PHP `^8.3` |
 | Package | `blundergoat/gruff-php` |
 | Binary | `bin/gruff-php` from checkout; `vendor/bin/gruff-php` after install |
-| Rule catalogue | 83 rules across 10 pillars |
+| Rule catalogue | 78 rules across 10 pillars |
 | Primary config | `.gruff-php.yaml`; legacy `.gruff.yaml` is accepted when the primary file is absent |
 | Analysis schema | `gruff.analysis.v3` |
 | Baseline schema | `gruff.baseline.v3` |
@@ -48,8 +48,7 @@ Install as a project dev dependency:
 
 ```bash
 composer require --dev blundergoat/gruff-php
-vendor/bin/gruff-php init
-vendor/bin/gruff-php summary
+vendor/bin/gruff-php summary .
 ```
 
 From a source checkout:
@@ -63,12 +62,10 @@ php bin/gruff-php --help
 
 ## Quick Start
 
-```bash
-# Create the project config.
-vendor/bin/gruff-php init
+Run the first scan from your project root. Gruff uses its built-in defaults when the project has no configuration.
 
-# Review the current finding mix.
-vendor/bin/gruff-php summary
+```bash
+vendor/bin/gruff-php summary .
 
 # Explore without failing because of findings.
 vendor/bin/gruff-php analyse --fail-on none
@@ -167,7 +164,14 @@ vendor/bin/gruff-php analyse --profile security --no-baseline --fail-on warning
 
 ## Configuration
 
-Place `.gruff-php.yaml` in your project root. `analyse`, `report`, `dashboard`, `summary`, `hook`, and `check-ignore` pick it up automatically unless you pass `--config <path>` or `--no-config`. If `.gruff-php.yaml` is absent, legacy `.gruff.yaml` still loads. Unknown keys and unsupported rule options fail closed; run `vendor/bin/gruff-php migrate-config` to convert a `0.5` config without modifying the original file.
+To customize thresholds, optionally create `.gruff-php.yaml` in the project root.
+
+```bash
+vendor/bin/gruff-php init
+vendor/bin/gruff-php summary .
+```
+
+`analyse`, `report`, `dashboard`, `summary`, `hook`, and `check-ignore` load the file automatically unless you pass `--config <path>` or `--no-config`. If `.gruff-php.yaml` is absent, legacy `.gruff.yaml` still loads. Unknown keys and unsupported rule options fail closed; run `vendor/bin/gruff-php migrate-config` to convert a `0.5` config without modifying the original file.
 
 ```yaml
 schemaVersion: gruff-php.config.v0.1
@@ -198,7 +202,7 @@ Use `vendor/bin/gruff-php list-rules --format json` to inspect supported thresho
 
 ## Rules And Pillars
 
-The built-in catalogue contains 83 registry rules:
+The built-in catalogue contains 78 registry rules:
 
 | Pillar | Rules |
 | --- | ---: |
@@ -209,7 +213,7 @@ The built-in catalogue contains 83 registry rules:
 | `naming` | 6 |
 | `documentation` | 15 |
 | `modernisation` | 2 |
-| `security` | 18 |
+| `security` | 13 |
 | `sensitive-data` | 7 |
 | `test-quality` | 18 |
 
@@ -239,6 +243,9 @@ vendor/bin/gruff-php analyse --format json --since HEAD src/Example.php --fail-o
 git diff | vendor/bin/gruff-php analyse --format json --diff - --fail-on none
 ```
 
+In a nested package, pipe Git’s default repository-relative diff. Gruff keeps only changes in the selected package.
+Plain unified patches without `diff --git` headers use package-relative paths.
+
 Bare `--diff` compares the working tree against `HEAD`. Choose how broadly edits match findings with `--changed-scope`:
 
 - `symbol` (default): keeps ordinary findings whose line or enclosing declaration overlaps a changed hunk; keeps file and class aggregates only when the hunk touches their reported anchor.
@@ -263,6 +270,8 @@ Mutation analysis is optional. `gruff-php` can ingest an Infection JSON report o
 vendor/bin/gruff-php analyse --infection-report=infection-report.json
 vendor/bin/gruff-php analyse --infection-run --infection-report=infection-report.json
 ```
+
+Run Infection from the project whose executable and configuration you intend to use. A scan of another project can ingest its existing Infection report.
 
 The dashboard does not run mutation analysis.
 

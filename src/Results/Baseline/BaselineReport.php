@@ -28,7 +28,7 @@ final readonly class BaselineReport
      * @param bool                $generated - True when this run wrote a fresh baseline; false when it applied an existing one.
      * @param int                 $totalEntries - Reviewed rows in the baseline, shown as the "Entries:" count.
      * @param int                 $suppressedFindings - Findings hidden as reviewed debt before scoring; equals $unchangedCount.
-     * @param string              $staleEvaluation - "full-project", "not-evaluated-diff-scope", "generated", or "migrated".
+     * @param string              $staleEvaluation - "full-project", "not-evaluated-diff-scope", "partial-scope", "generated", or "migrated".
      * @param list<BaselineEntry> $staleEntries - Missing reviewed occurrences by identity; empty when none are found or the check is skipped.
      * @param string              $source - Controls whether reporters label the baseline source as "explicit" or "default".
      * @param int                 $newCount - Findings beyond the reviewed count, passed on for scoring.

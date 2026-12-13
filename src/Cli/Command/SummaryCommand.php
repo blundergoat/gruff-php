@@ -366,7 +366,7 @@ final class SummaryCommand extends Command
         RuleRegistry   $registry,
         int            $topLimit,
     ): SummaryReportData {
-        $sources = (new AnalysisSourceLoader())->load(
+        $sources = (new AnalysisSourceLoader($registry))->load(
             $projectRoot,
             $paths,
             $shouldIncludeIgnored,

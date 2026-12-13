@@ -1,6 +1,6 @@
 ---
 category: commands
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-09
 ---
 
 # CLI Command Footguns
@@ -92,6 +92,40 @@ In a Packagist install, `.gitattributes` (search: `.gruff-php.yaml         expor
 
 **Evidence:** Measured 2026-11-24 during 0.6.0 conformance: all 1,292 PHPUnit tests passed while `gruff-spec` (`--suite text --port php`) failed with `php summary: text composite 86.06 disagrees with machine composite 84.51` because `summary` loaded `gruff-php`'s checkout `.gruff-php.yaml` onto the config-less fixture tree. Removing `ConfigLoader::packageRoot()` from all seven CLI call sites (`AnalyseCommandSetupBuilder`, `CheckIgnoreCommand`, `HookCommand`, `ReportCommand`, `SummaryCommand`, `DashboardScanRunner`, `DashboardStateFactory`) resolved the failure and passed `gruff-spec --suite text --port php` (6 checks, exit `0`).
 
+## Footgun: `preg_split('/\R/')` without the `u` flag splits UTF-8 text inside a character
+
+**Status:** active | **Created:** 2026-12-04 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** When splitting patch text or source into lines, split on `/\r?\n/`, or use `/\R/u` only where invalid UTF-8 cannot occur; do not copy the `/\R/` pattern from existing code.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+Without the `u` flag, PCRE's `\R` matches byte 0x85 as a line break. Byte 0x85 sits inside many UTF-8 characters, such as `ą` (C4 85), `Å`, Cyrillic `х` and `允`. `preg_split('/\R/', "a\xC4\x85b")` returns two parts.
+
+On 2026-12-04, a review of 0.7.0 M07 found that the new stdin check in `src/Results/Diff/UnifiedDiffParser.php` (search: `public function assertStdinPatch`) refused a valid `git diff` for `ą.php`. Splitting on `\R` had cut the `---` and `+++` lines apart. M07 switched that check to `/\r?\n/`. `testAnalyseCommandAcceptsStdinPatchWithNonAsciiPath` in `tests/Console/AnalyseCliDiffTest.php` pins the fix.
+
+The M27 repair uses `/\r?\n/` in `UnifiedDiffParser::parse`, `src/Results/Finding/DeclarationInventory.php` (search: `function scan`) and the rule checks that read source or comments by line. `/\R/u` is no drop-in fix: on invalid UTF-8 it returns false, and the `?: []` fallback then walks no lines.
+
+## Footgun: A PHP warning raised in a scan worker is printed into the report
+
+**Status:** active | **Created:** 2026-12-07 | **Evidence:** OBSERVED
+**Decision changed:** Before per-file scan code calls something that fails with a PHP warning, or creates shared state on first use, handle the warning at the call and decide from the return value.
+
+Scan workers inherit the scanning process's stdout and stderr. Worker setup disables PHP error display and logging and discards buffered output so the parent can publish the report after retrying a failed file. Several workers can still reach the same file or directory operation at once, so handle recoverable failures at the call.
+
+On 2026-12-07 the first cached scans with workers printed `Warning: mkdir(): File exists` in 211 of 300 cold runs. Each worker found the cache directory missing and tried to create it, and all but one lost. The warning went to stdout under `display_errors=1`, where it breaks a JSON report, and to stderr otherwise. The return-value check was already right; only the warning escaped. `src/Engine/Cache/ResultCache.php` (search: `private function createCacheDir`) now handles it, and 300 further cold runs printed nothing.
+
+**Evidence:** `tests/Cache/ResultCacheTest.php` (search: `testPutStaysQuietWhenTheCacheDirectoryCannotBeCreated`) fails on any warning from a store. `tests/Console/AnalyseCliWorkersTest.php` (search: `testFourWorkersFillACacheThatReplaysTheSameReport`) requires empty stderr from a cold cached scan with four workers.
+
+**Prevention:** When per-file code gains a file write, a directory or file created on first use, or a call that warns on failure (`mkdir`, `unserialize`, `stream_socket_pair`, `fwrite` to a closed socket), assume several workers reach it together. Handle the warning as `FileScanWorkers` does (search: `private static function withoutWarnings`). Prove it with a few hundred cold runs under `php -d display_errors=1`: one clean run shows nothing about a race.
+
+## Footgun: Nested finding metadata loses values on cache and worker reads
+
+**Status:** active | **Created:** 2026-12-08 | **Evidence:** OBSERVED
+
+The 0.7.0 M107 bootstrap prototype put definition rows inside finding metadata. Its cold serial and cached or worker observations disagreed. Both restore paths call `Finding::fromArray`. The normaliser in `src/Results/Finding/Finding.php` (search: "private static function metadataValue") replaces nested entries with null.
+
+**Prevention:** Keep structured provenance in its receipt and carry a scalar digest on the finding. Compare cold serial, cold parallel and warm findings when adding cache-dependent evidence.
+
 ## Resolved Entries
 
 ## Footgun: The result cache keys on tool version + config + rule set, not rule source, so a rule-LOGIC change does not invalidate cached findings
@@ -127,6 +161,8 @@ Before v0.4.0, the default `.gruff-php.yaml` enabled four built-in `ProjectRuleI
 **Resolution:** ADR-026 retired those four built-in project rules, and the default `.gruff-php.yaml` no longer enables them. The `ProjectRuleInterface` seam remains available for future cross-file rules, but the built-in default path no longer triggers this cost.
 
 **Prevention:** Treat any future `ProjectRuleInterface` as a whole-project-cost feature for narrow runs. Before adding one, measure narrow-path latency, decide whether the rule belongs in default config, and prefer one shared cross-file index over one-index-per-rule.
+
+On 2026-12-04, the M27 trait and reflected-XSS candidate used streaming project accumulators and still failed three cache tests in `tests/Console/ResultCacheCliTest.php` (search: `testWarmRunIsByteIdenticalToCold`). `src/Cli/Command/AnalysisPipeline.php` (search: `$cacheable =`) disables cache reuse whenever any project rule is enabled, including streaming accumulators. Add the cache and narrow-path tests to focused proof as soon as a built-in rule changes its analysis scope.
 
 ## Footgun: Config-less `analyse` blocked or wrote config on non-TTY stdin without `-n`
 

@@ -1,9 +1,29 @@
 ---
 category: tests
-last_reviewed: 2026-10-15
+last_reviewed: 2026-12-13
 ---
 
 # Test Footguns
+
+## Footgun: Passing `canFork` skips the worker capability check
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** How to test single-process fallback when PHP disables a worker function.
+**Trigger phase:** ACT
+
+**Prevention:** Set only the processor count, leave `canFork` at its default and disable one function at a time in a fresh PHP process. Compare the report, stderr and exit code with a single-process scan. Run the default scan in a Git worktree too. Using `--include-ignored` hid a second `stream_select` failure during discovery, before worker selection.
+
+**Evidence:** In `src/Cli/Command/ScanWorkerPolicy.php` (search: `$this->canFork ?? self::hasForkFunctions()`), either boolean skips the live check. Disabling `stream_socket_pair`, `stream_set_chunk_size` or `stream_select` separately made the worker scan exit `255` instead of `2` for its two parse errors. After the worker fix, the default scan still exited `255` with `stream_select` disabled. See `tests/Console/AnalyseCliGitDiscoveryTest.php` (search: `disable_functions=stream_select`) for the Git visibility and ignore-rule checks.
+
+## Footgun: An empty findings list only proves what Gruff reported
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** OBSERVED
+**Decision changed:** What a reviewer can claim about a library from a rule test.
+**Trigger phase:** READ
+
+**Prevention:** Read the assertion and the fixture helper before quoting a test case as evidence. If the helper only parses the sample, describe the expected findings. Check the library's own contract separately before making a claim about runtime behaviour.
+
+**Evidence:** The case in `tests/Rule/Security/JwtVerifyBypassRuleTest.php` (search: `a token verified in the same function stays quiet`) expects an empty list of line numbers. `findingsFor` parses the sample and runs Gruff. It never executes the sample or checks what the library verified.
 
 ## Footgun: Anonymous-class test fakes are scored by gruff's production rules
 
@@ -30,13 +50,21 @@ In the original 2026-05-24 incident, the first cut of `tests/Command/MissingConf
 
 **Prevention:** Before consolidating, check the test class's public-method count and PHPStan level-10 array-type requirements. Prefer JSON-string provider rows for heterogeneous inputs; when the class is near the 25-method cap, batch arrange-act-then-assert in one method instead of splitting into new public methods. Classes near or at the cap include `tests/Config/ConfigLoaderTest.php` and `tests/Rule/Naming/NamingRulesTest.php` (search: `testSingleCharVariablesDetected`). A genuinely new public test method for a naming rule belongs in `tests/Rule/Naming/NamingRuleConfigurationTest.php` (the rule-option/config home — search: `testAcceptedAbbreviationsCanSuppressShortVariableFindings`) or a split-out class like `IdentifierTokenizerTest`, not in `NamingRulesTest`.
 
+## Footgun: Inline syntax-only fixtures omit PHP name resolution
+
+**Status:** active | **Created:** 2026-12-08 | **Evidence:** OBSERVED
+
+The M107 SQL placeholder fixture used the syntax-only helper in `tests/Rule/Security/SecurityRulesTest.php` (search: "private function parseSource"). Without name attributes, its unqualified calls inside a namespace appeared to match global built-ins. The controls passed through the exemption until the same fixture was parsed with the production parser.
+
+**Prevention:** Use `PhpFileParser` for controls that depend on global resolution. Keep a fully qualified built-in beside an unqualified call in a namespace.
+
 ## Footgun: Two split-hex snapshot hashes lock the rule corpus and rule definitions; both break silently on fixture and defaultOptions changes
 
 **Status:** active | **Created:** 2026-05-31 | **Evidence:** OBSERVED
 
 Two regression tests pin a SHA-256 over a serialized snapshot, and each is sensitive to a change a different rule edit makes:
 
-- `tests/Rule/RuleRegressionSnapshotTest.php` (search: `testDefaultRuleRegistryFindingsStayStableAcrossFixtures`) hashes the canonical finding payload produced by scanning all of `tests/Fixtures`. Adding a fixture can change the unit count, finding count and hash, including through incidental findings such as `docs.missing-file-phpdoc`.
+- `tests/Rule/RuleRegressionSnapshotTest.php` (search: `testDefaultRuleRegistryFindingsStayStableAcrossFixtures`) hashes the canonical finding payload produced by scanning all of `tests/Fixtures`. Adding a fixture can change the unit count, finding count and hash, including through incidental findings such as `docs.missing-file-phpdoc`. Every PHP file under that folder counts, not only rule fixtures: on 2026-12-07 a test entry script saved there took the corpus from 163 units to 164 and failed the test. A script a test runs but gruff should not scan as input belongs beside its test, as `tests/Console/analyse-with-processor-count.php` (search: `availableProcessors`) does.
 - `tests/Rule/RuleRegistryTest.php` (search: `testDefaultRuleDefinitionsStayStable`) hashes every rule's serialized definition, **including `defaultOptions`**. Adding an option key changes this hash; the definition count changes only when a rule is added or removed.
 
 The snapshot digest used to need a self-scan allowlist when written as one 64-character literal. On 2026-06-14 a regenerated digest no longer matched that preview allowlist; the narrow security scan omitted tests and missed the stale configuration. That workaround is obsolete in 0.6.0: `src/Engine/Config/ConfigLoader.php` (search: `LEGACY_SECRET_PREVIEWS_ERROR`) rejects `allowlists.secretPreviews`, and FAMILY-CONTRACT section 13a gives test paths a counted built-in sensitive-data suppression. Digest formatting no longer requires a preview entry.

@@ -162,7 +162,7 @@ final readonly class VarAnnotationDescriptionRule implements RuleInterface
         $bareVariables    = [];
 
         // Split the docblock into physical lines so tags and shared prose can be classified separately.
-        foreach (preg_split('/\R/', $docText) ?: [] as $line) {
+        foreach (preg_split('/\r?\n/', $docText) ?: [] as $line) {
             $line = trim($line, " \t\n\r\0\x0B/*");
 
 

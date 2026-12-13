@@ -21,7 +21,7 @@ last_reviewed: 2026-07-03
 
 **Caveat:** Most `RuleDefinition` instances under `src/Rules/` leave the `description` field empty (only ~11 of ~130 set it as of 2026-05-25), so the rendered comment falls back to `$ruleDefinition->name` — a short label like `# Cognitive complexity` rather than a sentence explaining when the rule fires. The pattern is sound; the comments only become high-quality once descriptions are populated. Future passes that flesh out descriptions get a free comment-quality upgrade with no init-command changes.
 
-**Verification:** `tests/Console/InitCliTest.php` already parses the emitted YAML with `Yaml::parse` and asserts shape (`testInitWritesDefaultConfigFile` → `assertGeneratedConfigShape` + `assertCognitiveComplexityDefault`). Comments are invisible to the parser, so the existing assertions cover correctness of the split-and-concatenate pipeline; run `vendor/bin/phpunit tests/Console/InitCliTest.php` to confirm no regression after any change to `renderRulesSection` or `buildScaffoldDocument`.
+**Verification:** `tests/Console/InitCliTest.php` already parses the emitted YAML with `Yaml::parse` and asserts shape (`testInitWritesDefaultConfigFile` → `assertGeneratedConfigShape` + `assertCognitiveComplexityDefault`). Comments are invisible to the parser, so the existing assertions cover correctness of the split-and-concatenate pipeline; run `composer test -- tests/Console/InitCliTest.php` to confirm no regression after any change to `renderRulesSection` or `buildScaffoldDocument`.
 
 ## Pattern: Symfony Console execute() shape for commands that own side effects
 

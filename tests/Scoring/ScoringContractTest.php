@@ -24,7 +24,7 @@ use PHPUnit\Framework\TestCase;
  * Covers scaling, penalties, applicability, rounding, clustering, and rule attribution.
  * Also verifies that report serialization preserves the calculated composite and scoring metadata.
  */
-final class M06ContractTest extends TestCase
+final class ScoringContractTest extends TestCase
 {
     /** Base evaluated-file denominator; ten keeps the derived numbers legible. */
     private const EVALUATED_FILES = 10;

@@ -86,7 +86,7 @@ final class ResultCacheCliTest extends CliTestCase
     }
 
     /**
-     * Verify adding an eval call to the clean file increases the reported finding count from one to two.
+     * Verify adding a suppressed file read to the clean file increases the reported finding count from one to two.
      *
      * @return void - Asserts one finding before the edit and two afterward.
      */
@@ -123,19 +123,23 @@ final class ResultCacheCliTest extends CliTestCase
 
     /**
      * Verify repeated bounded scans emit identical stdout with a bounded-scan diagnostic.
-     * Disabling the budget must remove diagnostics and report the dangerous eval call.
+     * Disabling the budget must remove diagnostics and report the suppressed file read.
      *
-     * @return void - Asserts bounded output stability and an unbounded report with no diagnostics and the dangerous-call finding.
+     * @return void - Asserts bounded output stability and an unbounded report with no diagnostics and the error-suppression finding.
      */
     public function testDeepScanBudgetParticipatesInCacheIdentity(): void
     {
         $project = self::PROJECT_ROOT . '/tests/runtime-gruff-cache-' . bin2hex(random_bytes(6));
         self::assertTrue(mkdir($project . '/src', 0777, true));
+        // This fixture is a separate application nested inside the analyser's test tree.
+        self::assertNotFalse(file_put_contents($project . '/composer.json', '{"name":"fixture/cache-budget"}'));
         self::assertNotFalse(file_put_contents($project . '/README.md', "Cache budget fixture.\n"));
         self::assertNotFalse(file_put_contents(
             $project . '/src/Danger.php',
             "<?php\n\$key = 'AKIAQ7R2M8N4P6T9V1X3';\neval(\$_GET['code']);\n",
         ));
+        // No rule reports the eval() line, so the appended file read supplies the security finding asserted below.
+        self::assertNotFalse(file_put_contents($project . '/src/Danger.php', "\$body = @file_get_contents(\$_GET['path']);\n", FILE_APPEND));
 
         try {
             $boundedArguments = [
@@ -193,7 +197,7 @@ final class ResultCacheCliTest extends CliTestCase
             }
 
             self::assertSame([], $unboundedReport['diagnostics'] ?? null);
-            self::assertContains('security.dangerous-function-call', $ruleIds);
+            self::assertContains('security.error-suppression', $ruleIds);
         } finally {
             $this->removeDir($project);
         }
@@ -267,26 +271,26 @@ final class ResultCacheCliTest extends CliTestCase
     }
 
     /**
-     * Source for a file carrying one security finding (a dynamic eval call).
+     * Source for a file carrying one security finding (a file read behind the error-suppression operator).
      *
-     * @return string - Fixture source whose dynamic eval call supplies the initial security finding.
+     * @return string - Fixture source whose suppressed file read supplies the initial security finding.
      */
     private function dangerSource(): string
     {
-        return "<?php\n\nnamespace Demo;\n\n/**\n * Danger fixture with a security finding.\n */\nclass Danger\n{\n    /**\n     * Run dynamic code.\n     *\n     * @param string \$code Code to evaluate.\n     * @return mixed Evaluation result.\n     */\n    public function run(string \$code): mixed\n    {\n        return eval(\$code);\n    }\n}\n";
+        return "<?php\n\nnamespace Demo;\n\n/**\n * Danger fixture with a security finding.\n */\nclass Danger\n{\n    /**\n     * Read a file without reporting a failed read.\n     *\n     * @param string \$path File to read.\n     * @return string|false File contents, or false when the read fails.\n     */\n    public function read(string \$path): string|false\n    {\n        return @file_get_contents(\$path);\n    }\n}\n";
     }
 
     /**
      * Source for the second file, optionally carrying a security finding.
      *
-     * @param bool $shouldIncludeFinding - Whether to include a dynamic eval call.
+     * @param bool $shouldIncludeFinding - Whether to include a suppressed file read.
      *
-     * @return string - Fixture source with an add() method and an optional dynamic eval call.
+     * @return string - Fixture source with an add() method and an optional suppressed file read.
      */
     private function cleanSource(bool $shouldIncludeFinding): string
     {
         $method = $shouldIncludeFinding
-            ? "\n    /**\n     * Run dynamic code.\n     *\n     * @param string \$code Code to evaluate.\n     * @return mixed Evaluation result.\n     */\n    public function run(string \$code): mixed\n    {\n        return eval(\$code);\n    }\n"
+            ? "\n    /**\n     * Read a file without reporting a failed read.\n     *\n     * @param string \$path File to read.\n     * @return string|false File contents, or false when the read fails.\n     */\n    public function read(string \$path): string|false\n    {\n        return @file_get_contents(\$path);\n    }\n"
             : '';
 
         return "<?php\n\nnamespace Demo;\n\n/**\n * Clean fixture.\n */\nclass Clean\n{\n    /**\n     * Add one to the amount.\n     *\n     * @param int \$amount Amount to increment.\n     * @return int Incremented amount.\n     */\n    public function add(int \$amount): int\n    {\n        return \$amount + 1;\n    }\n{$method}}\n";

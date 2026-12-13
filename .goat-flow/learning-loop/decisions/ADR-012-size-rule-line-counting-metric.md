@@ -1,5 +1,7 @@
 # ADR-012: Size rule line-counting metric
 
+For the current method-length metric, see [ADR-035](ADR-035-method-length-counts-code-lines.md).
+
 **Status:** Accepted
 **Date:** 2026-05-19
 

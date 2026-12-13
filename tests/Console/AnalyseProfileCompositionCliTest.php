@@ -51,7 +51,7 @@ final class AnalyseProfileCompositionCliTest extends CliTestCase
     public static function coherentCompositionCases(): array
     {
         return [
-            'security profile with security include'  => [['--profile', 'security', '--include-rule', 'security.dangerous-function-call']],
+            'security profile with security include'  => [['--profile', 'security', '--include-rule', 'security.silent-catch']],
             'security profile with exclude narrowing' => [['--profile', 'security', '--exclude-rule', 'security.header-injection']],
             'default profile with docs include'       => [['--include-rule', 'docs.missing-phpdoc']],
         ];

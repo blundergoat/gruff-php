@@ -7,6 +7,7 @@ namespace GruffPhp\Tests\Rule\Size;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\RuleSettings;
 use GruffPhp\Results\Finding\Severity;
+use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
@@ -16,8 +17,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Covers method-length thresholds with short, long and closure fixtures.
- * Asserts warning and error findings, callable symbols and the long method's measured line count.
- * Checks that multiline-call and disabled-rule cases produce no method-length findings.
+ * Asserts warning and error findings, callable symbols and exact code-line counts.
+ * Covers multiline calls and literals, short statements, and disabled rules.
  */
 final class MethodLengthRuleTest extends TestCase
 {
@@ -52,18 +53,18 @@ final class MethodLengthRuleTest extends TestCase
     /**
      * Verify warning for method above warning threshold.
      *
-     * @return void - Asserts one warning with the expected rule ID, symbol and 31-line measurement.
+     * @return void - Asserts one warning with the expected rule ID, symbol and 34-line measurement.
      */
     public function testWarningForMethodAboveWarningThreshold(): void
     {
-        // The 31-line method exceeds the upper-band boundary of 30, so it retains warning severity.
+        // The 34-line method exceeds the upper-band boundary of 30, so it retains warning severity.
         $findings = $this->analyse('long-method.php', ['warning' => 20, 'error' => 60]);
 
         self::assertCount(1, $findings);
         self::assertSame(MethodLengthRule::ID, $findings[0]->ruleId);
         self::assertSame(Severity::Warning, $findings[0]->severity);
         self::assertSame('LongMethodFixture::warningMethod()', $findings[0]->symbol);
-        self::assertSame(31, $findings[0]->metadata['lines']);
+        self::assertSame(34, $findings[0]->metadata['lines']);
     }
 
     /**
@@ -73,25 +74,67 @@ final class MethodLengthRuleTest extends TestCase
      */
     public function testErrorForMethodAboveErrorThreshold(): void
     {
-        $findings = $this->analyse('long-method.php', ['warning' => 3, 'error' => 10]);
+        $findings = $this->analyse('long-method.php', ['warning' => 5, 'error' => 10]);
 
         self::assertCount(1, $findings);
 
-        $warning = $findings[0];
-        self::assertSame(Severity::Error, $warning->severity);
-        self::assertSame('LongMethodFixture::warningMethod()', $warning->symbol);
+        $errorFinding = $findings[0];
+        self::assertSame(Severity::Error, $errorFinding->severity);
+        self::assertSame('LongMethodFixture::warningMethod()', $errorFinding->symbol);
     }
 
     /**
-     * Verify the multiline-call fixture stays below the configured reporting threshold.
+     * Verifies that each code line of a multiline call or parameter list counts toward the reported length.
      *
-     * @return void - Asserts no findings for the multiline-call fixture at the configured thresholds.
+     * @return void - Asserts LogicalMethodFixture::multilineCall() reports 10 code lines and target() reports 8.
      */
-    public function testMultilineCallCountsAsOneLogicalLine(): void
+    public function testMultilineCallCountsCodeLines(): void
     {
         $findings = $this->analyse('logical-method.php', ['warning' => 3, 'error' => 60]);
 
-        self::assertSame([], $findings);
+        self::assertSame(
+            [
+                ['LogicalMethodFixture::multilineCall()', 10],
+                ['LogicalMethodFixture::target()', 8],
+            ],
+            array_map(static fn($finding): array => [$finding->symbol, $finding->metadata['lines']], $findings),
+        );
+    }
+
+    /**
+     * Verifies continuation lines in a multiline literal and skips the adjacent comment and blank line.
+     *
+     * @return void - Asserts the nine code lines in the function.
+     */
+    public function testMultilineLiteralCountsCodeLines(): void
+    {
+        $source = <<<'PHP'
+<?php
+function multilineLiteral(): array
+{
+    // Values use one line each.
+
+    return [
+        'alpha',
+        'beta',
+        'gamma',
+        'delta',
+    ];
+}
+PHP;
+        $path = tempnam(sys_get_temp_dir(), 'gruff-method-length-');
+        self::assertNotFalse($path);
+        try {
+            self::assertSame(strlen($source), file_put_contents($path, $source));
+            $unit = $this->parser->parse(new SourceFile($path, 'literal.php'));
+            $findings = $this->analyseUnit($unit, ['warning' => 3, 'error' => 60]);
+
+            self::assertCount(1, $findings);
+            self::assertSame('multilineLiteral()', $findings[0]->symbol);
+            self::assertSame(9, $findings[0]->metadata['lines']);
+        } finally {
+            unlink($path);
+        }
     }
 
     /**
@@ -139,7 +182,18 @@ final class MethodLengthRuleTest extends TestCase
      */
     private function analyse(string $fixture, array $thresholds): array
     {
-        $unit        = $this->parseFixture($fixture);
+        return $this->analyseUnit($this->parseFixture($fixture), $thresholds);
+    }
+
+    /**
+     * Runs the method-length rule on one parsed file with the given warning and error thresholds.
+     *
+     * @param AnalysisUnit $unit - File and AST to measure.
+     * @param array<string, int> $thresholds - Warning and error thresholds.
+     * @return list<\GruffPhp\Results\Finding\Finding> - Findings above the supplied thresholds.
+     */
+    private function analyseUnit(AnalysisUnit $unit, array $thresholds): array
+    {
         $registry    = RuleRegistry::defaults();
         $config      = AnalysisConfig::fromRegistry($registry)->withRuleSettings(
             MethodLengthRule::ID,

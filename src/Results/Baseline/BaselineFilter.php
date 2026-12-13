@@ -27,12 +27,13 @@ final readonly class BaselineFilter
      * @param list<Finding> $findings - This run's live findings; empty means nothing to match, so every reviewed row resolves on a full scan.
      * @param bool $hasDiffScope - True to skip absent-debt detection because unscanned files cannot prove resolution.
      * @param DeclarationInventory|null $inventory - Scanned variable positions for stable ordinals; null ranks variables from findings only.
+     * @param bool $hasPathScope - True when selected paths or skipped source analysis leave part of the project unevaluated.
      *
      * @return array{findings: list<Finding>, new: list<Finding>, unchanged: list<Finding>, statuses: array<int, string>, collisions: list<Collision>, report: BaselineReport}
      *     - findings: new/collision/ineligible in scan order; unchanged: hidden findings; statuses, collisions; report: movement.
      * @throws BaselineException - When the baseline was written by another port.
      */
-    public function apply(BaselineData $baseline, array $findings, bool $hasDiffScope, ?DeclarationInventory $inventory = null): array
+    public function apply(BaselineData $baseline, array $findings, bool $hasDiffScope, ?DeclarationInventory $inventory = null, bool $hasPathScope = false): array
     {
         // Reject another port's baseline before its unmatched identities can be misreported as resolved debt.
         if ($baseline->toolLanguage !== BaselineIdentity::TOOL_LANGUAGE) {
@@ -45,8 +46,14 @@ final readonly class BaselineFilter
         $reviewedByIdentity = $baseline->byIdentity();
         $classification     = $this->classify($findings, $reviewedByIdentity, $inventory);
         $partition          = $this->partition($findings, $classification['statuses']);
-        // Skip absent-debt detection for diff-scoped runs because unscanned files would look resolved.
-        $resolved = $hasDiffScope ? ['entries' => [], 'occurrences' => 0] : $this->resolvedSurplus($reviewedByIdentity, $classification);
+        // Skip absent-debt detection for diff-scoped and path-narrowed runs because unscanned files would look resolved.
+        $resolved = $hasDiffScope || $hasPathScope ? ['entries' => [], 'occurrences' => 0] : $this->resolvedSurplus($reviewedByIdentity, $classification);
+        // A diff scope keeps its own label when paths also narrow the run.
+        $staleEvaluation = match (true) {
+            $hasDiffScope => 'not-evaluated-diff-scope',
+            $hasPathScope => 'partial-scope',
+            default       => 'full-project',
+        };
 
         return [
             'findings'   => $partition['gated'],
@@ -60,7 +67,7 @@ final readonly class BaselineFilter
                 generated:          false,
                 totalEntries:       count($baseline->entries),
                 suppressedFindings: count($partition['unchanged']),
-                staleEvaluation:    $hasDiffScope ? 'not-evaluated-diff-scope' : 'full-project',
+                staleEvaluation:    $staleEvaluation,
                 staleEntries:       $resolved['entries'],
                 newCount:           count($partition['new']),
                 unchangedCount:     count($partition['unchanged']),

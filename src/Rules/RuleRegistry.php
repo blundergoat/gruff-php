@@ -44,24 +44,19 @@ use GruffPhp\Rules\Naming\ConfusingNameRule;
 use GruffPhp\Rules\Naming\IdentifierQualityRule;
 use GruffPhp\Rules\Naming\ShortVariableRule;
 use GruffPhp\Rules\Naming\TestNamingConsistencyRule;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Security\DebugModeEnabledRule;
-use GruffPhp\Rules\Security\DependencyComposerPathRule;
 use GruffPhp\Rules\Security\DependencyComposerScriptRule;
-use GruffPhp\Rules\Security\DependencyComposerVcsRule;
 use GruffPhp\Rules\Security\DisabledSslVerificationRule;
 use GruffPhp\Rules\Security\ErrorSuppressionRule;
 use GruffPhp\Rules\Security\ExtractCompactUserInputRule;
 use GruffPhp\Rules\Security\HeaderInjectionRule;
+use GruffPhp\Rules\Security\JwtVerifyBypassRule;
 use GruffPhp\Rules\Security\PermissiveCorsRule;
-use GruffPhp\Rules\Security\ProcessCommandConstructionRule;
-use GruffPhp\Rules\Security\ReflectedXssRule;
+use GruffPhp\Rules\Security\PlaintextTransportLiteralRule;
 use GruffPhp\Rules\Security\RequestControlledUrlRule;
 use GruffPhp\Rules\Security\SilentCatchRule;
-use GruffPhp\Rules\Security\SqlConcatenationRule;
 use GruffPhp\Rules\Security\UnsafeArchiveExtractionRule;
 use GruffPhp\Rules\Security\UnsafeXmlLoadingRule;
-use GruffPhp\Rules\Security\UnsafeUnserializeRule;
 use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Size\SubstantiveLineCounter;
 use GruffPhp\Rules\SensitiveData\ApiKeyPatternRule;
@@ -225,24 +220,6 @@ final class RuleRegistry
                             new JwtTokenRule(),
                             new PiiTestFixtureRule(),
                             new PrivateKeyRule(),
-                            new DangerousFunctionCallRule(),
-                            new DebugModeEnabledRule(),
-                            new DependencyComposerPathRule(),
-                            new DependencyComposerScriptRule(),
-                            new DependencyComposerVcsRule(),
-                            new DisabledSslVerificationRule(),
-                            new ErrorSuppressionRule(),
-                            new ExtractCompactUserInputRule(),
-                            new HeaderInjectionRule(),
-                            new PermissiveCorsRule(),
-                            new ProcessCommandConstructionRule(),
-                            new ReflectedXssRule(),
-                            new RequestControlledUrlRule(),
-                            new SilentCatchRule(),
-                            new SqlConcatenationRule(),
-                            new UnsafeArchiveExtractionRule(),
-                            new UnsafeXmlLoadingRule(),
-                            new UnsafeUnserializeRule(),
                             new DataProviderAnnotationRule(),
                             new EmptyDataProviderRule(),
                             new ExceptionTypeOnlyRule(),
@@ -261,28 +238,65 @@ final class RuleRegistry
                             new TestQualityNamingConsistencyRule(),
                             new TestdoxReadabilityRule(),
                             new TrivialSnapshotRule(),
-                            new MissingClassPhpdocRule(),
-                            new MissingConstantPhpdocRule(),
-                            new MissingFilePhpdocRule(),
-                            new MissingParamTagRule(),
-                            new MissingPropertyPhpdocRule(),
-                            new MissingPhpdocRule(),
-                            new MissingReadmeRule(),
-                            new MissingReturnTagRule(),
-                            new MissingThrowsTagRule(),
-                            new ParamCommentRule(),
-                            new RegexCommentRule(),
-                            new ReturnCommentRule(),
-                            new TodoDensityRule(),
-                            new BarePhpdocTagsRule(),
-                            new VarAnnotationDescriptionRule(),
-                            new ClassLengthRule(),
-                            new FileLengthRule(),
-                            new MethodLengthRule(),
-                            new ParameterCountRule(),
-                            new PropertyCountRule(),
-                            new PublicMethodCountRule(),
+                            ...self::securityRules(),
+                            ...self::documentationAndSizeRules(),
                         ]);
+    }
+
+    /**
+     * Supplies security rule instances for the built-in registry.
+     *
+     * @return list<RuleInterface> - The security portion of the default rule list.
+     */
+    private static function securityRules(): array
+    {
+        return [
+            new DebugModeEnabledRule(),
+            new DependencyComposerScriptRule(),
+            new DisabledSslVerificationRule(),
+            new ErrorSuppressionRule(),
+            new ExtractCompactUserInputRule(),
+            new HeaderInjectionRule(),
+            new JwtVerifyBypassRule(),
+            new PermissiveCorsRule(),
+            new PlaintextTransportLiteralRule(),
+            new RequestControlledUrlRule(),
+            new SilentCatchRule(),
+            new UnsafeArchiveExtractionRule(),
+            new UnsafeXmlLoadingRule(),
+        ];
+    }
+
+    /**
+     * Supplies documentation and size rule instances for the built-in registry.
+     *
+     * @return list<RuleInterface> - The documentation and size portion of the default rule list.
+     */
+    private static function documentationAndSizeRules(): array
+    {
+        return [
+            new MissingClassPhpdocRule(),
+            new MissingConstantPhpdocRule(),
+            new MissingFilePhpdocRule(),
+            new MissingParamTagRule(),
+            new MissingPropertyPhpdocRule(),
+            new MissingPhpdocRule(),
+            new MissingReadmeRule(),
+            new MissingReturnTagRule(),
+            new MissingThrowsTagRule(),
+            new ParamCommentRule(),
+            new RegexCommentRule(),
+            new ReturnCommentRule(),
+            new TodoDensityRule(),
+            new BarePhpdocTagsRule(),
+            new VarAnnotationDescriptionRule(),
+            new ClassLengthRule(),
+            new FileLengthRule(),
+            new MethodLengthRule(),
+            new ParameterCountRule(),
+            new PropertyCountRule(),
+            new PublicMethodCountRule(),
+        ];
     }
 
     /**

@@ -10,12 +10,11 @@ use RecursiveDirectoryIterator;
 use RecursiveIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
-use Symfony\Component\Process\Process;
 
 /**
- * Discovers supported PHP and text files, preferring Git listings and falling back to a filesystem walk.
- * Existing file operands bypass Git and built-in exclusions except VCS internals; configured ignores still apply.
- * Returns sorted files deduplicated by canonical path, missing inputs, and one ignore record per path.
+ * Selects PHP and text files for analysis using Git's file list or a filesystem walk.
+ * An explicit file can bypass Git's ignore rules. Configured ignores and VCS exclusions still apply.
+ * Results list each canonical file once and report missing and ignored inputs separately.
  */
 final readonly class SourceDiscovery
 {
@@ -48,12 +47,12 @@ final readonly class SourceDiscovery
     ];
 
     /**
-     * Shared ignore engine used for every exclusion decision.
+     * Applies the same path rules as check-ignore.
      */
     private PathIgnoreResolver $ignoreResolver;
 
     /**
-     * Builds the scanner for one project root and wires up the shared ignore engine.
+     * Uses the same project root for file discovery and ignore decisions.
      *
      * @param string $projectRoot - Project root used to resolve requested paths.
      */
@@ -63,24 +62,22 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Resolves the user's requested paths into the concrete set of files to analyse, preferring Git's
-     * view and falling back to a filesystem walk - the entry point for "what does this run scan?".
+     * Tries Git first for directory scans. With --include-ignored, the scan walks the filesystem directly.
      *
-     * @param list<string> $paths - Requested paths to discover; empty means the whole project.
-     * @param bool $shouldIncludeIgnored - Bypass Git and built-in exclusions except VCS internals; config ignores still apply.
-     * @param list<string> $configuredIgnorePatterns - Additional ignore patterns from config.
+     * @param list<string> $paths                    - Requested paths. An empty list selects the whole project.
+     * @param bool         $shouldIncludeIgnored     - Skip Git and built-in exclusions except VCS internals. Configured ignores still apply.
+     * @param list<string> $configuredIgnorePatterns - Globs from paths.ignore.
      *
-     * @return SourceDiscoveryResult - discovered source files plus the missing inputs and ignored-path records the caller reports back.
+     * @return SourceDiscoveryResult - Sorted source files, missing inputs and one ignore record per excluded path.
      */
     public function discover(array $paths, bool $shouldIncludeIgnored = false, array $configuredIgnorePatterns = []): SourceDiscoveryResult
     {
 
         $requestedPaths = $paths === [] ? ['.'] : $paths;
 
-        // Unless the user asked to include ignored files, try Git's own view first - it respects .gitignore for us.
         if (!$shouldIncludeIgnored) {
             $gitResult = $this->discoverGitVisible($requestedPaths, $configuredIgnorePatterns);
-            // Git's tracked/unignored view is authoritative when available, so skip the filesystem walk.
+            // An empty Git result is final. Walking the directory again could include files Git ignored.
             if ($gitResult instanceof SourceDiscoveryResult) {
                 return $gitResult;
             }
@@ -110,8 +107,7 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Resolves one requested path for the filesystem fallback, recording supported files, missing inputs,
-     * or exclusions when applicable.
+     * Checks one input during filesystem discovery and records why a missing or ignored path was skipped.
      *
      * @param string                    $path - Requested path to resolve against the project root.
      * @param bool $shouldIncludeIgnored - Bypass built-in exclusions except VCS internals; config ignores still apply.
@@ -186,8 +182,7 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Lazily yields the analysable files under a directory, pruning ignored nodes and their whole
-     * subtrees so an ignored folder is never descended into.
+     * Filters directories before descending into them so an excluded tree produces a single ignore record.
      *
      * @param string            $directory - Existing directory whose tree is recursively scanned.
      * @param bool $shouldIncludeIgnored - Bypass built-in exclusions except VCS internals; config ignores still apply.
@@ -202,9 +197,9 @@ final readonly class SourceDiscovery
         array  $configuredIgnorePatterns,
         array  &$ignoredDetails,
     ): iterable {
-        $recursiveDirectoryIterator      = new RecursiveDirectoryIterator($directory, RecursiveDirectoryIterator::SKIP_DOTS);
-        $recursiveCallbackFilterIterator = new RecursiveCallbackFilterIterator(
-            $recursiveDirectoryIterator,
+        $entries         = new RecursiveDirectoryIterator($directory, RecursiveDirectoryIterator::SKIP_DOTS);
+        $filteredEntries = new RecursiveCallbackFilterIterator(
+            $entries,
             function (SplFileInfo $file, mixed $key, RecursiveIterator $recursiveIterator) use ($shouldIncludeIgnored, $configuredIgnorePatterns, &$ignoredDetails): bool {
                 $path        = $file->getPathname();
                 $isDir       = $file->isDir();
@@ -217,21 +212,20 @@ final readonly class SourceDiscovery
                     return true;
                 }
 
-                // Configured ignores are recorded for files and directories alike; built-in default
-                // ignores are surfaced for directories, and for a minified file only when gruff-php would scan it.
+                // Report every configured exclusion and each skipped directory.
+                // For minified files, report only types Gruff would otherwise scan.
                 if ($decision->source === PathIgnoreResolver::SOURCE_CONFIG || $isDir || $this->isListedMinifiedFile($decision, $path)) {
                     $ignoredDetails[] = IgnoredPath::from($displayPath, $decision);
                 }
 
-                // Pruning the node here also prunes its whole subtree from the walk.
                 return false;
             },
         );
 
-        $recursiveIteratorIterator = new RecursiveIteratorIterator($recursiveCallbackFilterIterator, RecursiveIteratorIterator::SELF_FIRST);
+        $tree = new RecursiveIteratorIterator($filteredEntries, RecursiveIteratorIterator::SELF_FIRST);
 
 
-        foreach ($recursiveIteratorIterator as $file) {
+        foreach ($tree as $file) {
 
             if (!$file instanceof SplFileInfo) {
                 continue;
@@ -277,7 +271,6 @@ final readonly class SourceDiscovery
      */
     private function displayPath(string $path): string
     {
-        // A path outside the project root has no relative form, so fall back to its canonical absolute path.
         return PathHelper::relativeToRoot($path, $this->projectRoot) ?? PathHelper::canonical($path);
     }
 
@@ -337,11 +330,10 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Discovers Git-visible files plus allowed explicit file operands, or returns null so the caller can
-     * fall back to a filesystem walk when Git discovery is unavailable or cannot represent the request.
+     * Combines Git's file list with files the user named directly.
      *
-     * @param list<string> $requestedPaths - Requested paths; '.' selects the root and an empty list selects nothing.
-     * @param list<string> $configuredIgnorePatterns - Project config ignore patterns applied after Git visibility.
+     * @param list<string> $requestedPaths           - Inputs from discover(), with the project root represented by a dot.
+     * @param list<string> $configuredIgnorePatterns - Globs checked against both requested paths and the files Git lists.
      *
      * @return SourceDiscoveryResult|null - Git-based discovery result, or null to request a filesystem fallback.
      */
@@ -353,22 +345,21 @@ final readonly class SourceDiscovery
         }
 
         $request = $this->buildGitDiscoveryRequest($requestedPaths, $configuredIgnorePatterns);
-        // A path that cannot be expressed as a pathspec (outside the root) forces the filesystem fallback.
         if ($request === null) {
             return null;
         }
 
-        // No requested path remains for Git, so report the accumulated missing and ignored inputs without invoking it.
+        // With no pathspecs, git ls-files would list the whole project even though every input was missing or ignored.
         if ($request['pathspecs'] === []) {
             return $this->emptyGitDiscoveryResult($request['missingPaths'], $request['ignoredDetails']);
         }
 
-        $visiblePaths = $this->gitVisiblePathspecs($request['pathspecs']);
-        // A failed git ls-files invocation is non-fatal here; the caller retries via the filesystem walk.
+        $visiblePaths = $this->gitVisiblePaths($request['pathspecs']);
         if ($visiblePaths === null) {
             return null;
         }
 
+        // A file named directly still belongs in the scan if Git omitted it because of an ignore rule.
         $explicitFilePathspecs = array_values(array_map(
             static fn(array $requestedPath): string => $requestedPath['pathspec'],
             array_filter(
@@ -399,7 +390,7 @@ final readonly class SourceDiscovery
      * Resolves existing, allowed requested paths into Git pathspecs and records missing or ignored inputs.
      * Returns null if an existing, non-ignored request resolves outside the project root.
      *
-     * @param list<string> $requestedPaths - Requested paths; an empty list produces empty request lists.
+     * @param list<string> $requestedPaths           - Files and directories to check, defaulting to the project root in discover().
      * @param list<string> $configuredIgnorePatterns - Project config ignore patterns used to preclassify requested paths.
      *
      * @return array|null - Git query inputs and prior exclusions, or null for an allowed path outside the root.
@@ -444,7 +435,7 @@ final readonly class SourceDiscovery
             }
 
             $pathspec = $this->gitPathspec($absolutePath);
-            // A request reaching outside the project root cannot use Git discovery at all; abandon it wholesale.
+            // If one path lies outside the root, use filesystem discovery for the entire request.
             if ($pathspec === null) {
                 return null;
             }
@@ -466,8 +457,7 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Builds a file-less result that still reports every requested path already found missing or ignored
-     * before Git file listing was needed.
+     * Preserves the reasons for skipping every input when there is nothing left to ask Git to list.
      *
      * @param list<string>      $missingPaths - Requested paths that were already known to be absent.
      * @param list<IgnoredPath> $ignoredDetails - Ignored requested paths collected before Git listing.
@@ -518,7 +508,7 @@ final readonly class SourceDiscovery
      *
      * @param list<string> $visiblePaths - Git-listed paths plus explicit file operands.
      * @param list<string> $configuredIgnorePatterns - Project config ignore patterns applied before creating SourceFile objects.
-     * @param list<string> $explicitFilePathspecs - Existing file operands that bypass Git and built-in exclusions except VCS internals.
+     * @param list<string> $explicitFilePathspecs    - Files requested directly, including any omitted from Git's listing.
      *
      * @return array{files: array<string, SourceFile>, ignoredDetails: list<IgnoredPath>} - Accepted files by canonical path and recorded exclusions.
      */
@@ -584,7 +574,7 @@ final readonly class SourceDiscovery
             $isExplicitFile,
             false,
         );
-        // A minified file gruff-php would not scan anyway, such as jquery.min.js, stays unsupported rather than ignored.
+        // Omit unsupported files such as jquery.min.js from the list of minified files skipped by the scan.
         if ($decision->ignored && $decision->pattern === PathIgnoreResolver::MINIFIED_FILE_PATTERN && $this->sourceType($absolutePath) === null) {
             return;
         }
@@ -620,40 +610,31 @@ final readonly class SourceDiscovery
      */
     private function isGitWorkTree(): bool
     {
-        $process = new Process(['git', 'rev-parse', '--is-inside-work-tree'], $this->projectRoot);
-        $process->run();
+        $output = GitFileQuery::run($this->projectRoot, ['rev-parse', '--is-inside-work-tree']);
 
-        return $process->isSuccessful() && trim($process->getOutput()) === 'true';
+        return $output !== null && trim($output) === 'true';
     }
 
     /**
-     * Lists tracked and unignored untracked paths for the requested Git pathspecs.
-     * Returns null after an unsuccessful Git exit so the caller can use filesystem discovery.
+     * Lists tracked files and untracked files that Git does not ignore.
      *
-     * @param list<string> $pathspecs - Git pathspecs to pass after `--`; empty input is handled by the caller.
+     * @param list<string> $pathspecs - Requested paths passed after --. The caller handles an empty request.
      *
-     * @return list<string>|null - Sorted, unique Git-listed paths, or null when git ls-files exits unsuccessfully.
+     * @return list<string>|null - Sorted, unique paths. An empty list means no matches. Null requests a filesystem walk after a nonzero exit.
      */
-    private function gitVisiblePathspecs(array $pathspecs): ?array
+    private function gitVisiblePaths(array $pathspecs): ?array
     {
-        $command = array_merge(
-            ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--'],
-            array_values(array_unique($pathspecs)),
-        );
-        $process = new Process($command, $this->projectRoot);
-        $process->run();
+        $output = GitFileQuery::run($this->projectRoot, [
+            'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--',
+            ...array_unique($pathspecs),
+        ]);
 
-        // A failed `git ls-files` returns null so the caller falls back rather than reporting zero files.
-        if (!$process->isSuccessful()) {
-
+        if ($output === null) {
             return null;
         }
 
-        $paths = array_values(array_filter(
-                                  explode("\0", $process->getOutput()),
-
-                                  static fn(string $path): bool => $path !== '',
-                              ));
+        // Git's -z option separates paths with NUL bytes so a newline in a filename stays intact.
+        $paths = array_filter(explode("\0", $output), static fn(string $path): bool => $path !== '');
         $paths = array_values(array_unique($paths));
         sort($paths, SORT_STRING);
 
@@ -661,8 +642,7 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Expresses an existing path as a Git pathspec relative to the project root, or null when it sits
-     * outside the root and Git discovery must be dropped.
+     * Converts an existing path to a project-relative argument for Git.
      *
      * @param string $absolutePath - Existing absolute path to express relative to the project root.
      *
@@ -752,11 +732,11 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Reduces the ignored records to one entry per path, sorted, so reports stay stable run to run.
+     * Keeps the first reason recorded for each path when several discovery steps exclude it.
      *
      * @param list<IgnoredPath> $ignoredDetails - Ignored-path records that may contain duplicate paths from different discovery stages.
      *
-     * @return list<IgnoredPath> - one record per path in stable path order, so repeated runs and snapshots stay deterministic.
+     * @return list<IgnoredPath> - One record per path, sorted by path for stable reports.
      */
     private function finalizeIgnored(array $ignoredDetails): array
     {
@@ -765,18 +745,18 @@ final readonly class SourceDiscovery
             $byPath[$ignoredPath->path] ??= $ignoredPath;
         }
 
-        $deduped = array_values($byPath);
-        usort($deduped, static fn(IgnoredPath $left, IgnoredPath $right): int => strcmp($left->path, $right->path));
+        $uniqueRecords = array_values($byPath);
+        usort($uniqueRecords, static fn(IgnoredPath $left, IgnoredPath $right): int => strcmp($left->path, $right->path));
 
-        return $deduped;
+        return $uniqueRecords;
     }
 
     /**
-     * Extracts just the path strings from the enriched ignore records, for the legacy plain-list field.
+     * Keeps the plain ignoredPaths list in the same order as the detailed ignore records.
      *
-     * @param list<IgnoredPath> $ignoredDetails - Enriched ignored-path records whose path strings feed the legacy plain list.
+     * @param list<IgnoredPath> $ignoredDetails - Final ignore records in report order.
      *
-     * @return list<string> - just the path strings extracted from the detail records, for the legacy plain-list field alongside the richer records.
+     * @return list<string> - Display paths for callers that read only ignoredPaths.
      */
     private function pathsFromDetails(array $ignoredDetails): array
     {

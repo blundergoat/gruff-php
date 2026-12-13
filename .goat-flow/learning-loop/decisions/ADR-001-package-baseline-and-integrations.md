@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-05-09
-**Ticket/Context:** `.goat-flow/plans/_archive/0.1/M01-package-scaffold-and-quality-gates.md`
+**Ticket/Context:** 0.1 M01, package scaffold and quality gates (archived local plan)
 
 ## Context
 

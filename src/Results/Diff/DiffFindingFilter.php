@@ -351,7 +351,7 @@ final readonly class DiffFindingFilter
     }
 
     /**
-     * Identifies class-like declarations, methods, functions, closures, and arrow functions for symbol widening.
+     * Identifies standalone callables, types and their member declarations for symbol widening.
      *
      * @param Node $node - Parser node being classified for diff-scope widening.
      *
@@ -363,6 +363,9 @@ final readonly class DiffFindingFilter
         // `foreach`) are too fine-grained to treat as an enclosing symbol, so they return false here.
         return $node instanceof Stmt\ClassLike
                || $node instanceof Stmt\ClassMethod
+               || $node instanceof Stmt\ClassConst
+               || $node instanceof Stmt\Property
+               || $node instanceof Stmt\EnumCase
                || $node instanceof Stmt\Function_
                || $node instanceof Expr\Closure
                || $node instanceof Expr\ArrowFunction;

@@ -23,7 +23,6 @@ use GruffPhp\Results\Diff\DiffFindingFilter;
 use GruffPhp\Results\Diff\ChangeScopeOptions;
 use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Diff\GitDiffProvider;
-use GruffPhp\Results\Diff\UnifiedDiffParser;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Output\Hook\HookFindingFilter;
 use GruffPhp\Output\Hook\HookFindingIdentity;
@@ -125,9 +124,9 @@ final class HookCommand extends Command
             return Command::INVALID;
         }
 
-        $projectRoot = getcwd();
+        $launchDirectory = getcwd();
         // Without a working directory the hook cannot resolve the operands supplied by the caller.
-        if ($projectRoot === false) {
+        if ($launchDirectory === false) {
             throw new RuntimeException('Unable to determine the current working directory.');
         }
 
@@ -139,7 +138,25 @@ final class HookCommand extends Command
             return Command::INVALID;
         }
 
-        $paths        = $this->paths($input);
+        $paths       = $this->paths($input);
+        $projectRoot = AnalyseCommandSetupBuilder::projectRootFromTargets($launchDirectory, $paths);
+        if ($projectRoot === null) {
+            $this->writeJson($output, $this->emptyReport(true, 'Scan targets do not share a filesystem root.'));
+
+            return Command::INVALID;
+        }
+        $usesChangedPaths = $input->hasParameterOption(['--changed-ranges', '--since', '--diff'], true);
+        // A hook started in a subdirectory resolves typed paths there. With a diff alone, the patch or Git comparison supplies the paths.
+        if ($launchDirectory !== $projectRoot && ($paths !== [] || !$usesChangedPaths)) {
+            $paths = array_map(
+                static fn(string $path): string => AnalyseCommandSetupBuilder::pathForRoot($launchDirectory, $projectRoot, $path),
+                $paths === [] ? ['.'] : $paths,
+            );
+        }
+        $baseline = $this->stringOption($input, 'baseline');
+        if ($baseline !== null) {
+            $input->setOption('baseline', AnalyseCommandSetupBuilder::pathForRoot($launchDirectory, $projectRoot, $baseline));
+        }
         $changedScope = $this->providedStringOption($input, 'changed-scope') ?? DiffFindingFilter::SCOPE_SYMBOL;
         // Return a hook diagnostic when the requested width has no supported scope.
         if (!in_array($changedScope, [DiffFindingFilter::SCOPE_SYMBOL, DiffFindingFilter::SCOPE_HUNK, DiffFindingFilter::SCOPE_FILE], true)) {
@@ -168,65 +185,7 @@ final class HookCommand extends Command
         }
 
         try {
-            $diff          = $this->changedRegion($input, $projectRoot, $paths);
-            $analysisPaths = $this->analysisPaths($projectRoot, $paths, $diff);
-            $analysis      = $this->analyse(
-                projectRoot:          $projectRoot,
-                paths:                $analysisPaths,
-                shouldIncludeIgnored: (bool)$input->getOption('include-ignored'),
-                config:               $config,
-                registry:             $registry,
-                symbolRegion:         $changedScope === DiffFindingFilter::SCOPE_SYMBOL ? $diff : null,
-            );
-            $findings             = $analysis['findings'];
-            $baseStableIdentities = $this->baseStableIdentities(
-                input:                $input,
-                projectRoot:          $projectRoot,
-                paths:                $analysisPaths ?? $paths,
-                shouldIncludeIgnored: (bool)$input->getOption('include-ignored'),
-                config:               $config,
-            );
-            $hasNewOnlySource = $baseStableIdentities !== null || $this->stringOption($input, 'baseline') !== null;
-            $filterResult     = (new HookFindingFilter())->apply(
-                $findings,
-                $diff,
-                $baseStableIdentities ?? [],
-                $hasNewOnlySource,
-                $analysis['sources']->analysisUnits,
-                $changedScope,
-            );
-            $inventory      = DeclarationInventory::forFindings($projectRoot, $filterResult->findings);
-            $baselineResult = $this->applyBaseline($input, $projectRoot, $filterResult->findings, $inventory);
-
-            $analysedFileCount = $analysis['sources']->parsedFileCount();
-            $payload           = $this->report(
-                findings:          $baselineResult['findings'],
-                suppressedCount:   $filterResult->suppressedCount,
-                ignoredPathRows:   $analysis['sources']->discovery->ignoredPathDetails,
-                diagnostics:       $analysis['sources']->diagnostics,
-                runAudit:          new HookRunAudit(
-                                      mode:              $this->runMode($input),
-                                      scope:             $this->runScope($input, $changedScope),
-                                      paths:             $paths,
-                                      analysedFiles:     $analysedFileCount,
-                                      isBaselineApplied: $baselineResult['path'] !== null,
-                                      baselinePath:      $baselineResult['path'],
-                                  ),
-                exclusions:       $analysis['suppressions'],
-                baselineStatuses: $baselineResult['statuses'],
-                inventory:        $inventory,
-            );
-            $this->writeJson($output, $payload);
-
-            // Any fatal input or parse diagnostic invalidates the hook run even when other operands parsed.
-            foreach ($analysis['sources']->diagnostics as $diagnostic) {
-                // A missing operand or a file that does not parse means the edit was not fully checked, so the hook exits 2.
-                if ($diagnostic->isFatal) {
-                    return Command::INVALID;
-                }
-            }
-
-            return $this->exitCode($payload, $gate);
+            return $this->runHook($input, $output, $projectRoot, $paths, $changedScope, $registry, $config, $gate);
         } catch (BaselineException $exception) {
             // A v2 baseline supplied to this v3 hook produces a diagnostic in both JSON and stderr.
             $this->writeJson($output, $this->emptyReport(true, $exception->getMessage(), 'baseline'));
@@ -234,7 +193,7 @@ final class HookCommand extends Command
 
             return Command::INVALID;
         } catch (DiffException $exception) {
-            // An unknown Git ref or invalid changed range produces the same changed-region diagnostic as analyse.
+            // An unknown Git ref, an invalid changed range or stdin that holds no patch produces the same changed-region diagnostic as analyse.
             $this->writeJson($output, $this->emptyReport(true, $exception->getMessage(), RunDiagnostic::CHANGED_REGION_TYPE));
 
             return Command::INVALID;
@@ -244,6 +203,91 @@ final class HookCommand extends Command
 
             return Command::INVALID;
         }
+    }
+
+    /**
+     * Scans the changed region, filters findings to that change and the baseline, and writes the hook JSON payload.
+     *
+     * @param InputInterface $input - Hook flags used for diff, file and baseline selection.
+     * @param OutputInterface $output - Receives the single hook JSON payload.
+     * @param string $projectRoot - Root for paths and Git operations.
+     * @param list<string> $paths - Requested targets.
+     * @param string $changedScope - Resolved symbol, hunk or file scope.
+     * @param RuleRegistry $registry - Rules available for this scan.
+     * @param AnalysisConfig $config - Effective hook configuration.
+     * @param array{failOn: string, minConfidence: Confidence, failOnNew: bool, failOnDiagnostics: bool} $gate - Validated exit gate.
+     *
+     * @return int - Exit 2 when an input or parse diagnostic is fatal; otherwise the exit code the gate picks.
+     */
+    private function runHook(
+        InputInterface $input,
+        OutputInterface $output,
+        string $projectRoot,
+        array $paths,
+        string $changedScope,
+        RuleRegistry $registry,
+        AnalysisConfig $config,
+        array $gate,
+    ): int {
+        $diff          = $this->changedRegion($input, $projectRoot, $paths);
+        $analysisPaths = $this->analysisPaths($projectRoot, $paths, $diff);
+        $analysis      = $this->analyse(
+            projectRoot:          $projectRoot,
+            paths:                $analysisPaths,
+            shouldIncludeIgnored: (bool)$input->getOption('include-ignored'),
+            config:               $config,
+            registry:             $registry,
+            symbolRegion:         $changedScope === DiffFindingFilter::SCOPE_SYMBOL ? $diff : null,
+        );
+        $findings             = $analysis['findings'];
+        $baseStableIdentities = $this->baseStableIdentities(
+            input:                $input,
+            projectRoot:          $projectRoot,
+            paths:                $analysisPaths ?? $paths,
+            shouldIncludeIgnored: (bool)$input->getOption('include-ignored'),
+            config:               $config,
+        );
+        $hasNewOnlySource = $baseStableIdentities !== null || $this->stringOption($input, 'baseline') !== null;
+        $filterResult     = (new HookFindingFilter())->apply(
+            $findings,
+            $diff,
+            $baseStableIdentities ?? [],
+            $hasNewOnlySource,
+            $analysis['sources']->analysisUnits,
+            $changedScope,
+        );
+        $inventory      = DeclarationInventory::forFindings($projectRoot, $filterResult->findings);
+        $baselineResult = $this->applyBaseline($input, $projectRoot, $filterResult->findings, $inventory);
+
+        $analysedFileCount = $analysis['sources']->parsedFileCount();
+        $payload           = $this->report(
+            findings:          $baselineResult['findings'],
+            suppressedCount:   $filterResult->suppressedCount,
+            ignoredPathRows:   $analysis['sources']->discovery->ignoredPathDetails,
+            diagnostics:       $analysis['sources']->diagnostics,
+            runAudit:          new HookRunAudit(
+                                  mode:              $this->runMode($input),
+                                  scope:             $this->runScope($input, $changedScope),
+                                  paths:             $this->paths($input),
+                                  analysedFiles:     $analysedFileCount,
+                                  isBaselineApplied: $baselineResult['path'] !== null,
+                                  baselinePath:      $baselineResult['path'],
+                              ),
+            exclusions:       $analysis['suppressions'],
+            baselineStatuses: $baselineResult['statuses'],
+            inventory:        $inventory,
+        );
+        $this->writeJson($output, $payload);
+
+        // Any fatal input or parse diagnostic invalidates the hook run even when other operands parsed.
+        foreach ($analysis['sources']->diagnostics as $diagnostic) {
+            // A missing operand or a file that does not parse means the edit was not fully checked, so the hook exits 2.
+            if ($diagnostic->isFatal) {
+                return Command::INVALID;
+            }
+        }
+
+        return $this->exitCode($payload, $gate);
     }
 
     /**
@@ -650,6 +694,8 @@ final class HookCommand extends Command
      * @param list<string>   $paths       - Requested paths, the files `--changed-ranges` are applied to.
      *
      * @return DiffResult|null - Active changed region to filter against; null when no source was given, so nothing is narrowed.
+     *
+     * @throws DiffException - When ranges are invalid, a Git diff fails, or stdin cannot be read or holds no patch.
      */
     private function changedRegion(InputInterface $input, string $projectRoot, array $paths): ?DiffResult
     {
@@ -699,7 +745,7 @@ final class HookCommand extends Command
                 throw new DiffException('Unable to read unified diff from stdin.');
             }
 
-            $parsed = (new UnifiedDiffParser())->parse($patch);
+            $parsed = (new GitDiffProvider())->parseStdinPatch($projectRoot, $patch);
 
             return new DiffResult(
                 active:       true,

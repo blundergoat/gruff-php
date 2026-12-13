@@ -95,7 +95,7 @@ PHP;
     /**
      * Return source code for an added risky review fixture.
      *
-     * @return string - PHP source with an unrestricted unserialize() call, reported when security.unsafe-unserialize is enabled.
+     * @return string - PHP source with an unrestricted unserialize() call.
      */
     public static function addedRiskSource(): string
     {

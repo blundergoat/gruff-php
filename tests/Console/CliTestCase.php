@@ -187,7 +187,8 @@ abstract class CliTestCase extends TestCase
                 static function (\SplFileInfo $file) use ($source): bool {
                     $name = $file->getFilename();
 
-                    if ($file->isDir() && in_array($name, ['.git', 'vendor', 'node_modules', '.idea'], true)) {
+                    // The copied fixture must exclude dependencies and local metadata so the test runs against the sample project alone.
+                    if ($file->isDir() && in_array($name, ['.git', 'vendor', 'node_modules', '.idea', '.gruff-cache'], true)) {
                         // Prune heavy or environment-specific trees the fixture must not carry.
                         return false;
                     }

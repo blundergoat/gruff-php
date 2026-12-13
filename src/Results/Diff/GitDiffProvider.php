@@ -16,6 +16,229 @@ use Symfony\Component\Process\Process;
 final readonly class GitDiffProvider
 {
     /**
+     * Read a piped patch and select only the paths that belong to this scan.
+     *
+     * A Git diff names its files from the repository root, or from the directory Git ran in when made with `git diff --relative` or with
+     * Git's `diff.relative` setting. The patch text does not say which, so the files on disk decide.
+     *
+     * @param string $projectRoot - Package selected for analysis, which may sit below the Git repository root.
+     * @param string $patch - A Git diff, or a plain unified patch with package-relative paths. Empty selects no files.
+     *
+     * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} Changed paths and ranges relative to the selected package.
+     * @throws DiffException When the patch contains an incomplete file or hunk.
+     */
+    public function parseStdinPatch(string $projectRoot, string $patch): array
+    {
+        $parser = new UnifiedDiffParser();
+        $parser->assertStdinPatch($patch);
+        $parsed = $parser->parse($patch);
+        // Plain unified patches use package-relative paths. An empty patch needs no Git lookup.
+        if ($parsed['files'] === [] || preg_match('/^diff --git /m', $patch) !== 1) {
+            return $parsed;
+        }
+
+        $gitPrefix = new Process(['git', 'rev-parse', '--show-prefix'], $projectRoot);
+        $gitPrefix->run();
+        // Outside a checkout, the paths already describe the scan directory.
+        if (!$gitPrefix->isSuccessful()) {
+            return $parsed;
+        }
+
+        $prefix = rtrim($gitPrefix->getOutput(), "\r\n");
+        $files = [];
+        $lines = [];
+        $launchPrefix = $this->launchDirectoryPrefix($projectRoot);
+        // Read as repository-relative, a `git diff --relative` patch names no file in the project, and the scan would pass with nothing checked.
+        if ($launchPrefix !== null && $prefix . $launchPrefix !== '' && $this->patchNamesFilesBelow(
+            $projectRoot . str_repeat('/..', substr_count($prefix, '/')),
+            $prefix . $launchPrefix,
+            $patch,
+            $parsed['files'],
+        )) {
+            // Git ran in the launch directory, so adding that directory's project-relative name gives the file to scan.
+            foreach ($parsed['files'] as $path) {
+                $files[] = $launchPrefix . $path;
+                $lines[$launchPrefix . $path] = $parsed['lines'][$path];
+            }
+
+            return ['files' => $files, 'lines' => $lines];
+        }
+
+        // At the repository root, the paths already describe the scan directory.
+        if ($prefix === '') {
+            return $parsed;
+        }
+
+        // Git can include changes from elsewhere in the repository when the user runs git diff inside a nested package.
+        foreach ($parsed['files'] as $path) {
+            // A similarly named file at the repository root or in a sibling package cannot select a local finding.
+            if (str_starts_with($path, $prefix)) {
+                $relative = substr($path, strlen($prefix));
+                $files[] = $relative;
+                $lines[$relative] = $parsed['lines'][$path];
+            }
+        }
+
+        return ['files' => $files, 'lines' => $lines];
+    }
+
+    /**
+     * Name the directory the command was launched in, relative to the selected project.
+     *
+     * @param string $projectRoot - Package selected for analysis.
+     *
+     * @return string|null - Path ending in a slash, or an empty string at the project root. Null when the directory is outside the project or unreadable.
+     */
+    private function launchDirectoryPrefix(string $projectRoot): ?string
+    {
+        $launchDirectory = getcwd();
+        $root = realpath($projectRoot);
+        // Resolve both through the filesystem, so a symlinked project path still compares equal to the launch directory.
+        $launchDirectory = $launchDirectory === false ? false : realpath($launchDirectory);
+        // A deleted or unreadable directory cannot be placed inside the project.
+        if ($launchDirectory === false || $root === false) {
+            return null;
+        }
+        // At the project root, relative paths need no directory name added.
+        if ($launchDirectory === $root) {
+            return '';
+        }
+
+        $root = rtrim($root, '/\\') . DIRECTORY_SEPARATOR;
+
+        // Git's relative paths from a directory outside the project do not describe the files being scanned.
+        return str_starts_with($launchDirectory, $root)
+            ? str_replace(DIRECTORY_SEPARATOR, '/', substr($launchDirectory, strlen($root))) . '/'
+            : null;
+    }
+
+    /**
+     * Decide whether a Git diff names its files from the launch directory instead of the repository root.
+     *
+     * For each file it edits or adds, the patch records the ID of that file's new content. The patch describes the directory in which
+     * more of those files hold their recorded content, on disk or staged. When none does in either directory, the directory that holds
+     * more of the destinations decides. A tie keeps Git's default, the repository root.
+     *
+     * @param string $repositoryRoot - Root of the Git repository holding the project.
+     * @param string $launchPath - Launch directory relative to the repository root, ending in a slash.
+     * @param string $patch - Git diff text read from stdin.
+     * @param list<string> $paths - Paths the patch names.
+     *
+     * @return bool - True when the paths are relative to the launch directory.
+     */
+    private function patchNamesFilesBelow(string $repositoryRoot, string $launchPath, string $patch, array $paths): bool
+    {
+        $isBelowLaunchDirectory = static fn(string $path): bool => is_file($repositoryRoot . '/' . $launchPath . $path);
+        // A repository-relative path rarely exists below the launch directory, so the usual default diff stops here without asking Git.
+        $presentBelow = count(array_filter($paths, $isBelowLaunchDirectory));
+        if ($presentBelow === 0) {
+            return false;
+        }
+
+        $contentIds = $this->newContentIds($patch);
+        $below = $this->matchingPatchFilesIn($repositoryRoot, $launchPath, $contentIds);
+        $atRoot = $this->matchingPatchFilesIn($repositoryRoot, '', $contentIds);
+        // Content is the stronger evidence. The same count above zero in both directories is a real tie.
+        if ($below > 0 || $atRoot > 0) {
+            return $below > $atRoot;
+        }
+
+        // A rename's old name or a deletion may coincidentally exist in the other directory.
+        $destinations = (new UnifiedDiffParser())->parse($patch, destinationsOnly: true)['files'];
+        return count(array_filter($destinations, $isBelowLaunchDirectory))
+            > count(array_filter($destinations, static fn(string $path): bool => is_file($repositoryRoot . '/' . $path)));
+    }
+
+    /**
+     * Pair each file the patch edits or adds with the ID of its new content.
+     *
+     * @param string $patch - Git diff text read from stdin.
+     *
+     * @return array<string, string> - New-content ID by path, abbreviated as the patch wrote it. Deleted, moved-only and mode-only files have none.
+     */
+    private function newContentIds(string $patch): array
+    {
+        $parser = new UnifiedDiffParser();
+        $contentIds = [];
+        // Each `diff --git` line opens one file's section, and a hunk line never starts with that text.
+        foreach (preg_split('/^(?=diff --git )/m', $patch) ?: [] as $section) {
+            // Text before the first section, and a section without an `index` line, records no content.
+            if (!str_starts_with($section, 'diff --git ') || preg_match('/^index [0-9a-f]+\.\.([0-9a-f]+)/m', $section, $index) !== 1) {
+                continue;
+            }
+            // Only the path whose lines the section changes holds that content; a deleted file and a move's old name do not.
+            foreach ($parser->parse($section)['lines'] as $path => $ranges) {
+                // A path without changed lines gives nothing to compare.
+                if ($ranges !== []) {
+                    $contentIds[(string) $path] = $index[1];
+                }
+            }
+        }
+
+        return $contentIds;
+    }
+
+    /**
+     * Count the files that hold the content the patch records for them,
+     * either on disk or in Git's index.
+     *
+     * @param string $repositoryRoot - Root of the Git repository holding the project.
+     * @param string $directory - Directory the paths are read from, relative to the repository root and ending in a slash. Empty for the root.
+     * @param array<string, string> $contentIds - New-content ID by path, for the files the patch edits or adds.
+     *
+     * @return int - Number of files matching their recorded content.
+     */
+    private function matchingPatchFilesIn(string $repositoryRoot, string $directory, array $contentIds): int
+    {
+        $expected = [];
+        // Keep the files that exist, named from the repository root.
+        foreach ($contentIds as $path => $contentId) {
+            $file = $directory . $path;
+            // Git reads one path per line and unquotes a line that starts with a quote, so those names cannot be sent.
+            if (!str_contains($file, "\n") && !str_starts_with($file, '"') && is_file($repositoryRoot . '/' . $file)) {
+                $expected[] = [$file, $contentId];
+            }
+        }
+        // Without a file to hash, this directory offers no evidence.
+        if ($expected === []) {
+            return 0;
+        }
+
+        $files = array_column($expected, 0);
+        $onDisk = $this->gitAnswers($repositoryRoot, ['hash-object', '--stdin-paths'], $files);
+        // A staged patch records content that Git's index still holds after the file is edited again, so ask for the staged copy too.
+        $stagedNames = array_map(static fn(string $file): string => ':0:' . $file, $files);
+        $staged = $this->gitAnswers($repositoryRoot, ['cat-file', '--batch-check=%(objectname)'], $stagedNames);
+        $matching = 0;
+        foreach ($expected as $position => [, $contentId]) {
+            // The patch may abbreviate an ID, so compare only as many characters as it recorded.
+            if (str_starts_with($onDisk[$position] ?? '', $contentId) || str_starts_with($staged[$position] ?? '', $contentId)) {
+                $matching++;
+            }
+        }
+
+        return $matching;
+    }
+
+    /**
+     * Run a Git command that answers each line it is sent with one line of output.
+     *
+     * @param string $repositoryRoot - Root of the Git repository. Git reads the sent paths from here even when started in a subdirectory.
+     * @param list<string> $arguments - Git subcommand and its options.
+     * @param list<string> $questions - Lines to send, each without a newline.
+     *
+     * @return list<string> - Answers in the order the lines were sent. Empty when Git fails, as it does for an unreadable file.
+     */
+    private function gitAnswers(string $repositoryRoot, array $arguments, array $questions): array
+    {
+        $process = new Process(['git', ...$arguments], $repositoryRoot);
+        $process->setInput(implode("\n", $questions) . "\n");
+        $process->run();
+
+        return $process->isSuccessful() ? (preg_split('/\r?\n/', trim($process->getOutput())) ?: []) : [];
+    }
+
+    /**
      * Runs the selected Git comparison and parses its changed paths and line ranges.
      * Working-tree mode also includes untracked, non-ignored files.
      *
@@ -23,7 +246,7 @@ final readonly class GitDiffProvider
      * @param string $mode - Which change set to diff: staged, unstaged, working-tree, or a base ref such as main.
      *
      * @return DiffResult - Active diff metadata; base is null for local modes and the requested ref otherwise.
-     * @throws DiffException - When no working tree is found, a Git command fails, or the ref is unsafe.
+     * @throws DiffException - When no working tree is found, a Git command fails, the ref is unsafe, or a staged file also has unstaged edits.
      */
     public function changedLines(string $projectRoot, string $mode): DiffResult
     {
@@ -43,10 +266,41 @@ final readonly class GitDiffProvider
         $parsed      = (new UnifiedDiffParser())->parse($process->getOutput());
         $isLocalMode = in_array($mode, ['staged', 'unstaged', 'working-tree'], true);
 
-        // Working-tree mode includes non-ignored files created but not added to Git; plain git diff HEAD
-        // omits them, which could otherwise produce a falsely clean result for new code.
+        // Working-tree mode adds non-ignored files that are not yet added to Git.
+        // Plain git diff HEAD omits them, which would show new code as falsely clean.
         if ($mode === 'working-tree') {
             $this->appendUntrackedFiles($projectRoot, $parsed['files'], $parsed['lines']);
+        }
+
+        // Analysis reads files from disk, so a staged file with unstaged edits would be scanned on lines the staged ranges do not describe.
+        // The run stops with an error naming each such file instead of reporting a falsely clean result.
+        if ($mode === 'staged') {
+            $staged = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '-z', '--']);
+            $unstaged = $this->gitPathList($projectRoot, ['diff', '--relative', '--name-only', '--no-renames', '-z', '--']);
+            $deleted = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '--diff-filter=D', '-z', '--']);
+            // A file removed from the index can already have a new, untracked replacement on disk.
+            foreach ($deleted as $path) {
+                $absolutePath = $projectRoot . DIRECTORY_SEPARATOR . $path;
+                // A replacement, including a dangling symlink, makes the staged deletion disagree with the working tree.
+                if (file_exists($absolutePath) || is_link($absolutePath)) {
+                    $unstaged[] = $path;
+                }
+            }
+            $diverged = array_values(array_intersect($staged, $unstaged));
+            // Name every conflicting file so the user can stage its edits or choose a working-tree diff.
+            if ($diverged !== []) {
+                sort($diverged, SORT_STRING);
+                throw new DiffException(sprintf(
+                    'Staged diff cannot be checked against working-tree files because %s also has unstaged edits; stage or stash unstaged changes, or use --diff working-tree.',
+                    implode(', ', $diverged),
+                ));
+            }
+            // Keep staged paths even for changes with no text hunk, such as a mode change.
+            foreach ($staged as $path) {
+                $this->appendChangedFile($path, $parsed['files'], $parsed['lines']);
+            }
+            sort($parsed['files'], SORT_STRING);
+            ksort($parsed['lines'], SORT_STRING);
         }
 
         // Local modes (staged/unstaged/working-tree) have no ref to name, so base stays null;
@@ -100,6 +354,25 @@ final readonly class GitDiffProvider
     }
 
     /**
+     * Read Git's NUL-separated path list using the selected project as its origin.
+     * @param string $projectRoot - Working directory for the repository comparison.
+     * @param list<string> $arguments - Git subcommand and options that request NUL-terminated paths.
+     * @return list<string> Paths relative to the selected project. An empty list means Git found no matching changes.
+     */
+    private function gitPathList(string $projectRoot, array $arguments): array
+    {
+        $process = new Process(['git', ...$arguments], $projectRoot);
+        $process->run();
+        // A failed Git command cannot establish a clean staged diff. Return its diagnostic to the CLI.
+        if (!$process->isSuccessful()) {
+            throw new DiffException(trim($process->getErrorOutput()) ?: 'Unable to list paths for staged diff mode.');
+        }
+
+        $output = $process->getOutput();
+        return $output === '' ? [] : explode("\0", substr($output, 0, -1));
+    }
+
+    /**
      * Guards diff mode behind a real git checkout, so running gruff-php analyse --diff outside a
      * repository fails fast with a clear message instead of a confusing empty or half-broken diff.
      *
@@ -131,10 +404,10 @@ final readonly class GitDiffProvider
         // --unified=0 reports the exact changed-line ranges; --find-renames lets the parser
         // recognise moved paths and retain both path names.
         return match ($mode) {
-            'staged' => ['git', 'diff', '--cached', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'unstaged' => ['git', 'diff', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'working-tree' => ['git', 'diff', '--unified=0', '--no-ext-diff', '--find-renames', 'HEAD', '--'],
-            default => ['git', 'diff', '--merge-base', '--unified=0', '--no-ext-diff', '--find-renames', $this->validatedRef($mode), '--'],
+            'staged' => ['git', 'diff', '--cached', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
+            'unstaged' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
+            'working-tree' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', 'HEAD', '--'],
+            default => ['git', 'diff', '--merge-base', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', $this->validatedRef($mode), '--'],
         };
     }
 

@@ -21,12 +21,11 @@ use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
 
 /**
- * Reports methods, named functions and closures whose logical statement-line count exceeds the configured budget.
- * Counts distinct start lines of non-Nop statements found inside each body.
+ * Reports methods, named functions and closures whose code-line count exceeds the configured limit.
  *
- * Statements sharing a start line count once; nested callable bodies also contribute statement start lines.
+ * Counts each line of code or data across the declaration's span, so multiline code and data count every line.
+ * Blank, comment-only and attribute-only lines are not counted.
  * The default threshold is 100 lines; lower-band findings are advisory under LimitBand.
- * See ADR-012 for the counting contract.
  */
 final readonly class MethodLengthRule implements RuleInterface
 {
@@ -49,13 +48,13 @@ final readonly class MethodLengthRule implements RuleInterface
             tier:              RuleTier::V01,
             defaultSeverity:   Severity::Error,
             confidence:        Confidence::High,
-            description:       'Method length (logical lines: statements, not blank or comment lines)',
+            description:       'Method length in code lines, excluding blank, comment-only and attribute-only lines',
             severityThreshold: new SeverityThreshold(100, Severity::Error),
         );
     }
 
     /**
-     * Reports methods, functions and closures that exceed the logical-line budget.
+     * Reports methods, functions and closures that exceed the code-line limit.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit containing the callable bodies to measure.
      * @param RuleContext $ruleContext - Supplies the effective thresholds for this rule.
@@ -86,7 +85,7 @@ final readonly class MethodLengthRule implements RuleInterface
                 continue;
             }
 
-            $length         = NodeIndex::logicalStatementLineCount($node);
+            $length         = SubstantiveLineCounter::countRange($analysisUnit, $startLine, $endLine);
             $thresholdMatch = $settings->highValueThresholdMatch($length);
 
 

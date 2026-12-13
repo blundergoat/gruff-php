@@ -60,14 +60,14 @@ final readonly class DocsInheritanceHelper
     /**
      * Returns all same-file direct ancestor methods a method overrides or implements, in unit traversal order.
      * Inspecting every matching ancestor prevents a class, interface, or enum from missing tags declared on a later ancestor.
+     * Callers pass the class list they read once per file, so a file with many methods is not searched again for each one.
      *
      * @param ClassMethod     $classMethod - Overriding method whose direct ancestors are looked up by name.
-     * @param list<Node\Stmt> $statements  - Parsed statements used to find ancestor declarations.
-     * @param NodeFinder      $nodeFinder  - Node finder used to search inherited method candidates.
+     * @param list<ClassLike> $classLikes  - Every class-like declared in the unit, nested ones included, in traversal order.
      *
      * @return list<ClassMethod> - All non-private matching direct ancestor methods in traversal order; empty when none match.
      */
-    public function sameFileAncestorMethods(ClassMethod $classMethod, array $statements, NodeFinder $nodeFinder): array
+    public function sameFileAncestorMethods(ClassMethod $classMethod, array $classLikes): array
     {
         $owner         = $this->enclosingClassLike($classMethod);
         $ancestorNames = $owner instanceof ClassLike ? $this->ancestorNames($owner) : [];
@@ -79,7 +79,7 @@ final readonly class DocsInheritanceHelper
         $methodName = strtolower($classMethod->name->toString());
         $matches    = [];
 
-        foreach ($nodeFinder->findInstanceOf($statements, ClassLike::class) as $candidate) {
+        foreach ($classLikes as $candidate) {
             // Only the class's named ancestors are worth searching.
             if (!$this->isNamedAncestorCandidate($candidate, $ancestorNames)) {
                 continue;

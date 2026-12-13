@@ -5,7 +5,7 @@
 
 ## Context
 
-Reviewer report section 13a (`.goat-flow/scratchpad/gruff-php-improvement-feedback.md`) flagged the gap between "rule is informational" and "rule should run at all". The only escape valve today is `enabled: false`, which loses visibility entirely. The composite score is dominated by a few high-volume rules even when the team has decided those rules' findings should not penalise the grade.
+Reviewer report section 13a (the local gruff-php improvement feedback report) flagged the gap between "rule is informational" and "rule should run at all". The only escape valve today is `enabled: false`, which loses visibility entirely. The composite score is dominated by a few high-volume rules even when the team has decided those rules' findings should not penalise the grade.
 
 ## Decision
 
@@ -61,6 +61,6 @@ The key lives under `rules.<rule-id>.excludeFromScore` alongside the existing `e
 
 ## References
 
-- Reviewer report: `.goat-flow/scratchpad/gruff-php-improvement-feedback.md` section 13a.
+- Reviewer report: the local gruff-php improvement feedback report, section 13a.
 - Prior single-threshold severity decision (informs why the severity axis is not overloaded with scoring semantics): `.goat-flow/learning-loop/decisions/ADR-008-single-threshold-rubric-severity.md`.
-- Task package: `.goat-flow/plans/_archive/0.2.0/M06-disabled-severity-visibility-tier.md`.
+- Task package: archived 0.2.0 M06, disabled-severity visibility tier (local plan).

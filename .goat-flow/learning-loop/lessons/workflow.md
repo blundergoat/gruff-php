@@ -96,7 +96,7 @@ M15 initially called its provider testRoleCases in `~~tests/Rule/TestQuality/Tes
 
 **What happened:** `ConfigLoader` throws `ConfigException` (extends `RuntimeException`) at every config-validation boundary — schemaVersion missing/mismatched, unknown rule id, malformed `minimumSeverity`, etc. The exception carries only a message; it has no hint field. CLI surfaces consume it inconsistently: `src/Cli/Command/SummaryCommand.php` (search: `[CONFIG-ERROR]`) prints `<error>[CONFIG-ERROR] %s</error>` and returns null; `src/Cli/Command/AnalyseCommandSetupBuilder.php` (search: `'config-error'`) converts to a structured `usageReport` with `type: 'config-error'`; `src/Cli/Command/ReportCommand.php` and `src/Cli/Dashboard/DashboardStateFactory.php` (search: `catch (ConfigException)`) swallow the error at that point. (Re-checked 2026-10-03: those two catches now document that a later config load reports the error, and `ConfigException` still has no hint field.) None of the surfaces add an actionable next step.
 
-Cross-port: gruff-ts hit the exact same trap with worse symptoms (raw Node stack trace), captured in `gruff-ts/.goat-flow/lessons/workflow.md` "Lesson: user-facing CLI commands must catch known error classes and print graceful messages" (2026-05-27). The fix there was a typed `ConfigLoadError` with a `suggestion` field plus a `runWithConfigErrorHandling` wrapper. gruff-php has the catch boundary already; it's missing the hint payload and the consistent rendering.
+Cross-port: gruff-ts hit the exact same trap with worse symptoms (raw Node stack trace), captured in gruff-ts's workflow lessons, "Lesson: user-facing CLI commands must catch known error classes and print graceful messages" (2026-05-27). The fix there was a typed `ConfigLoadError` with a `suggestion` field plus a `runWithConfigErrorHandling` wrapper. gruff-php has the catch boundary already; it's missing the hint payload and the consistent rendering.
 
 **Root cause:** Treating "throw with a clear message" as the validator's whole job. The message says what broke; the hint says how to fix it; the catch's job is to render both.
 
@@ -155,7 +155,7 @@ Better approach taken: extend `ConfigLoaderTestCase::writeTempConfig` with an au
 
 **Prevention:**
 - Never invoke `git commit` or `git push` via Bash. Treat both as user-only operations forever, in this repo and in every other repo, for every session. There is no scenario in which the agent should run these.
-- When changes are ready to commit: stage with `git add <files>`, run the agreed checks (`composer check` / `composer test` / etc.), and write the commit message to `.goat-flow/scratchpad/commit.md`. Then tell the user the message is staged and stop. Do not retry, do not propose a workaround, do not suggest the user use `! git commit ...` — they will commit themselves whichever way they prefer.
+- When changes are ready to commit: stage with `git add <files>`, run the agreed checks (`composer check` / `composer test` / etc.), and write the commit message to `commit.md` in the scratchpad. Then tell the user the message is staged and stop. Do not retry, do not propose a workaround, do not suggest the user use `! git commit ...` — they will commit themselves whichever way they prefer.
 - If the harness denies `git commit` or `git push` once, treat it as a permanent signal for the rest of the session and never attempt either again. Do not interpret silence or further user instructions as a re-authorisation.
 - Permission-layer enforcement now exists: `.claude/settings.json` (search: `Bash(*git commit*)`) denies both commands, and `.goat-flow/hooks/deny-git-mutations.mjs` blocks Git and GitHub writes before execution. A denial is the rule working, not an obstacle to route around.
 
@@ -163,7 +163,7 @@ Better approach taken: extend `ConfigLoaderTestCase::writeTempConfig` with an au
 
 **Created:** 2026-05-10
 
-**What happened:** Three milestone plans (`.goat-flow/plans/_archive/0.1/M19-performance-and-rule-quick-wins.md`, `M20-phpstan-style-baseline-workflow.md`, `M21-sensitive-data-rename.md`) were marked `Status: complete` with evidence blocks at the top, but every `- [ ]` checkbox inside their `## Assumptions`, `## Tasks`, and `## Testing Gate` sections was left unticked. The user had to catch the inconsistency. After the prompt, `sed -i 's|^- \[ \]|- [x]|g'` ticked 21 + 21 + 25 boxes across the three files.
+**What happened:** Three archived 0.1 milestone plans (M19 performance and rule quick wins, M20 PHPStan-style baseline workflow, M21 sensitive-data rename) were marked `Status: complete` with evidence blocks at the top, but every `- [ ]` checkbox inside their `## Assumptions`, `## Tasks`, and `## Testing Gate` sections was left unticked. The user had to catch the inconsistency. After the prompt, `sed -i 's|^- \[ \]|- [x]|g'` ticked 21 + 21 + 25 boxes across the three files.
 
 **Root cause:** Treating the top-of-file `Status:` line as the single source of truth for milestone completion. The status line is a summary; the per-task checkboxes are the audit trail. Skipping them leaves a future reader unable to tell which individual tasks were done, deferred, or silently dropped — and it falsely signals that the plan was never executed even when the work shipped.
 
@@ -173,7 +173,7 @@ Better approach taken: extend `ConfigLoaderTestCase::writeTempConfig` with an au
 
 **Created:** 2026-05-20
 
-**What happened:** Several v0.1 milestone files (`.goat-flow/plans/_archive/0.1/M54-pest-expectation-allowlist-expansion.md`, `M56-size-rubric-metric-semantics.md`, `M57-statement-dispatch-visitor-consolidation.md`, and `M58-parameter-count-exemption-ceiling.md`) had already shipped in live source/tests, but their task files still said `Status: not-started` and every checklist item remained unchecked. The user had to ask whether the plans were still worth doing and then explicitly ask for completed boxes to be ticked.
+**What happened:** Several v0.1 milestone files (M54 Pest expectation allowlist expansion, M56 size-rubric metric semantics, M57 statement-dispatch visitor consolidation, and M58 parameter-count exemption ceiling) had already shipped in live source/tests, but their task files still said `Status: not-started` and every checklist item remained unchecked. The user had to ask whether the plans were still worth doing and then explicitly ask for completed boxes to be ticked.
 
 **Root cause:** Treating the implementation and verification as finished once code passed, while leaving the local coordination artifacts stale. The earlier lesson covered the case where a status line said `complete` but checkboxes were blank; this failure was the inverse: source truth moved on while the plan files still advertised unstarted work.
 

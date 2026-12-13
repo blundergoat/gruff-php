@@ -10,7 +10,7 @@ use PhpParser\Node\AttributeGroup;
 use WeakMap;
 
 /**
- * Counts substantive lines for file, class, and test length rules under FAMILY-CONTRACT section 12: Code lines in every line count.
+ * Counts substantive lines for file, class, method, and test length rules under FAMILY-CONTRACT section 12: Code lines in every line count.
  * Masks comment tokens and located attribute groups with spaces, preserving newlines; blank masked lines do not count.
  * With no spans, raw non-blank lines count; syntax-error units can retain comment tokens but have no parsed attributes.
  */

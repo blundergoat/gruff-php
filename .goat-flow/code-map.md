@@ -63,6 +63,7 @@ Application source map:
     |   |   |-- HookCommand.php = hook contract endpoint used by coding-agent changed-line quality checks
     |   |   |-- ReportCommand.php = static HTML/JSON report command that delegates to analyse
     |   |   |-- SummaryCommand.php = compact summary command built on the analyser pipeline
+    |   |   |-- FileScanWorkers.php = shares a streaming scan's files among forked workers and joins their results in input order; ScanWorkerPolicy sets the worker count
     |   |   +-- Runtime/RuntimeTimingObserver.php = per-rule wall-clock observer for runtime reporting
     |   +-- Dashboard/ = local HTTP dashboard command, state, rendering, request handling, scan command building, and server loop
     |-- Engine/ = analysis engine inputs, configuration, parsing, discovery, cache, and package-level project facts

@@ -201,6 +201,54 @@ final class HookCliContractTest extends CliTestCase
     }
 
     /**
+     * Verify the hook treats a NUL byte in source as a fatal parse-error and warns on unknown rule IDs in suppression comments.
+     *
+     * @return void - Asserts exit 2 with a fatal parse-error, exit 0 with unknown-rule warnings, and exit 1 once --fail-on-diagnostics is set.
+     */
+    public function testHookChecksSourceBytesAndSuppressionIds(): void
+    {
+        $project = $this->tempDir();
+
+        try {
+            file_put_contents($project . '/Broken.php', "<?php\n// raw byte: \0\n");
+            [$fatal, $report] = $this->runHook($project, ['hook', 'Broken.php', '--no-config', '--deep-scan-budget', '1:1']);
+            self::assertSame(2, $fatal->getExitCode());
+            $diagnostics = $report['diagnostics'] ?? null;
+            self::assertIsArray($diagnostics);
+            $diagnostic = $this->decodedJsonObject($diagnostics[0] ?? null);
+            self::assertSame('parse-error', $diagnostic['type'] ?? null);
+            self::assertSame('Broken.php', $diagnostic['file'] ?? null);
+            self::assertSame('fatal', $diagnostic['severity'] ?? null);
+
+            file_put_contents(
+                $project . '/Working.php',
+                "<?php\n// gruff: disable=waste.unused-parameter, docs.missing-phpdox, docs.missing-phpdoc -- fixture\n"
+                . "// gruff: disable=docs.malformed-list, -- invalid list fixture\n"
+                . "/**\n * gruff: disable-next=docs.first-unknown\n * gruff: disable-next=docs.second-unknown\n */\n"
+                . "\$decoy = '// gruff: disable=docs.decoy-rule';\n",
+            );
+            $arguments = ['hook', 'Working.php', '--no-config'];
+            [$advisory, $report] = $this->runHook($project, $arguments);
+            self::assertSame(0, $advisory->getExitCode());
+            self::assertIsArray($report['diagnostics']);
+            $lines = [];
+            foreach ($report['diagnostics'] as $diagnosticRow) {
+                $warning = $this->decodedJsonObject($diagnosticRow);
+                self::assertSame('suppression-unknown-rule', $warning['type'] ?? null);
+                self::assertSame('warning', $warning['severity'] ?? null);
+                $lines[] = $warning['line'] ?? null;
+            }
+            // Line 2 warns twice; line 3's malformed list and line 8's string decoy raise no warning.
+            // Each directive in the docblock is checked and anchored to its own line.
+            self::assertSame([2, 2, 5, 6], $lines);
+            [$gated] = $this->runHook($project, [...$arguments, '--fail-on-diagnostics']);
+            self::assertSame(1, $gated->getExitCode());
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
      * Verify mixed readable/missing operands exit 2, non-config errors never blame .gruff-php.yaml, and blank --file fails cleanly.
      *
      * @return void - Asserts exit 2 for fatal diagnostics alongside readable files, and hook.v2 schemaOk false beside every reported error.

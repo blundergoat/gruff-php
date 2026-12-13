@@ -5,25 +5,31 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Console;
 
 use JsonException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
- * Covers default analyse discovery in a temporary Git repository.
- * The fixture mixes tracked files, an untracked skill, and ignored local state.
- * Checks the discovery count and rejects ignored state paths in reported findings.
+ * Checks which files analyse selects in a Git repository when PHP limits subprocess support.
+ * The scan must include the untracked skill and explain why Git excluded the requested directory.
  */
 final class AnalyseCliGitDiscoveryTest extends CliTestCase
 {
-    /** Expected discovery count for tracked files plus the untracked skill file. */
-    private const TRACKED_FIXTURE_FILES = 5;
+    /** Four tracked files and one untracked skill file. */
+    private const EXPECTED_VISIBLE_FILE_COUNT = 5;
 
     /**
-     * Verify analyse command uses Git-visible files for default discovery.
+     * Exercise the same Git listing and ignore lookup with and without Symfony Process.
      *
-     * @return void - Asserts five discovered files and no findings referencing the ignored state file.
+     * @param list<string> $phpArgs - PHP startup options for the scan.
+     *
+     * @return void - Checks the visible files and the rule for an explicitly requested ignored directory.
      * @throws JsonException - If decoding the CLI JSON report fails.
      */
-    public function testAnalyseCommandUsesGitVisibleFilesForDefaultDiscovery(): void
+    #[TestWith([[]])]
+    #[TestWith([['-d', 'disable_functions=stream_select']])]
+    #[TestWith([['-d', 'disable_functions=stream_set_blocking']])]
+    #[TestWith([['-d', 'disable_functions=proc_close']])]
+    public function testAnalyseCommandUsesGitVisibleFilesForDefaultDiscovery(array $phpArgs): void
     {
         $this->requireGit();
 
@@ -31,7 +37,9 @@ final class AnalyseCliGitDiscoveryTest extends CliTestCase
 
         try {
             $this->runGit($project, ['init', '-q']);
-            $this->writeProjectFile($project, '.gitignore', "*.local.json\n");
+            $this->writeProjectFile($project, '.gitignore', "*.local.json\nignored/\n");
+            // Scanning this ignored file by mistake would produce a parse error and change the exit code.
+            $this->writeProjectFile($project, 'ignored/Broken.php', "<?php function broken( {\n");
             $this->writeProjectFile($project, '.agents/skills/goat/SKILL.md', "# Skill\n");
             $this->writeProjectFile($project, '.codex/config.toml', "model = \"gpt\"\n");
             $this->writeProjectFile($project, '.github/workflows/ci.yml', "name: ci\n");
@@ -47,9 +55,11 @@ final class AnalyseCliGitDiscoveryTest extends CliTestCase
 
             $process = new Process([
                 PHP_BINARY,
+                ...$phpArgs,
                 self::PROJECT_ROOT . '/bin/gruff-php',
                 'analyse',
                 '.',
+                'ignored',
                 '--no-config',
                 '--no-baseline',
                 '--format',
@@ -60,10 +70,15 @@ final class AnalyseCliGitDiscoveryTest extends CliTestCase
             $process->run();
 
             self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+            self::assertSame('', $process->getErrorOutput());
             $report  = $this->decodeJsonOutput($process);
             $summary = $report['summary'] ?? null;
             self::assertIsArray($summary);
-            self::assertSame(self::TRACKED_FIXTURE_FILES, $summary['discoveredFiles'] ?? null);
+            self::assertSame(self::EXPECTED_VISIBLE_FILE_COUNT, $summary['discoveredFiles'] ?? null);
+            self::assertSame(
+                [['path' => 'ignored', 'reason' => 'gitignored', 'source' => 'gitignore', 'pattern' => 'ignored/']],
+                $this->decodedJsonObjectAt($report, 'paths')['details'],
+            );
             $findings = $report['findings'] ?? null;
             self::assertIsArray($findings);
             foreach ($findings as $index => $finding) {

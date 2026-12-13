@@ -16,16 +16,15 @@ use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
 use GruffPhp\Support\DeclarationLine;
-use PhpParser\Node;
+use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
-use PhpParser\NodeFinder;
 
 /**
  * Flags documented methods and named functions without an explicit @return tag, including void and never returns.
  * Constructors and destructors are exempt.
  *
- * The first matching same-file direct ancestor method exempts an override if it has @return or a valid inheritance marker.
+ * Any non-private same-file direct ancestor method of the same name exempts an override if it has @return or a valid inheritance marker.
  * When no such method is found, a valid marker on the current method supplies the exemption.
  * Advisory severity and high confidence apply; docs.return-comment checks descriptions separately.
  */
@@ -66,7 +65,7 @@ final readonly class MissingReturnTagRule implements RuleInterface
     {
         $definition = $this->definition();
         $nodes      = NodeIndex::nodesOfAny($analysisUnit, [ClassMethod::class, Function_::class]);
-        $nodeFinder = new NodeFinder();
+        $classLikes = NodeIndex::nodesOf($analysisUnit, ClassLike::class);
         $inheritanceHelper = new DocsInheritanceHelper();
 
         $findings = [];
@@ -95,7 +94,7 @@ final readonly class MissingReturnTagRule implements RuleInterface
             }
 
             // An inherited contract that already declares the return owes no second tag here.
-            if ($node instanceof ClassMethod && $this->isReturnInherited($node, $analysisUnit->statements, $nodeFinder, $inheritanceHelper)) {
+            if ($node instanceof ClassMethod && $this->isReturnInherited($node, $classLikes, $inheritanceHelper)) {
                 continue;
             }
 
@@ -122,20 +121,18 @@ final readonly class MissingReturnTagRule implements RuleInterface
      * Reports whether a same-file ancestor or an inheritance marker supplies a method's return contract.
      *
      * @param ClassMethod $classMethod - Documented method without its own @return tag.
-     * @param list<Node\Stmt> $statements - Unit statements searched for a direct ancestor method.
-     * @param NodeFinder $nodeFinder - Shared finder reused across nodes.
+     * @param list<ClassLike> $classLikes - The unit's class-likes, read once per file and searched for a direct ancestor method.
      * @param DocsInheritanceHelper $inheritanceHelper - Resolves same-file ancestors and inheritance markers.
      *
      * @return bool - True for an ancestor's @return or valid marker, or the method's valid marker when no ancestor method is found.
      */
     private function isReturnInherited(
         ClassMethod $classMethod,
-        array $statements,
-        NodeFinder $nodeFinder,
+        array $classLikes,
         DocsInheritanceHelper $inheritanceHelper,
     ): bool {
-        $ancestorMethods = $inheritanceHelper->sameFileAncestorMethods($classMethod, $statements, $nodeFinder);
-        // An override can rely on a same-file ancestor that documents its return; otherwise only a marker such as {@inheritDoc} excuses it.
+        $ancestorMethods = $inheritanceHelper->sameFileAncestorMethods($classMethod, $classLikes);
+        // When a same-file ancestor can be inspected, it must supply evidence of the contract the override inherits.
         if ($ancestorMethods !== []) {
             // Any direct ancestor declaring @return or carrying a valid inheritance marker satisfies the inherited return contract.
             foreach ($ancestorMethods as $ancestorMethod) {
@@ -148,6 +145,7 @@ final readonly class MissingReturnTagRule implements RuleInterface
             return false;
         }
 
+        // The override's marker can stand in for a contract when no ancestor method is available in this file.
         return $inheritanceHelper->hasInheritanceMarker($classMethod);
     }
 }

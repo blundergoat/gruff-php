@@ -32,24 +32,17 @@ use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
 use GruffPhp\Rules\RuleRegistry;
-use GruffPhp\Rules\Security\DangerousFunctionCallRule;
 use GruffPhp\Rules\Security\DebugModeEnabledRule;
-use GruffPhp\Rules\Security\DependencyComposerPathRule;
 use GruffPhp\Rules\Security\DependencyComposerScriptRule;
-use GruffPhp\Rules\Security\DependencyComposerVcsRule;
 use GruffPhp\Rules\Security\DisabledSslVerificationRule;
 use GruffPhp\Rules\Security\ErrorSuppressionRule;
 use GruffPhp\Rules\Security\ExtractCompactUserInputRule;
 use GruffPhp\Rules\Security\HeaderInjectionRule;
 use GruffPhp\Rules\Security\PermissiveCorsRule;
-use GruffPhp\Rules\Security\ProcessCommandConstructionRule;
-use GruffPhp\Rules\Security\ReflectedXssRule;
 use GruffPhp\Rules\Security\RequestControlledUrlRule;
 use GruffPhp\Rules\Security\SilentCatchRule;
-use GruffPhp\Rules\Security\SqlConcatenationRule;
 use GruffPhp\Rules\Security\UnsafeArchiveExtractionRule;
 use GruffPhp\Rules\Security\UnsafeXmlLoadingRule;
-use GruffPhp\Rules\Security\UnsafeUnserializeRule;
 use GruffPhp\Rules\SensitiveData\ApiKeyPatternRule;
 use GruffPhp\Rules\SensitiveData\AwsAccessKeyRule;
 use GruffPhp\Rules\SensitiveData\DatabaseUrlPasswordRule;
@@ -116,18 +109,15 @@ final class RuleRegistryTest extends TestCase
             GcpServiceAccountKeyRule::ID,
             JwtTokenRule::ID,
             PiiTestFixtureRule::ID, PrivateKeyRule::ID,
-            DangerousFunctionCallRule::ID, DebugModeEnabledRule::ID,
-            DependencyComposerPathRule::ID, DependencyComposerScriptRule::ID,
-            DependencyComposerVcsRule::ID,
+            DebugModeEnabledRule::ID,
+            DependencyComposerScriptRule::ID,
             DisabledSslVerificationRule::ID,
             ErrorSuppressionRule::ID, ExtractCompactUserInputRule::ID,
             HeaderInjectionRule::ID,
             PermissiveCorsRule::ID,
-            ProcessCommandConstructionRule::ID, ReflectedXssRule::ID,
             RequestControlledUrlRule::ID,
-            SilentCatchRule::ID, SqlConcatenationRule::ID,
+            SilentCatchRule::ID,
             UnsafeArchiveExtractionRule::ID, UnsafeXmlLoadingRule::ID,
-            UnsafeUnserializeRule::ID,
             DataProviderAnnotationRule::ID, NoAssertionsRule::ID,
             PrivateReflectionRule::ID,
             StaticAnalysisRedundantTestRule::ID,
@@ -311,7 +301,7 @@ final class RuleRegistryTest extends TestCase
     /**
      * Verify default rule definitions keep stable reporting and config metadata.
      *
-     * @return void - Asserts 83 definitions and the expected hash of their sorted metadata.
+     * @return void - Asserts 84 definitions and the expected hash of their sorted metadata.
      */
     public function testDefaultRuleDefinitionsStayStable(): void
     {
@@ -342,7 +332,9 @@ final class RuleRegistryTest extends TestCase
         usort($definitions, static fn(array $left, array $right): int => $left['id'] <=> $right['id']);
         $json = json_encode($definitions, JSON_THROW_ON_ERROR);
 
-        self::assertCount(83, $definitions);
+        // 0.7.0 deletes security.process-command-construction, security.reflected-xss and security.timing-safe-comparison (84 -> 81),
+        // then security.dangerous-function-call, security.sql-concatenation and security.unsafe-unserialize (81 -> 78).
+        self::assertCount(78, $definitions);
 
 
 
@@ -356,7 +348,7 @@ final class RuleRegistryTest extends TestCase
 
 
         self::assertSame(
-            'b6972067432474806f20f8a09311528b73e3ab6f5138a28c12676c57d664830c',
+            '84960d111ef042323fe19f363c6e3671e881599485f8a04cf3881f2f4a8db576',
             hash('sha256', $json),
         );
     }

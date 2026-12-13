@@ -29,7 +29,7 @@ use PhpParser\Node\Stmt\Function_;
  * operators; a switch or match with non-default choices contributes one dispatch decision.
  *
  * Findings below one and a half times the active limit are advisory; the upper band keeps the configured
- * severity, except that a flat guard-clause method stays advisory.
+ * severity, except that a flat guard-clause method is softened to advisory.
  */
 final readonly class CyclomaticComplexityRule implements RuleInterface
 {

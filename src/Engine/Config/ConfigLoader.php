@@ -873,10 +873,12 @@ final readonly class ConfigLoader
 
         $configuredFloor = $rootConfig['minimumSeverity'];
 
-        if (is_array($configuredFloor)) {
+        // A per-command map belongs in failOn, so the error names that key and the migrate-config fix.
+        // A list falls through to the not-a-severity error below.
+        if (is_array($configuredFloor) && !array_is_list($configuredFloor)) {
             throw new ConfigException(
-                'Config key "minimumSeverity" is the display floor in 0.6.0 and takes one severity, not a per-command map; '
-                . 'move the per-command exit gate to "failOn", which is the key that gates the exit code, or run "gruff-php migrate-config" to migrate your 0.5 config.',
+                'Config key "minimumSeverity" is the display floor in 0.6.0 and takes one severity. '
+                . 'Move the per-command exit gate to "failOn". ' . ConfigMigrator::MIGRATION_HINT,
             );
         }
 

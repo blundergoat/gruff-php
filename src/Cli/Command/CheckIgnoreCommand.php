@@ -20,7 +20,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * Reports whether `gruff-php check-ignore` operands match configuration, built-in, or Git ignore rules.
- * Uses the current directory and resolved configuration without discovering or analysing source files.
+ * Uses the project root and configuration analyse would choose for the same paths, without discovering or analysing source files.
  *
  * Existing files receive the explicit-file exception used by `analyse`; a non-ignored verdict does not guarantee discovery.
  * Exit codes are 0 when any operand is ignored, 1 when none are, and 2 for handled usage, config, working-directory, or JSON errors.
@@ -77,11 +77,20 @@ final class CheckIgnoreCommand extends Command
         /** @var list<string> $paths - Required variadic operands supplied by the command definition. */
         $paths = $input->getArgument('paths');
 
-        $projectRoot = getcwd();
+        $launchDirectory = getcwd();
         // Without a working directory, relative operands and config discovery have no project root.
 
-        if ($projectRoot === false) {
+        if ($launchDirectory === false) {
             $output->writeln('<error>Unable to determine the current working directory.</error>');
+
+            return Command::INVALID;
+        }
+
+        // Launched from a subdirectory such as src, analyse reads the project's config, so the verdict must come from the same root.
+        $projectRoot = AnalyseCommandSetupBuilder::projectRootFromTargets($launchDirectory, $paths);
+        // Operands without a common filesystem ancestor cannot share one root, which analyse refuses with the same message.
+        if ($projectRoot === null) {
+            $output->writeln('<error>scan targets do not share a filesystem root</error>');
 
             return Command::INVALID;
         }
@@ -100,7 +109,7 @@ final class CheckIgnoreCommand extends Command
 
 
         foreach ($paths as $path) {
-            $decision = $this->decideForPath($resolver, $projectRoot, $patterns, $path);
+            $decision = $this->decideForPath($resolver, $projectRoot, $patterns, AnalyseCommandSetupBuilder::pathForRoot($launchDirectory, $projectRoot, $path));
             $anyIgnored = $anyIgnored || $decision->ignored;
             $results[]  = [
                 'path' => $path,
@@ -114,6 +123,7 @@ final class CheckIgnoreCommand extends Command
         try {
             $rendered = $this->render($results, $format, $output->isVerbose());
         } catch (JsonException $exception) {
+            // A filename can contain invalid UTF-8. Report the encoding error with exit code 2 so the caller knows no JSON result was produced.
             $output->writeln(sprintf('<error>JSON-ERROR %s</error>', $exception->getMessage()));
 
             return Command::INVALID;
@@ -172,7 +182,7 @@ final class CheckIgnoreCommand extends Command
      * @param PathIgnoreResolver $resolver - Engine that evaluates config/built-in patterns and the Git fallback.
      * @param string             $projectRoot - Absolute root the path is made relative to before matching.
      * @param list<string>       $patterns - Configured paths.ignore glob patterns.
-     * @param string             $path - Caller-supplied path (absolute or relative) to classify.
+     * @param string             $path - Path to classify, absolute or relative to the project root.
      *
      * @return IgnoreDecision - The path's ignore verdict, carrying the matched source and pattern when it is ignored.
      */

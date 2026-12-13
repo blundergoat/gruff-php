@@ -215,39 +215,13 @@ final readonly class AnalysisReport
         $details         = array_map(fn(IgnoredPath $ignoredPath): array => $this->machinePathDetail($ignoredPath), $this->machineContext['ignoredPathDetails']);
         $ignoredPaths    = array_map(static fn(array $detail): string => $detail['path'], $details);
         $summaryFindings = $this->machineContext['unfilteredFindings'] ?? $this->findings;
-        $runMetadata     = [
-            'failOn' => $this->failOn,
-            'format' => $this->format,
-            'inputs' => $this->machineInputs($this->requestedPaths),
-            'projectRoot' => '.',
-        ];
-
-        // Publish the config only when the run actually used one.
-        if ($this->configPath !== null) {
-            $configPath = $this->machineRelativePath($this->configPath);
-            // Only a path relative to the scanned project is portable in report JSON.
-            if ($configPath !== null) {
-                $runMetadata['config'] = $configPath;
-            }
-        }
-
-        // An active display filter explains why the visible findings differ from the full counts.
-        if ($this->filters instanceof FindingDisplayFilter && $this->filters->isActive()) {
-            $runMetadata['filters'] = $this->machineRunFilters($this->filters);
-        }
-
-        // Record the explicit option when a caller chose to inspect normally ignored files.
-        if ($this->machineContext['shouldIncludeIgnored']) {
-            $runMetadata['includeIgnored'] = true;
-        }
-
         $report = [
             'schemaVersion' => self::SCHEMA_VERSION,
             'tool' => [
                 'name' => self::TOOL_NAME,
                 'version' => $this->toolVersion,
             ],
-            'run' => $runMetadata,
+            'run' => $this->machineRunMetadata(),
             'summary' => [
                 'analysedFiles' => $this->filesParsed,
                 'diagnostics' => count($this->diagnostics),
@@ -300,6 +274,43 @@ final readonly class AnalysisReport
         }
 
         return $report;
+    }
+
+
+    /**
+     * Builds the `run` block of the machine report: failOn, format, inputs and projectRoot always appear.
+     * The config path (when inside the project), active display filters and includeIgnored appear only when the run used them.
+     *
+     * @return array<string, ReportValue> - Run metadata with optional values included when present.
+     */
+    private function machineRunMetadata(): array
+    {
+        $runMetadata = [
+            'failOn' => $this->failOn,
+            'format' => $this->format,
+            'inputs' => $this->machineInputs($this->requestedPaths),
+            'projectRoot' => '.',
+        ];
+
+        // Publish the config only when the run actually used one.
+        if ($this->configPath !== null) {
+            $configPath = $this->machineRelativePath($this->configPath);
+            // Only a path relative to the scanned project is portable in report JSON.
+            if ($configPath !== null) {
+                $runMetadata['config'] = $configPath;
+            }
+        }
+
+        // An active display filter explains why the visible findings differ from the full counts.
+        if ($this->filters instanceof FindingDisplayFilter && $this->filters->isActive()) {
+            $runMetadata['filters'] = $this->machineRunFilters($this->filters);
+        }
+
+        // Record the explicit option when a caller chose to inspect normally ignored files.
+        if ($this->machineContext['shouldIncludeIgnored']) {
+            $runMetadata['includeIgnored'] = true;
+        }
+        return $runMetadata;
     }
 
     /**

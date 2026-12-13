@@ -8,12 +8,12 @@ use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Results\Finding\Finding;
 
 /**
- * Applies PHPCS and Psalm directives plus duplicate-call suppression under FAMILY-CONTRACT.md section 13c.
+ * Applies phpcs directives under FAMILY-CONTRACT.md section 13c.
  * The analysis uses this after sensitive exclusions so the report can account for each removal.
  *
- * A PHPCS directive naming PreparedSQL can suppress the corresponding SQL finding on its line or alone above it.
- *
- * One exec-family call retains the more specific command-construction finding when both security rules report it.
+ * A phpcs:ignore naming WordPress.PHP.NoSilencedErrors, one of its error codes, its standard or category, or no sniff
+ * suppresses the error-suppression finding on its line or alone above it. Section 13c gives gruff-php no psalm row and no
+ * repeated-claim pair, so the filter reads no psalm comments and merges nothing.
  * The result includes audit rows by file and rule, with the per-finding reasons available to SARIF.
  */
 final readonly class InlineSuppressionFilter
@@ -24,35 +24,13 @@ final readonly class InlineSuppressionFilter
     public const INLINE_REASON = "Another tool's suppression comment names this check, so the finding is suppressed where it was written.";
 
     /**
-     * Reason on each repeated-claim audit row; every port publishes these exact words (FAMILY-CONTRACT.md section 13c).
-     */
-    public const DUPLICATE_REASON = 'Another rule reports the same claim on this line, so the line reports it once.';
-
-    /**
      * phpcs sniffs section 13c names for gruff-php, each with the rule making the same claim.
      *
      * @var array<string, string> - Gruff rule ids keyed by phpcs sniff name.
      */
     private const PHPCS_SNIFF_RULES = [
         'WordPress.PHP.NoSilencedErrors' => 'security.error-suppression',
-        'WordPress.DB.PreparedSQL' => 'security.sql-concatenation',
     ];
-
-    /**
-     * psalm issues section 13c names for gruff-php, each with the rules making the same claim.
-     *
-     * @var array<string, list<string>> - Gruff rule ids grouped by psalm issue name.
-     */
-    private const PSALM_ISSUE_RULES = [
-        'ForbiddenCode' => ['security.dangerous-function-call', 'security.process-command-construction'],
-    ];
-
-    /**
-     * Built-in calls on which security.dangerous-function-call repeats security.process-command-construction's claim.
-     *
-     * @var list<string> - Function names eligible for repeated-claim merging.
-     */
-    private const EXEC_FAMILY = ['exec', 'passthru', 'popen', 'proc_open', 'shell_exec', 'system'];
 
     /**
      * Holds where each reported file lives, so only files with a finding a comment could cover are read.
@@ -82,11 +60,11 @@ final readonly class InlineSuppressionFilter
     }
 
     /**
-     * Removes findings matched by supported suppression-directive text, then repeated claims, and counts both.
+     * Removes findings matched by supported suppression-directive text and counts them.
      *
      * @param SensitiveExclusionResult $result - Findings and audit rows left after the sensitive exclusions and the test-path skip.
      *
-     * @return SensitiveExclusionResult - Survivors; prior, inline, then duplicate audit rows; prior and newly suppressed findings.
+     * @return SensitiveExclusionResult - Survivors; prior then inline audit rows; prior and newly suppressed findings.
      */
     public function apply(SensitiveExclusionResult $result): SensitiveExclusionResult
     {
@@ -103,14 +81,12 @@ final readonly class InlineSuppressionFilter
             $survivors[] = $finding;
         }
 
-        [$survivors, $merged] = $this->mergeRepeatedClaims($survivors);
-        $summaries            = $result->summaries;
+        $summaries = $result->summaries;
         // Built-in rows number among themselves; section 13c rows continue that sequence, apart from configured rows.
         $nextIndex = count(array_filter($summaries, static fn (SensitiveExclusionSummary $summary): bool => $summary->source === 'built-in'));
         $summaries = [...$summaries, ...self::rows($suppressed, 'inline', self::INLINE_REASON, $nextIndex)];
-        $summaries = [...$summaries, ...self::rows($merged, 'duplicate', self::DUPLICATE_REASON, $nextIndex + count($summaries) - count($result->summaries))];
 
-        return new SensitiveExclusionResult($survivors, $summaries, [...$result->suppressedFindings, ...$suppressed, ...$merged]);
+        return new SensitiveExclusionResult($survivors, $summaries, [...$result->suppressedFindings, ...$suppressed]);
     }
 
     /**
@@ -133,14 +109,14 @@ final readonly class InlineSuppressionFilter
         // Same-line directives can cover a finding where the caller wrote the suppression beside it.
         foreach ($fileComments[$line] ?? [] as $comment) {
             // Ignore the finding only when the directive actually names a check that covers it.
-            if (self::hasCoveringComment($comment['text'], $finding->ruleId)) {
+            if (self::isIgnoredByPhpcs($comment['text'], $finding->ruleId)) {
                 return true;
             }
         }
         // A standalone comment just above the finding can express intent when the source line has no inline directive.
         foreach ($fileComments[$line - 1] ?? [] as $comment) {
             // A preceding comment beside other code belongs to that line and does not cover the next finding.
-            if ($comment['standalone'] && self::hasCoveringComment($comment['text'], $finding->ruleId)) {
+            if ($comment['standalone'] && self::isIgnoredByPhpcs($comment['text'], $finding->ruleId)) {
                 return true;
             }
         }
@@ -149,15 +125,15 @@ final readonly class InlineSuppressionFilter
     }
 
     /**
-     * Checks whether a rule has a supported PHPCS or Psalm inline-suppression mapping.
+     * Checks whether a rule has a supported phpcs inline-suppression mapping.
      *
      * @param string $ruleId - Rule id of a finding.
      *
-     * @return bool - True when a configured phpcs or Psalm directive can suppress the rule.
+     * @return bool - True when a configured phpcs directive can suppress the rule.
      */
     private static function isMappedRule(string $ruleId): bool
     {
-        return in_array($ruleId, self::PHPCS_SNIFF_RULES, true) || in_array($ruleId, self::PSALM_ISSUE_RULES['ForbiddenCode'], true);
+        return in_array($ruleId, self::PHPCS_SNIFF_RULES, true);
     }
 
     /**
@@ -194,19 +170,6 @@ final readonly class InlineSuppressionFilter
         }
 
         return $comments;
-    }
-
-    /**
-     * Reports whether a source line contains supported phpcs or psalm directive text that maps to the rule.
-     *
-     * @param string $line   - Source line to read.
-     * @param string $ruleId - Rule id of the finding.
-     *
-     * @return bool - True when the line's parsed directive text maps to the rule.
-     */
-    private static function hasCoveringComment(string $line, string $ruleId): bool
-    {
-        return self::isIgnoredByPhpcs($line, $ruleId) || self::isSuppressedByPsalm($line, $ruleId);
     }
 
     /**
@@ -248,84 +211,10 @@ final readonly class InlineSuppressionFilter
     }
 
     /**
-     * Reports whether a line contains `@psalm-suppress` text whose parsed issue names map to the rule.
-     *
-     * @param string $line   - Source line to read.
-     * @param string $ruleId - Rule id of the finding.
-     *
-     * @return bool - True when one parsed issue name maps to the rule.
-     */
-    private static function isSuppressedByPsalm(string $line, string $ruleId): bool
-    {
-        // Limit candidates to directive tokens so only configured Psalm issue names can suppress the rule.
-        if (preg_match('/@psalm-suppress\s+([\w\s,]+)/', $line, $match) !== 1) {
-            return false;
-        }
-        // Whitespace and commas delimit Psalm issue names; only names mapped to this rule suppress it.
-        foreach (preg_split('/[\s,]+/', trim($match[1])) ?: [] as $issue) {
-            // A Psalm directive suppresses only the matching issue family for the reported rule.
-            if (in_array($ruleId, self::PSALM_ISSUE_RULES[$issue] ?? [], true)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * Merges a dangerous-function finding when its file, line, and exec-family function match a command-construction finding.
-     *
-     * @param list<Finding> $findings - Findings left after the inline comments.
-     *
-     * @return array{0: list<Finding>, 1: list<array{finding: Finding, justification: string}>} - Survivors, then each merged finding.
-     */
-    private function mergeRepeatedClaims(array $findings): array
-    {
-        $commandCalls = [];
-        // Count command-construction findings by file, line, and sink so each count removes at most one repeat.
-        foreach ($findings as $finding) {
-            // Keep the more specific command-construction finding available when the broader rule reports the same call.
-            if ($finding->ruleId === 'security.process-command-construction') {
-                $key                = self::callKey($finding, $finding->metadata['sink'] ?? null);
-                $commandCalls[$key] = ($commandCalls[$key] ?? 0) + 1;
-            }
-        }
-        $survivors = [];
-        $merged    = [];
-        // Compare each broader finding with the specific command report before counting a duplicate.
-        foreach ($findings as $finding) {
-            $function = $finding->metadata['function'] ?? null;
-            $key      = self::callKey($finding, $function);
-            // Merge only when an exec-family function has the same file, line, and sink key as a command-construction finding.
-            if ($finding->ruleId === 'security.dangerous-function-call' && in_array($function, self::EXEC_FAMILY, true) && ($commandCalls[$key] ?? 0) > 0) {
-                $commandCalls[$key]--;
-                $merged[] = ['finding' => $finding, 'justification' => self::DUPLICATE_REASON];
-                continue;
-            }
-            $survivors[] = $finding;
-        }
-
-        return [$survivors, $merged];
-    }
-
-    /**
-     * Builds a grouping key from the finding's file, line, and called-function metadata.
-     *
-     * @param Finding $finding  - Finding that supplies the file and line key components.
-     * @param mixed   $function - Called-function metadata; a non-string value uses an empty key component.
-     *
-     * @return string - File, line, and called-function key used to group potentially repeated findings.
-     */
-    private static function callKey(Finding $finding, mixed $function): string
-    {
-        return $finding->filePath . "\0" . (string)$finding->line . "\0" . (is_string($function) ? $function : '');
-    }
-
-    /**
      * Folds removed findings into one audit row per file and rule, in byte order of path and then rule.
      *
      * @param list<array{finding: Finding, justification: string}> $removed    - Findings one section 13c class removed.
-     * @param string                                               $source     - `inline` or `duplicate`.
+     * @param string                                               $source     - `inline`, the only section 13c class gruff-php emits.
      * @param string                                               $reason     - The class's exact audit reason.
      * @param int                                                  $firstIndex - Index of the first row this class adds.
      *

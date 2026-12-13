@@ -23,8 +23,8 @@ The v0.1 rule catalogue needs low-noise defaults. A rule that gruff itself canno
 
 Future work must not re-add blanket "comment every return" or "comment every continue" behavior under the same or a different ID. Reconsideration is allowed only through the 0.2 decision/spike path:
 
-- `.goat-flow/tasks/0.2/M03-control-flow-comment-rule-reconsideration.md`
-- `.goat-flow/tasks/0.2/M04-selective-control-flow-intent-rule-spike.md`
+- 0.2 M03, control-flow comment rule reconsideration (local task file)
+- 0.2 M04, selective control-flow intent rule spike (local task file)
 
 Any future replacement must target high-signal cases where a comment explains why non-obvious control flow exits, and it must estimate gruff self-scan volume before implementation.
 

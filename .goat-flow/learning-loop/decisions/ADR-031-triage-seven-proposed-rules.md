@@ -9,7 +9,7 @@
 
 Two consumer reports proposed seven rules after repeated review comments in one large PHP application. The requests mix three different products: mechanical formatting already owned by a fixer, generally useful analysis that gruff does not perform, and project-specific policy expressed through configuration. Treating all seven as one rule batch would hide those differences and would add rule, config, snapshot, documentation, and long-term calibration surface to the 0.5.2 release.
 
-The release evidence is recorded in `.goat-flow/plans/0.5.2/M07-new-rule-proposals-triage-adr.md`. The durable constraints are:
+The release evidence is recorded in M07 of the local 0.5.2 plan, new-rule proposals triage. The durable constraints are:
 
 - gruff's mission is human verifiability, and a gate's cheapest passing change should be a genuine improvement;
 - `analyse` defaults to `--fail-on=advisory`, so an advisory rule still fails the default command;

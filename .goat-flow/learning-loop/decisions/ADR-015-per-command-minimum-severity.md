@@ -81,7 +81,7 @@ The first cost is bounded; the second and third have not yet materialised becaus
 
 ## References
 
-- Wording brainstorm: `/home/devgoat/projects/gruff-workspace/gruff-go/.goat-flow/logs/critiques/2026-05-26-config-wording-brainstorm-b5k2x.md`
-- Sibling ADR: `/home/devgoat/projects/gruff-workspace/gruff-go/.goat-flow/decisions/ADR-010-per-command-minimum-severity.md`
-- Task package: `.goat-flow/plans/_archive/0.2.0/minimum-severity-overview.md`
+- Wording brainstorm: gruff-go's 2026-05-26 config wording critique (local log)
+- Sibling ADR: gruff-go ADR-010, per-command minimum severity
+- Task package: the archived 0.2.0 minimum-severity overview (local plan)
 - ADR-008 (single-threshold rubric severity): `.goat-flow/learning-loop/decisions/ADR-008-single-threshold-rubric-severity.md`

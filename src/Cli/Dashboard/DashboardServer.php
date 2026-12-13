@@ -56,7 +56,7 @@ final readonly class DashboardServer
         while (is_resource($server)) {
             $client = $this->acceptClient($server);
 
-            // No client this tick (the 1-second accept timeout fired): loop back and keep waiting.
+            // A timeout or accept error gives the browser another chance to connect while the listener is open.
             if ($client === false) {
                 continue;
             }
@@ -64,6 +64,7 @@ final readonly class DashboardServer
             try {
                 $handler->handleRequest($client);
             } catch (\RuntimeException $exception) {
+                // A browser can disconnect during a response. Report the failed connection and keep accepting requests.
                 $output->writeln(sprintf('<comment>Dashboard client response failed: %s</comment>', $exception->getMessage()));
             } finally {
                 fclose($client);

@@ -62,6 +62,7 @@ selection:
         - docs.missing-public-phpdoc
         - docs.missing-phpdoc
         - security.weak-crypto
+        - security.dependency-composer-path
         - size.mistyped-selection
     excludeRules:
         - test-quality.setup-bloat
@@ -77,6 +78,8 @@ rules:
     test-quality.setup-bloat:
         enabled: true
     security.weak-crypto:
+        enabled: true
+    security.dependency-composer-vcs:
         enabled: true
     waste.one-line-method:
         enabled: true
@@ -97,9 +100,9 @@ YAML;
         self::assertSame(['docs.missing-phpdoc', 'naming.unknown-typo'], $selection['excludeRules']);
         self::assertSame(['size.file-length', 'docs.missing-phpdoc', 'size.mistyped-rule'], array_keys($rules));
         self::assertSame(['enabled' => false], $rules['docs.missing-phpdoc']);
-        self::assertContains('Remove 3 retired rule override(s) from rules.', $result['changes']);
+        self::assertContains('Remove 4 retired rule override(s) from rules.', $result['changes']);
         self::assertContains('Rename legacy rule "docs.missing-public-phpdoc" to "docs.missing-phpdoc" under rules.', $result['changes']);
-        self::assertContains('Remove 1 retired rule id(s) from selection.rules.', $result['changes']);
+        self::assertContains('Remove 2 retired rule id(s) from selection.rules.', $result['changes']);
         self::assertContains('Remove 1 retired rule id(s) from selection.excludeRules.', $result['changes']);
 
         $emptiedWithPillar = ConfigMigrator::migrate("schemaVersion: gruff-php.config.v0.1\nselection:\n    pillars:\n        - security\n    rules:\n        - security.weak-crypto\n");
@@ -107,8 +110,8 @@ YAML;
 
         // Refusing an all-retired selection.rules with no tier/pillar fallback prevents silently widening to all rules.
         $this->expectException(ConfigException::class);
-        $this->expectExceptionMessage('Every rule in selection.rules was retired in 0.6.0');
-        ConfigMigrator::migrate("schemaVersion: gruff-php.config.v0.1\nselection:\n    rules:\n        - security.weak-crypto\n");
+        $this->expectExceptionMessage('Every rule in selection.rules was retired.');
+        ConfigMigrator::migrate("schemaVersion: gruff-php.config.v0.1\nselection:\n    rules:\n        - security.dependency-composer-path\n");
     }
 
     /**
