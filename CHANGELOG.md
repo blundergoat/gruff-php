@@ -2,6 +2,12 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
+## [Unreleased]
+
+### Changed
+
+- `gruff-php init` no longer seeds `.github/**` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
+
 ## 0.7.0 - 2026-12-12
 
 ### Added
