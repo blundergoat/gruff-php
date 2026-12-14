@@ -952,22 +952,74 @@ PHP;
         file_put_contents($package . '/src/Only.php', "// later\n", FILE_APPEND);
         $provider = new GitDiffProvider();
         $selected = static fn(string $patch): array => $provider->parseStdinPatch($package, $patch)['files'];
-        // The deleted b.php records no content, so the root file at its name cannot stand in for the package's edit.
-        self::assertSame(['gen/a.php', 'gen/b.php'], $selected($gitDiff($package, '--relative', '--', 'gen')));
+        // The deleted b.php records no content and has no surviving destination, so only the package's edited gen/a.php is selected.
+        self::assertSame(['gen/a.php'], $selected($gitDiff($package, '--relative', '--', 'gen')));
         // A staged file edited again no longer holds the patch's content on disk, but Git's index does.
         self::assertSame(['src/Staged.php'], $selected($gitDiff($package, '--relative', '--cached', '--', 'src/Staged.php')));
         // Once the index moves on too, no content matches anywhere, and the only directory holding the file decides.
         $this->runGit($package, 'add', 'src/Only.php');
         self::assertSame(['src/Only.php'], $selected($stagedOnly));
         $rename = "diff --git a/src/Old.php b/src/Only.php\nsimilarity index 100%\nrename from src/Old.php\nrename to src/Only.php\n";
-        // Only surviving destinations can locate the patch, even when a source name exists elsewhere.
+        // Only surviving destinations can locate and enter the patch, even when a source name exists elsewhere.
         file_put_contents($repository . '/src/Old.php', "<?php\n// unrelated\n");
-        self::assertSame(['src/Old.php', 'src/Only.php'], $selected($rename));
+        self::assertSame(['src/Only.php'], $selected($rename));
         self::assertSame(['src/Only.php'], $selected("diff --git a/src/Only.php b/src/Only.php\nold mode 100644\nnew mode 100755\n"));
         file_put_contents($repository . '/src/Only.php', "<?php\n// competing destination\n");
         self::assertSame([], $selected($rename));
         // Identical files with identical edits tie, and a tie reads the patch as Git's default: the root file, outside the package.
         self::assertSame([], $selected($gitDiff($package, '--relative', '--', 'src/Twin.php')));
+        // Mixed-root tie: 1 matching blob at root vs 1 below package (even with 2 package destinations) still resolves to root.
+        $mixedTie = $gitDiff($repository, '--no-relative', '--', 'src/Twin.php')
+            . $gitDiff($package, '--relative', '--', 'src/Only.php');
+        self::assertSame([], $selected($mixedTie));
+        // A -U3 delete-only edit inside the nested package carries context lines and must still match via its new blob ID.
+        file_put_contents($package . '/src/Only.php', "<?php\n// line 1\n// line 2\n");
+        $this->runGit($package, 'add', 'src/Only.php');
+        file_put_contents($package . '/src/Only.php', "<?php\n// line 1\n");
+        self::assertSame(['src/Only.php'], $selected($gitDiff($package, '--relative', '-U3', '--', 'src/Only.php')));
+        $this->assertStdinPatchHardeningRegressions();
+    }
+
+    /**
+     * Verifies stdin patch validation refuses truncated edited renames, escaping paths, and unmapped mnemonic prefixes,
+     * while saved `+++ /dev/null` deletions select no surviving files.
+     *
+     * @return void - Asserts each invalid patch throws DiffException and deletion-only patches return no files.
+     */
+    private function assertStdinPatchHardeningRegressions(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            $provider = new GitDiffProvider();
+            $invalidPatches = [
+                "diff --git a/old.php b/new.php\nsimilarity index 81%\nrename from old.php\nrename to new.php\nindex 1111111..2222222 100644\n",
+                "diff --git a/old.php b/new.php\nsimilarity index 74%\nrename from old.php\nrename to new.php\n",
+                "diff --git a/../outside.php b/../outside.php\n--- a/../outside.php\n+++ b/../outside.php\n@@ -1 +1 @@\n-a\n+b\n",
+                "diff --git a/my file.php b/../escape.php\n--- a/my file.php\n+++ b/../escape.php\n@@ -1 +1 @@\n-a\n+b\n",
+                "--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n",
+                "diff --git i/app.php w/app.php\n--- i/app.php\n+++ w/app.php\n@@ -1 +1 @@\n-a\n+b\n",
+            ];
+            foreach ($invalidPatches as $patch) {
+                $threw = false;
+                try {
+                    $provider->parseStdinPatch($tempDir, $patch);
+                } catch (DiffException) {
+                    $threw = true;
+                }
+                self::assertTrue($threw, 'Expected DiffException for invalid stdin patch: ' . $patch);
+            }
+
+            // Valid space-bearing filenames containing a standalone dot segment remain accepted.
+            $spacedDotPatch = "diff --git a/my . file.php b/my . file.php\n--- a/my . file.php\n+++ b/my . file.php\n@@ -1 +1 @@\n-<?php\n+<?php\n";
+            self::assertSame(['my . file.php'], $provider->parseStdinPatch($tempDir, $spacedDotPatch)['files']);
+
+            file_put_contents($tempDir . '/Existing.php', "<?php\n");
+            $deletionPatch = "diff --git a/Existing.php b/Existing.php\ndeleted file mode 100644\n--- a/Existing.php\n+++ /dev/null\n@@ -1 +0,0 @@\n-<?php\n";
+            self::assertSame([], $provider->parseStdinPatch($tempDir, $deletionPatch)['files']);
+        } finally {
+            $this->removeDir($tempDir);
+        }
     }
 
     /**

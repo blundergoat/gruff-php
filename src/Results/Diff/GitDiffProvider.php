@@ -31,7 +31,8 @@ final readonly class GitDiffProvider
     {
         $parser = new UnifiedDiffParser();
         $parser->assertStdinPatch($patch);
-        $parsed = $parser->parse($patch);
+        // Keep only surviving destination files so a saved `+++ /dev/null` deletion patch never selects an existing file on disk.
+        $parsed = $parser->parse($patch, destinationsOnly: true);
         // Plain unified patches use package-relative paths. An empty patch needs no Git lookup.
         if ($parsed['files'] === [] || preg_match('/^diff --git /m', $patch) !== 1) {
             return $parsed;
@@ -48,12 +49,13 @@ final readonly class GitDiffProvider
         $files = [];
         $lines = [];
         $launchPrefix = $this->launchDirectoryPrefix($projectRoot);
+        $allPatchFiles = $parser->parse($patch)['files'];
         // Read as repository-relative, a `git diff --relative` patch names no file in the project, and the scan would pass with nothing checked.
         if ($launchPrefix !== null && $prefix . $launchPrefix !== '' && $this->patchNamesFilesBelow(
             $projectRoot . str_repeat('/..', substr_count($prefix, '/')),
             $prefix . $launchPrefix,
             $patch,
-            $parsed['files'],
+            $allPatchFiles,
         )) {
             // Git ran in the launch directory, so adding that directory's project-relative name gives the file to scan.
             foreach ($parsed['files'] as $path) {
@@ -87,7 +89,7 @@ final readonly class GitDiffProvider
      *
      * @param string $projectRoot - Package selected for analysis.
      *
-     * @return string|null - Path ending in a slash, or an empty string at the project root. Null when the directory is outside the project or unreadable.
+     * @return string|null - Slash-terminated prefix, empty string at the project root, or null when outside or unreadable.
      */
     private function launchDirectoryPrefix(string $projectRoot): ?string
     {
@@ -162,16 +164,15 @@ final readonly class GitDiffProvider
         $contentIds = [];
         // Each `diff --git` line opens one file's section, and a hunk line never starts with that text.
         foreach (preg_split('/^(?=diff --git )/m', $patch) ?: [] as $section) {
-            // Text before the first section, and a section without an `index` line, records no content.
-            if (!str_starts_with($section, 'diff --git ') || preg_match('/^index [0-9a-f]+\.\.([0-9a-f]+)/m', $section, $index) !== 1) {
+            // Text before the first section, a section without an `index` line, or a deletion (all-zero new blob) records no new content.
+            if (!str_starts_with($section, 'diff --git ')
+                || preg_match('/^index [0-9a-f]+\.\.([0-9a-f]+)/m', $section, $index) !== 1
+                || trim($index[1], '0') === '') {
                 continue;
             }
-            // Only the path whose lines the section changes holds that content; a deleted file and a move's old name do not.
-            foreach ($parser->parse($section)['lines'] as $path => $ranges) {
-                // A path without changed lines gives nothing to compare.
-                if ($ranges !== []) {
-                    $contentIds[(string) $path] = $index[1];
-                }
+            // Pair every surviving destination (including -U3 delete-only edits whose context hunks carry no added lines) with its new blob ID.
+            foreach ($parser->parse($section, destinationsOnly: true)['files'] as $path) {
+                $contentIds[$path] = $index[1];
             }
         }
 
@@ -205,7 +206,7 @@ final readonly class GitDiffProvider
         }
 
         $files = array_column($expected, 0);
-        $onDisk = $this->gitAnswers($repositoryRoot, ['hash-object', '--stdin-paths'], $files);
+        $onDisk = $this->gitAnswers($repositoryRoot, ['hash-object', '--no-filters', '--stdin-paths'], $files);
         // A staged patch records content that Git's index still holds after the file is edited again, so ask for the staged copy too.
         $stagedNames = array_map(static fn(string $file): string => ':0:' . $file, $files);
         $staged = $this->gitAnswers($repositoryRoot, ['cat-file', '--batch-check=%(objectname)'], $stagedNames);

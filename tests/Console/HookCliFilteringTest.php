@@ -294,6 +294,127 @@ PHP;
     }
 
     /**
+     * Verify `hook <dir> --diff -` skips parsing unrelated syntax-broken files when a diff selects nothing under `<dir>`.
+     *
+     * @return void - Asserts fatal parse on unscoped `hook pkg`, clean exit 0 on zero-match patches, and exit 2 on malformed input.
+     */
+    public function testHookDirectoryDiffStdinSkipsBrokenFileWhenDiffSelectsNothing(): void
+    {
+        $project = $this->tempDir();
+
+        try {
+            mkdir($project . '/pkg', 0o777, true);
+            mkdir($project . '/other', 0o777, true);
+            file_put_contents($project . '/pkg/Clean.php', "<?php\n\ndeclare(strict_types=1);\n");
+            file_put_contents($project . '/pkg/Broken.php', "<?php\nfunction broken( {\n");
+            file_put_contents($project . '/other/Outside.php', "<?php\n\ndeclare(strict_types=1);\n");
+
+            // Confirm unscoped `hook pkg` fails with a fatal parse diagnostic so zero-match skips are not vacuous.
+            $unscoped = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook', '--no-config', '--format', 'json', 'pkg'], $project);
+            $unscoped->run();
+            self::assertSame(2, $unscoped->getExitCode(), $unscoped->getErrorOutput());
+            $unscopedPayload = $this->decodeJsonOutput($unscoped);
+            self::assertNotEmpty($unscopedPayload['diagnostics'] ?? []);
+
+            $deletionPatch = "diff --git a/pkg/Removed.php b/pkg/Removed.php\ndeleted file mode 100644\n--- a/pkg/Removed.php\n+++ /dev/null\n@@ -1 +0,0 @@\n-<?php\n";
+            $outsidePatch  = "diff --git a/other/Outside.php b/other/Outside.php\n--- a/other/Outside.php\n+++ b/other/Outside.php\n@@ -1 +1 @@\n-<?php\n+<?php\n";
+
+            foreach (['', $deletionPatch, $outsidePatch] as $patch) {
+                $process = new Process([
+                    PHP_BINARY,
+                    self::PROJECT_ROOT . '/bin/gruff-php',
+                    'hook',
+                    '--no-config',
+                    '--diff',
+                    '-',
+                    '--format',
+                    'json',
+                    '--fail-on-diagnostics',
+                    'pkg',
+                ], $project);
+                $process->setInput($patch);
+                $process->run();
+
+                self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+                $payload = $this->decodeJsonOutput($process);
+                $run     = $payload['run'] ?? null;
+                self::assertIsArray($run);
+                self::assertSame(0, $run['analysedFiles'] ?? null);
+                self::assertSame([], $payload['findings'] ?? null);
+                self::assertSame([], $payload['diagnostics'] ?? null);
+            }
+
+            // Malformed stdin input must still fail closed with exit 2 and a fatal changed-region diagnostic.
+            $malformed = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook', '--no-config', '--diff', '-', '--format', 'json', 'pkg'], $project);
+            $malformed->setInput("upstream patch unavailable\n");
+            $malformed->run();
+            self::assertSame(2, $malformed->getExitCode(), $malformed->getErrorOutput());
+            $malformedPayload = $this->decodeJsonOutput($malformed);
+            self::assertSame([], $malformedPayload['findings'] ?? null);
+            $diagnostics = $malformedPayload['diagnostics'] ?? null;
+            self::assertIsArray($diagnostics);
+            $firstDiagnostic = $diagnostics[0] ?? null;
+            self::assertIsArray($firstDiagnostic);
+            self::assertSame('changed-region', $firstDiagnostic['type'] ?? null);
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Verifies `hook . --diff -` honours ignore rules for diff-selected directory files and keeps fatal `missing-path` errors for missing operands.
+     *
+     * @return void - Asserts ignored vendor files stay unanalysed and missing explicit operands exit 2 even on empty stdin patches.
+     */
+    public function testHookDiffHonoursDirectoryIgnoresAndMissingOperandDiagnostics(): void
+    {
+        $project = $this->tempDir();
+
+        try {
+            mkdir($project . '/vendor', 0o777, true);
+            file_put_contents($project . '/.gitignore', "vendor/\n");
+            file_put_contents($project . '/vendor/autoload.php', "<?php\nfunction bad(\$x) { eval(\$x); }\n");
+
+            $vendorPatch = "diff --git a/vendor/autoload.php b/vendor/autoload.php\n--- a/vendor/autoload.php\n+++ b/vendor/autoload.php\n@@ -1,2 +1,2 @@\n <?php\n-function bad(\$x) { eval(\$x); }\n+function bad(\$x) { eval(\$x); }\n";
+            $vendorRun = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook', '--no-config', '--diff', '-', '--format', 'json', '.'], $project);
+            $vendorRun->setInput($vendorPatch);
+            $vendorRun->run();
+            self::assertSame(0, $vendorRun->getExitCode(), $vendorRun->getErrorOutput());
+            $vendorPayload = $this->decodeJsonOutput($vendorRun);
+            $vendorRunInfo = $vendorPayload['run'] ?? null;
+            self::assertIsArray($vendorRunInfo);
+            self::assertSame(0, $vendorRunInfo['analysedFiles'] ?? null);
+            self::assertSame([], $vendorPayload['findings'] ?? null);
+
+            // `analyse . --diff -` in a Git repo must keep .gitignore-ignored files excluded instead of promoting them to explicit operands.
+            (new Process(['git', 'init', '-q'], $project))->mustRun();
+            mkdir($project . '/ignored-only', 0o777, true);
+            file_put_contents($project . '/.gitignore', "vendor/\nignored-only/\n");
+            file_put_contents($project . '/ignored-only/bad.php', "<?php\nfunction bad(\$x) { eval(\$x); }\n");
+            $ignoredPatch = "diff --git a/ignored-only/bad.php b/ignored-only/bad.php\n--- a/ignored-only/bad.php\n+++ b/ignored-only/bad.php\n@@ -1,2 +1,2 @@\n <?php\n-function bad(\$x) { eval(\$x); }\n+function bad(\$x) { eval(\$x); }\n";
+            $analyseIgnored = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--no-config', '--diff', '-', '--format', 'json', '.'], $project);
+            $analyseIgnored->setInput($ignoredPatch);
+            $analyseIgnored->run();
+            self::assertSame(0, $analyseIgnored->getExitCode(), $analyseIgnored->getErrorOutput());
+            $analysePayload = $this->decodeJsonOutput($analyseIgnored);
+            self::assertSame([], $analysePayload['findings'] ?? null);
+
+            $missingRun = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook', '--no-config', '--diff', '-', '--format', 'json', 'missing-file.php'], $project);
+            $missingRun->setInput('');
+            $missingRun->run();
+            self::assertSame(2, $missingRun->getExitCode(), $missingRun->getErrorOutput());
+            $missingPayload = $this->decodeJsonOutput($missingRun);
+            $missingDiags = $missingPayload['diagnostics'] ?? null;
+            self::assertIsArray($missingDiags);
+            $firstDiag = $missingDiags[0] ?? null;
+            self::assertIsArray($firstDiag);
+            self::assertSame('missing-path', $firstDiag['type'] ?? null);
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
      * Source with two error-suppression operators sharing one message.
      *
      * @return string - Fixture text written to E.php after the single-finding baseline is recorded.

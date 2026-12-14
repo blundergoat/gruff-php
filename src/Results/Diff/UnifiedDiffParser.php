@@ -129,56 +129,282 @@ final readonly class UnifiedDiffParser
             return;
         }
 
-        $hasGitHeader = $hasFilePair = $hasChange = $needsChange = false;
-        $awaitingNewPath = false;
+        $state = [
+            'hasGitHeader'     => false,
+            'hasFilePair'      => false,
+            'hasChange'        => false,
+            'needsChange'      => false,
+            'awaitingNewPath'  => false,
+            'needsContentDiff' => false,
+        ];
         // Verify each file section before a hook or analysis command accepts the piped patch.
         foreach ($this->patchLines($diff, true) as [$line, $inHunk]) {
             // Body line counts have already been checked. Only headers can start the next file.
             if ($inHunk) {
                 continue;
             }
-            // The old path alone cannot identify which file a changed line belongs to.
-            if ($awaitingNewPath) {
-                // A missing or blank new path makes this section unusable. Git names deletions with /dev/null.
-                if (!str_starts_with($line, '+++ ') || trim(substr($line, 4)) === '') {
-                    throw $this->invalidPatch();
-                }
-                $hasFilePair = true;
-                $awaitingNewPath = false;
-            } elseif (str_starts_with($line, '+++ ')) {
-                // An unpaired new path cannot reuse a previous file's header to select different source.
-                throw $this->invalidPatch();
-            } elseif (str_starts_with($line, 'diff --git ')) {
-                // A later file cannot complete the unfinished change in the previous section.
-                if ($needsChange) {
-                    throw $this->invalidPatch();
-                }
-                $hasGitHeader = $needsChange = true;
-                $hasFilePair = false;
-            } elseif (str_starts_with($line, '--- ')) {
-                // Reject a blank old path or an earlier header pair with no change.
-                if (($needsChange && $hasFilePair) || trim(substr($line, 4)) === '') {
-                    throw $this->invalidPatch();
-                }
-                $awaitingNewPath = $needsChange = true;
-                // Text headers end the metadata section. Only a complete pair and hunk can finish this file.
-                $hasGitHeader = false;
-                $hasFilePair = false;
-            } elseif (str_starts_with($line, '@@')) {
-                // A line range without a pair of file headers has no target.
-                if (!$hasFilePair) {
-                    throw $this->invalidPatch();
-                }
-                $hasChange = true;
-                $needsChange = false;
-            } elseif ($hasGitHeader && $this->isGitMetadataChange($line)) {
-                $hasChange = true;
-                $needsChange = false;
-            }
+            $this->validateStdinHeaderLine($line, $state);
         }
         // A valid first change cannot make a truncated final section usable.
-        if (!$hasChange || $needsChange) {
+        if (!$state['hasChange'] || $state['needsChange'] || $state['awaitingNewPath']) {
             throw $this->invalidPatch();
+        }
+    }
+
+    /**
+     * Validates one non-hunk header or metadata line inside `assertStdinPatch`, enforcing section completeness, path safety, and prefix rules.
+     *
+     * @param string $line - Header or metadata line outside hunk bodies.
+     * @param array{
+     *     hasGitHeader: bool,
+     *     hasFilePair: bool,
+     *     hasChange: bool,
+     *     needsChange: bool,
+     *     awaitingNewPath: bool,
+     *     needsContentDiff: bool
+     * } $state - Mutable validation flags tracked across header lines.
+     *
+     * @return void - Mutates `$state` flags in place.
+     * @throws DiffException - When a section is incomplete, uses unmapped mnemonic prefixes, or names an outside path.
+     */
+    private function validateStdinHeaderLine(string $line, array &$state): void
+    {
+        // An old-path header must be followed immediately by a non-blank new path so hunks attach to a real destination.
+        if ($state['awaitingNewPath']) {
+            if (!str_starts_with($line, '+++ ') || trim(substr($line, 4)) === '') {
+                throw $this->invalidPatch();
+            }
+            $this->assertSafeStdinHeaderPath(substr($line, 4), 'b/');
+            $state['hasFilePair'] = true;
+            $state['awaitingNewPath'] = false;
+            return;
+        }
+        // An unpaired `+++ ` cannot borrow an earlier file's header to redirect findings to another path.
+        if (str_starts_with($line, '+++ ')) {
+            throw $this->invalidPatch();
+        }
+        if (str_starts_with($line, 'diff --git ')) {
+            // Starting another file cannot finish an incomplete section from the previous file.
+            if ($state['needsChange']) {
+                throw $this->invalidPatch();
+            }
+            $this->assertSafeStdinGitHeader($line);
+            $state['hasGitHeader'] = $state['needsChange'] = true;
+            $state['hasFilePair'] = $state['needsContentDiff'] = false;
+            return;
+        }
+        if (str_starts_with($line, '--- ')) {
+            // Reject a blank old path or a prior header pair that ended without any hunk.
+            if (($state['needsChange'] && $state['hasFilePair']) || trim(substr($line, 4)) === '') {
+                throw $this->invalidPatch();
+            }
+            $this->assertSafeStdinHeaderPath(substr($line, 4), 'a/');
+            $state['awaitingNewPath'] = $state['needsChange'] = true;
+            $state['hasGitHeader'] = $state['hasFilePair'] = false;
+            return;
+        }
+        if (str_starts_with($line, '@@')) {
+            // A hunk without a preceding file-header pair has no destination file to report findings against.
+            if (!$state['hasFilePair']) {
+                throw $this->invalidPatch();
+            }
+            $state['hasChange'] = true;
+            $state['needsChange'] = $state['needsContentDiff'] = false;
+            return;
+        }
+        if ($state['hasGitHeader']) {
+            $this->validateStdinGitMetadataLine($line, $state);
+        }
+    }
+
+    /**
+     * Validates a Git metadata or `index` line inside an open `diff --git` section on stdin.
+     *
+     * @param string $line - Non-hunk Git metadata line.
+     * @param array{
+     *     hasGitHeader: bool,
+     *     hasFilePair: bool,
+     *     hasChange: bool,
+     *     needsChange: bool,
+     *     awaitingNewPath: bool,
+     *     needsContentDiff: bool
+     * } $state - Mutable validation flags updated when metadata promises or completes a file change.
+     *
+     * @return void - Mutates `$state` flags in place.
+     * @throws DiffException - When a rename or copy path escapes the project root.
+     */
+    private function validateStdinGitMetadataLine(string $line, array &$state): void
+    {
+        if ($this->indexNamesChangedContent($line) || $this->similarityNeedsContentDiff($line)) {
+            $state['needsContentDiff'] = true;
+            $state['needsChange'] = true;
+            return;
+        }
+        foreach (['rename from ', 'rename to ', 'copy from ', 'copy to '] as $prefix) {
+            if (str_starts_with($line, $prefix)) {
+                $this->assertSafeStdinHeaderPath(substr($line, strlen($prefix)));
+                break;
+            }
+        }
+        if ($this->isGitMetadataChange($line)) {
+            if (str_starts_with($line, 'Binary files ') || $line === 'GIT binary patch') {
+                $state['needsContentDiff'] = false;
+            }
+            $state['hasChange'] = true;
+            $state['needsChange'] = $state['needsContentDiff'];
+        }
+    }
+
+    /**
+     * Reports whether a Git similarity or dissimilarity metadata header implies a following content diff.
+     *
+     * @param string $line - Non-hunk header line inside a Git file section.
+     *
+     * @return bool - True for `dissimilarity index` or `similarity index <N>%` below 100%.
+     */
+    private function similarityNeedsContentDiff(string $line): bool
+    {
+        if (str_starts_with($line, 'dissimilarity index ')) {
+            return true;
+        }
+        if (!str_starts_with($line, 'similarity index ')) {
+            return false;
+        }
+        $pctText = rtrim(trim(substr($line, strlen('similarity index '))), '%');
+
+        return !ctype_digit($pctText) || (int) $pctText < 100;
+    }
+
+    /**
+     * Reports whether a Git `index` header promises changed content (distinct nonzero blob IDs or a truncated `index` line).
+     *
+     * @param string $line - Non-hunk header line inside a Git file section.
+     *
+     * @return bool - True when the section must be followed by a text diff or binary marker before ending.
+     */
+    private function indexNamesChangedContent(string $line): bool
+    {
+        // Complete index lines carry `<old>..<new>` hex blob prefixes and an optional octal file mode.
+        if (preg_match('/^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]+)?$/', $line, $blobs) === 1) {
+            return $blobs[1] !== $blobs[2] && trim($blobs[1], '0') !== '' && trim($blobs[2], '0') !== '';
+        }
+
+        // Partial index lines truncated mid-range also fail closed until a content diff or binary marker finishes the section.
+        return preg_match('/^index [0-9a-f]*\.{0,2}[0-9a-f]* ?$/', $line) === 1;
+    }
+
+    /**
+     * Rejects unmapped `diff.mnemonicPrefix` headers and escaping path tokens on a `diff --git` line read from stdin.
+     *
+     * @param string $line - Full `diff --git ...` header line.
+     *
+     * @return void - Succeeds when the header uses safe project-relative paths without mnemonic prefixes.
+     * @throws DiffException - When the header uses mnemonic prefix pairs or names a path outside the project.
+     */
+    private function assertSafeStdinGitHeader(string $line): void
+    {
+        $mnemonicPairs = ['c:i' => true, 'i:w' => true, 'c:w' => true, 'o:w' => true, '1:2' => true];
+        // Same-path headers capture optional surrounding quotes and both prefixes so spaces in filenames stay intact.
+        if (preg_match('~^diff --git ("?)(\w)/(.+)\1 \1(\w)/\3\1$~D', $line, $same) === 1) {
+            if (isset($mnemonicPairs[$same[2] . ':' . $same[4]])) {
+                throw new DiffException("Stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); pipe git diff --src-prefix=a/ --dst-prefix=b/ instead.");
+            }
+            if ($same[2] === 'a' && $same[4] === 'b') {
+                $this->assertSafeStdinHeaderPath($same[1] . $same[3] . $same[1]);
+                return;
+            }
+        }
+        $tail = trim(substr($line, strlen('diff --git ')));
+        $tokens = $this->splitGitHeaderTokens($tail);
+        if (count($tokens) === 2) {
+            $oldDecoded = $this->normaliseHeaderPath($tokens[0]);
+            $newDecoded = $this->normaliseHeaderPath($tokens[1]);
+            if (strlen($oldDecoded) >= 3 && strlen($newDecoded) >= 3 && $oldDecoded[1] === '/' && $newDecoded[1] === '/'
+                && isset($mnemonicPairs[$oldDecoded[0] . ':' . $newDecoded[0]])) {
+                throw new DiffException("Stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); pipe git diff --src-prefix=a/ --dst-prefix=b/ instead.");
+            }
+            $this->assertSafeStdinHeaderPath($tokens[0], 'a/');
+            $this->assertSafeStdinHeaderPath($tokens[1], 'b/');
+            return;
+        }
+        // Unquoted space-bearing rename/copy headers split cleanly on the last ` b/` separator so both endpoints are checked.
+        $destSplit = strrpos($tail, ' b/');
+        if ($destSplit !== false) {
+            $this->assertSafeStdinHeaderPath(substr($tail, 0, $destSplit), 'a/');
+            $this->assertSafeStdinHeaderPath(substr($tail, $destSplit + 1), 'b/');
+        }
+    }
+
+    /**
+     * Splits C-quoted or space-delimited tokens from the tail of a `diff --git` line (stopping once more than two tokens are found).
+     *
+     * @param string $tail - Trimmed substring following `diff --git `.
+     *
+     * @return list<string> - Extracted raw path tokens; a third token signals an unquoted space-bearing header.
+     */
+    private function splitGitHeaderTokens(string $tail): array
+    {
+        $tokens = [];
+        $cursor = 0;
+        $length = strlen($tail);
+        while ($cursor < $length && count($tokens) < 3) {
+            while ($cursor < $length && $tail[$cursor] === ' ') {
+                $cursor++;
+            }
+            if ($cursor >= $length) {
+                break;
+            }
+            if ($tail[$cursor] !== '"') {
+                $space = strpos($tail, ' ', $cursor);
+                $end = $space === false ? $length : $space;
+                $tokens[] = substr($tail, $cursor, $end - $cursor);
+                $cursor = $end;
+                continue;
+            }
+            $start = $cursor;
+            $cursor++;
+            while ($cursor < $length) {
+                if ($tail[$cursor] === '\\') {
+                    $cursor += 2;
+                    continue;
+                }
+                if ($tail[$cursor] === '"') {
+                    $cursor++;
+                    break;
+                }
+                $cursor++;
+            }
+            $tokens[] = substr($tail, $start, $cursor - $start);
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * Rejects a stdin diff header path that escapes the project root via parent traversal, absolute prefix, drive letter, or NUL byte.
+     *
+     * @param string $rawPath - Raw path text from a diff header (possibly C-quoted or tab-suffixed).
+     * @param string $stripPrefix - Optional leading Git prefix (`a/` or `b/`) to remove before checking safety.
+     *
+     * @return void - Returns cleanly for `/dev/null` or a safe relative path inside the project root.
+     * @throws DiffException - When the path escapes the project root or is absolute.
+     */
+    private function assertSafeStdinHeaderPath(string $rawPath, string $stripPrefix = ''): void
+    {
+        $decoded = $this->normaliseHeaderPath(trim($rawPath));
+        if ($decoded === '/dev/null') {
+            return;
+        }
+        if ($stripPrefix !== '' && str_starts_with($decoded, $stripPrefix)) {
+            $decoded = substr($decoded, strlen($stripPrefix));
+        }
+        $normalized = rtrim(str_replace('\\', '/', $decoded), '/');
+        $segments = explode('/', $normalized);
+        $hasDrive = strlen($normalized) >= 2 && ctype_alpha($normalized[0]) && $normalized[1] === ':';
+        // Reject paths that escape the project root so unreadable scopes fail closed instead of scanning zero files.
+        if ($normalized === '' || $normalized === '.' || strpbrk($normalized, "\0\r\n") !== false
+            || str_starts_with($normalized, '/') || $hasDrive || in_array('..', $segments, true)) {
+            throw new DiffException(sprintf('Stdin patch contains a path outside the project: %s', $decoded));
         }
     }
 

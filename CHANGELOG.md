@@ -8,6 +8,10 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 - `gruff-php init` no longer seeds `.github/**` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
 
+### Fixed
+
+- `hook <dir> --diff -` now skips parsing unrelated broken files in `<dir>` when a valid diff selects zero surviving files, exiting `0` with `analysedFiles: 0` and zero diagnostics.
+
 ## 0.7.0 - 2026-12-12
 
 ### Added

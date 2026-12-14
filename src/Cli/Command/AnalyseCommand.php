@@ -296,7 +296,7 @@ final class AnalyseCommand extends Command
         $reviewDiff    = $this->buildDiffResult($projectRoot, $options->changeScope->diffVs, $diagnostics);
         $diff          = $this->buildChangedDiffResult($projectRoot, $options, $diagnostics);
         $scopeRefused = $reviewDiff === null || $diff === null;
-        $analysisPaths = $scopeRefused ? null : $this->currentAnalysisPaths($projectRoot, $options, $reviewDiff, $diff);
+        $analysisPaths = $scopeRefused ? null : $this->currentAnalysisPaths($setup, $reviewDiff, $diff, $diagnostics);
         $discoverStart = hrtime(true);
 
         $ruleContext      = new RuleContext($projectRoot, $config);
@@ -321,8 +321,8 @@ final class AnalyseCommand extends Command
             $this->filterSourceDiagnostics($sources->diagnostics, $projectRoot, $options, $reviewDiff),
         );
         $filesDiscovered  = count($sources->discovery->files);
-        // A refused diff already explains the empty scan. An empty-project diagnostic would send the user looking in the wrong place.
-        if (!$scopeRefused) {
+        // A refused diff or an active diff with zero surviving files already explains an empty scan; keep quiet diff runs free of diagnostics.
+        if (!$scopeRefused && !$diff->active) {
             $diagnostics = $this->withEmptyAnalysisDiagnostic($diagnostics, $filesDiscovered);
         }
 
@@ -895,50 +895,47 @@ final class AnalyseCommand extends Command
      * Chooses discovery paths from explicit paths, changed-region input, and changed-only review.
      * Null skips discovery; an empty list retains the default project scope.
      *
-     * @param string                $projectRoot       - Root used to normalize requested and changed file paths.
-     * @param AnalyseCommandOptions $options           - Requested paths and changed-scope options.
-     * @param DiffResult|null       $reviewDiff        - Review diff, possibly with no changed files; null when its lookup failed.
-     * @param DiffResult|null       $changedRegionDiff - Changed-region diff; null means resolution failed, inactive means no scope was requested.
+     * @param AnalyseCommandSetup $setup             - Project root, options, effective config, and rule registry.
+     * @param DiffResult|null     $reviewDiff        - Review diff, possibly with no changed files; null when its lookup failed.
+     * @param DiffResult|null     $changedRegionDiff - Changed-region diff; null means resolution failed, inactive means no scope was requested.
+     * @param list<RunDiagnostic> $diagnostics       - Receives discovery diagnostics when narrowing active diff scopes against eligible operands.
      *
      * @return list<string>|null - Paths to scan, [] for default project scope, or null when the selected scope supplies no files.
      */
     private function currentAnalysisPaths(
-        string                $projectRoot,
-        AnalyseCommandOptions $options,
-        ?DiffResult           $reviewDiff,
-        ?DiffResult           $changedRegionDiff,
+        AnalyseCommandSetup $setup,
+        ?DiffResult         $reviewDiff,
+        ?DiffResult         $changedRegionDiff,
+        array               &$diagnostics,
     ): ?array {
+        $projectRoot = $setup->projectRoot;
+        $options     = $setup->options;
+
         // A changed-only review with no resolved base diff has no file list.
         // Return "scan nothing" instead of surprising the user with a whole-project scan.
         if ($options->changeScope->isChangedOnly && $options->paths === [] && $reviewDiff === null) {
             return null;
         }
 
-        $findingSupport = new AnalysisFindingSupport();
-
-        // A changed-region mode is active, so limit discovery to the files that diff touched and that still exist on disk.
+        // A changed-region mode is active, so discover eligible operands first to honor .gitignore, paths.ignore, and missing-path diagnostics.
         if ($options->usesChangedFilesForDiscovery() && $changedRegionDiff instanceof DiffResult && $changedRegionDiff->active) {
-            $changedFiles = $findingSupport->existingChangedFiles($projectRoot, $changedRegionDiff->changedFiles);
-            // No changed files remain available on disk, so there is nothing to scan.
-            if ($changedFiles === []) {
-                return null;
+            $discovered = (new AnalysisSourceLoader($setup->registry))->discover(
+                $projectRoot,
+                $options->paths,
+                $options->shouldIncludeIgnored,
+                $setup->config->ignoredPathPatterns(),
+            );
+            $diagnostics = array_merge($diagnostics, $discovered['diagnostics']);
+            $changedSet  = array_flip($changedRegionDiff->changedFiles);
+            $analysisPaths = [];
+            foreach ($discovered['discovery']->files as $file) {
+                if (isset($changedSet[$file->displayPath])) {
+                    $analysisPaths[] = $file->displayPath;
+                }
             }
-
-
-            // With no operands, a changed-code scan uses the files Git identified.
-            if ($options->paths === []) {
-                return $changedFiles;
-            }
-
-            // The user gave both a changed scope and explicit paths, so keep only changed files that also sit under those paths.
-            $requestedPaths = $findingSupport->normaliseRequestedPaths($projectRoot, $options->paths);
-            $analysisPaths  = array_values(array_filter(
-                                               $changedFiles,
-                                               fn(string $changedFile): bool => $findingSupport->matchesRequestedPath($changedFile, $requestedPaths),
-                                           ));
             sort($analysisPaths, SORT_STRING);
 
-            // When that intersection is empty, none of the requested paths changed, so there is nothing to scan.
+            // When that intersection is empty, no eligible file changed under the requested paths, so skip parsing.
             return $analysisPaths === [] ? null : $analysisPaths;
         }
 
