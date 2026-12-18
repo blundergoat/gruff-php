@@ -29,6 +29,7 @@ use LogicException;
  * @phpstan-type MachinePathDetail array{path: string, reason: string, source: string, pattern?: string}
  * @phpstan-type MachineReportContext array{
  *     ignoredPathDetails: list<IgnoredPath>,
+ *     scanned?: list<string>,
  *     shouldIncludeIgnored: bool,
  *     projectRoot: string,
  *     unfilteredFindings: list<Finding>|null,
@@ -215,6 +216,8 @@ final readonly class AnalysisReport
         $details         = array_map(fn(IgnoredPath $ignoredPath): array => $this->machinePathDetail($ignoredPath), $this->machineContext['ignoredPathDetails']);
         $ignoredPaths    = array_map(static fn(array $detail): string => $detail['path'], $details);
         $summaryFindings = $this->machineContext['unfilteredFindings'] ?? $this->findings;
+        $scanned         = $this->machinePaths($this->machineContext['scanned'] ?? []);
+        sort($scanned, SORT_STRING);
         $report = [
             'schemaVersion' => self::SCHEMA_VERSION,
             'tool' => [
@@ -241,6 +244,7 @@ final readonly class AnalysisReport
             'paths' => [
                 'analysedFiles' => $this->filesParsed,
                 'details' => $details,
+                'extensions' => ['php' => ['paths' => ['scanned' => $scanned]]],
                 'ignoredPaths' => $ignoredPaths,
                 'missingPaths' => $this->machineInputs($this->missingPaths),
             ],
@@ -581,10 +585,8 @@ final readonly class AnalysisReport
                 'ruleAttribution' => [],
                 'pillars' => [],
                 'topOffenders' => [],
-                'coverage' => [
-                    'contributingPillars' => [],
-                    'caveat' => 'No score was produced for this run.',
-                ],
+                'evaluatedFiles' => 0,
+                'scoredPillars' => [],
             ];
         }
 
@@ -812,7 +814,10 @@ final readonly class AnalysisReport
         $root     = PathHelper::canonical($this->machineContext['projectRoot']);
         $absolute = PathHelper::resolveAgainst($root, $path);
 
-        return PathHelper::relativeToRoot($absolute, $root);
+        $relative = PathHelper::relativeToRoot($absolute, $root);
+
+        // Drop drive-prefixed operands from refused runs, including POSIX names like a:b.php.
+        return $relative !== null && preg_match('/^[A-Za-z]:/', $relative) === 1 ? null : $relative;
     }
 
     /**

@@ -4,8 +4,13 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ## [Unreleased]
 
+### Added
+
+- JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.php.paths.scanned`.
+
 ### Changed
 
+- `--profile security` now enables security and sensitive-data rules disabled in project settings. CLI exclusions still apply. An empty profile selection exits with code `2`.
 - `gruff-php init` no longer seeds `.github/**` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
 
 ### Fixed

@@ -18,6 +18,48 @@ final class AnalyseCliGitDiscoveryTest extends CliTestCase
     private const EXPECTED_VISIBLE_FILE_COUNT = 5;
 
     /**
+     * Reject ambiguous names before a literal backslash can merge two different files.
+     *
+     * @param bool $useGit - Exercise the Git listing when true and directory walking otherwise.
+     *
+     * @return void - Asserts a fatal refusal with an empty scanned list.
+     * @throws JsonException - When the refusal is not valid JSON.
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testNonportableSourcesRefuseTheScan(bool $useGit): void
+    {
+        if (DIRECTORY_SEPARATOR !== '/') {
+            self::markTestSkipped('These filenames require POSIX semantics.');
+        }
+        if ($useGit) {
+            $this->requireGit();
+        }
+        foreach (['a:b.php', 'dir\\name.php'] as $name) {
+            $project = $this->tempDir();
+            try {
+                if ($useGit) {
+                    $this->runGit($project, ['init', '-q']);
+                }
+                self::assertTrue(mkdir($project . '/dir'));
+                self::assertNotFalse(file_put_contents($project . '/dir/name.php', '<?php'));
+                self::assertNotFalse(file_put_contents($project . '/' . $name, '<?php'));
+                $args = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--no-config', '--format', 'json', '.'];
+                $process = new Process($args, $project);
+                $process->run();
+                self::assertSame(2, $process->getExitCode(), $process->getErrorOutput());
+                $report = $this->decodeJsonOutput($process);
+                self::assertSame([], $this->decodedJsonObjectAt($report, 'paths', 'extensions', 'php', 'paths')['scanned'] ?? null);
+                $score = $this->decodedJsonObjectAt($report, 'score');
+                self::assertSame(0, $score['evaluatedFiles'] ?? null);
+                self::assertSame([], $score['scoredPillars'] ?? null);
+            } finally {
+                $this->removeDir($project);
+            }
+        }
+    }
+
+    /**
      * Exercise the same Git listing and ignore lookup with and without Symfony Process.
      *
      * @param list<string> $phpArgs - PHP startup options for the scan.

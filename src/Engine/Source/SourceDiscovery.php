@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Engine\Source;
 
+use DomainException;
 use GruffPhp\Support\PathHelper;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
@@ -72,8 +73,32 @@ final readonly class SourceDiscovery
      */
     public function discover(array $paths, bool $shouldIncludeIgnored = false, array $configuredIgnorePatterns = []): SourceDiscoveryResult
     {
+        try {
+            return $this->discoverPaths($paths, $shouldIncludeIgnored, $configuredIgnorePatterns);
+        } catch (DomainException $error) {
+            return new SourceDiscoveryResult([], [], [], pathError: $error->getMessage());
+        }
+    }
 
+    /**
+     * Collect files without merging distinct native names into a single report path.
+     *
+     * @param list<string> $paths - Requested files or directories.
+     * @param bool $shouldIncludeIgnored - Whether to bypass optional ignores.
+     * @param list<string> $configuredIgnorePatterns - Project exclusions.
+     *
+     * @return SourceDiscoveryResult - Files and diagnostics from Git or the filesystem.
+     * @throws DomainException - When a source name cannot be represented in reports.
+     */
+    private function discoverPaths(array $paths, bool $shouldIncludeIgnored, array $configuredIgnorePatterns): SourceDiscoveryResult
+    {
         $requestedPaths = $paths === [] ? ['.'] : $paths;
+
+        foreach ($requestedPaths as $path) {
+            if (DIRECTORY_SEPARATOR === '/' && str_contains($path, '\\') && file_exists($this->projectRoot . '/' . $path)) {
+                $this->requirePortablePath($path, $path);
+            }
+        }
 
         if (!$shouldIncludeIgnored) {
             $gitResult = $this->discoverGitVisible($requestedPaths, $configuredIgnorePatterns);
@@ -156,6 +181,7 @@ final readonly class SourceDiscovery
             $type = $this->sourceType($absolutePath);
 
             if ($type !== null) {
+                $this->requirePortablePath($absolutePath, $displayPath);
                 $files[$this->canonicalPath($absolutePath)] = new SourceFile(
                     $this->canonicalPath($absolutePath),
                     $this->displayPath($absolutePath),
@@ -175,7 +201,9 @@ final readonly class SourceDiscovery
 
 
                 if ($type !== null) {
-                    $files[$canonicalPath] = new SourceFile($canonicalPath, $this->displayPath($canonicalPath), $type);
+                    $displayPath = $this->displayPath($canonicalPath);
+                    $this->requirePortablePath($file->getPathname(), $displayPath);
+                    $files[$canonicalPath] = new SourceFile($canonicalPath, $displayPath, $type);
                 }
             }
         }
@@ -599,8 +627,26 @@ final readonly class SourceDiscovery
             return;
         }
 
+        $this->requirePortablePath($displayPath, $relativeDisplayPath);
         $canonicalPath         = $this->canonicalPath($absolutePath);
-        $files[$canonicalPath] = new SourceFile($canonicalPath, $this->displayPath($absolutePath), $type);
+        $files[$canonicalPath] = new SourceFile($canonicalPath, $relativeDisplayPath, $type);
+    }
+
+    /**
+     * Check the original spelling before a literal backslash can alias a directory separator.
+     *
+     * @param string $native - Native filename from the directory entry or Git.
+     * @param string $display - Project-relative path used by the report.
+     *
+     * @return void
+     * @throws DomainException - When the path is ambiguous on another platform.
+     */
+    private function requirePortablePath(string $native, string $display): void
+    {
+        // A leading letter and colon is a drive prefix in machine reports, even on POSIX.
+        if ((DIRECTORY_SEPARATOR === '/' && str_contains($native, '\\')) || preg_match('/^[A-Za-z]:/', $display) === 1) {
+            throw new DomainException('A source path has a drive prefix or literal backslash. Rename it or exclude it from the scan.');
+        }
     }
 
     /**

@@ -288,6 +288,15 @@
     "paths": {
         "analysedFiles": 1,
         "details": [],
+        "extensions": {
+            "php": {
+                "paths": {
+                    "scanned": [
+                        "tests/Fixtures/Source/mixed/alpha.php"
+                    ]
+                }
+            }
+        },
         "ignoredPaths": [],
         "missingPaths": []
     },

@@ -508,6 +508,7 @@ final class AnalyseCommand extends Command
             sensitiveExclusions:      $scan['suppressions'],
             machineContext:           [
                 'ignoredPathDetails' => $sources->discovery->ignoredPathDetails,
+                'scanned' => $sources->parsedPaths(),
                 'shouldIncludeIgnored' => $options->shouldIncludeIgnored,
                 'projectRoot' => $projectRoot,
                 'unfilteredFindings' => $findings,

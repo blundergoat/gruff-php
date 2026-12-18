@@ -20,7 +20,7 @@ use Throwable;
  *
  * @phpstan-import-type FileScanOutcome from StreamedFileScanner
  * @phpstan-type FileScanner Closure(SourceFile, RuleRunnerObserver|null): FileScanOutcome
- * @phpstan-type ScanTotals array{findings: list<Finding>, diagnostics: list<RunDiagnostic>, parsedCount: int, evaluatedCount: int}
+ * @phpstan-type ScanTotals array{findings: list<Finding>, diagnostics: list<RunDiagnostic>, parsedPaths: list<string>, evaluatedCount: int}
  */
 final readonly class FileScanWorkers
 {
@@ -61,14 +61,14 @@ final readonly class FileScanWorkers
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing sink; null when this run isn't collecting per-rule timings.
      * @param bool                    $canSplit           - False keeps the scan in this process, for rules that carry state from file to file.
      *
-     * @return ScanTotals - Findings before deduplication, run diagnostics, and the parsed and scored file counts.
+     * @return ScanTotals - Findings before deduplication, run diagnostics, and parsed paths and the scored file count.
      */
     public function scan(array $files, Closure $scanFile, ?RuleRunnerObserver $ruleRunnerObserver, bool $canSplit): array
     {
         $workerCount = $canSplit ? $this->policy->workerCount(count($files)) : 1;
         // One worker means no fork: the loop below analyses every file in this process.
         $outcomes = $workerCount < 2 ? [] : self::scanInWorkers(self::shares($files, $workerCount), $scanFile, $ruleRunnerObserver);
-        $totals   = ['findings' => [], 'diagnostics' => [], 'parsedCount' => 0, 'evaluatedCount' => 0];
+        $totals   = ['findings' => [], 'diagnostics' => [], 'parsedPaths' => [], 'evaluatedCount' => 0];
 
         // Join in input order, analysing here any file no worker reported, so a failing file fails this process.
         foreach ($files as $position => $file) {
@@ -76,7 +76,9 @@ final readonly class FileScanWorkers
             unset($outcomes[$position]);
             array_push($totals['findings'], ...$outcome['findings']);
             array_push($totals['diagnostics'], ...$outcome['diagnostics']);
-            $totals['parsedCount'] += $outcome['parsed'];
+            if ($outcome['parsed'] === 1) {
+                $totals['parsedPaths'][] = $file->displayPath;
+            }
             $totals['evaluatedCount'] += $outcome['evaluated'];
         }
 
