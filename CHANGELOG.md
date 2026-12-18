@@ -15,6 +15,9 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixed
 
+- The private constant and opt-in private method checks now recognise uses in direct trait consumers in other scanned files.
+- PHPDoc checks no longer ask callers to document exceptions that a matching local catch handles.
+- Tests can read a public property through reflection without a warning when its class and visibility are clear in the same file.
 - `hook <dir> --diff -` now skips parsing unrelated broken files in `<dir>` when a valid diff selects zero surviving files, exiting `0` with `analysedFiles: 0` and zero diagnostics.
 
 ## 0.7.0 - 2026-12-12

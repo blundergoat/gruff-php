@@ -15,14 +15,13 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Covers the bytes a scan worker sends its parent for one file.
- * Checks that every field of a finding and a diagnostic survives the round trip.
- * Checks that bytes which are not a whole, well-formed record are refused without a warning.
+ * Checks that worker records preserve findings, diagnostics and trait member facts.
+ * A damaged record must decode to null without leaking a PHP warning into the report.
  */
 final class FileScanRecordTest extends TestCase
 {
     /**
-     * Verify decoding rebuilds the position, findings, diagnostics, counts and rule calls that were encoded.
+     * Checks that the worker record preserves both a candidate's fingerprint and a consumer reference's null value.
      *
      * @return void - Asserts the decoded record equals the encoded values, field for field.
      */
@@ -54,6 +53,10 @@ final class FileScanRecordTest extends TestCase
             ],
             'parsed' => 1,
             'evaluated' => 0,
+            'traitMembers' => [
+                ['trait' => 'shop\totals', 'member' => 'amount()', 'finding' => 'ab1234'],
+                ['trait' => 'shop\totals', 'member' => 'MAX', 'finding' => null],
+            ],
         ];
         $ruleCalls = [['docs.example', 1200], ['docs.bare', 0]];
 
@@ -67,7 +70,7 @@ final class FileScanRecordTest extends TestCase
      *
      * @param string $payload - Bytes a worker would never write.
      *
-     * @return void - Asserts null; a PHP warning raised while decoding fails the test.
+     * @return void - Asserts null. A PHP warning during decoding fails the test.
      */
     #[DataProvider('damagedPayloadProvider')]
     public function testDecodeRefusesBytesThatAreNotARecord(string $payload): void
@@ -76,7 +79,7 @@ final class FileScanRecordTest extends TestCase
     }
 
     /**
-     * Supplies payloads that differ from a real record in one way each.
+     * Supplies truncated records, invalid fields and missing sections that require a local rescan.
      *
      * @return array<string, array{string}> - Payload bytes by case name.
      */
@@ -85,18 +88,20 @@ final class FileScanRecordTest extends TestCase
         $finding = ['ruleId' => 'docs.example', 'message' => '', 'file' => 'a.php', 'severity' => 'warning', 'pillar' => 'documentation', 'tier' => 'v0.1', 'confidence' => 'high'];
 
         return [
+            'a trait read without a member' => [serialize([0, [], [], 1, 1, [], [['trait' => 'totals', 'finding' => null]]])],
+            'a missing trait evidence slot' => [serialize([0, [], [], 1, 1, []])],
             'bytes that were never serialised' => ['not a record'],
             'a record cut short' => [substr(serialize([0, [], [], 1, 1, []]), 0, 12)],
             'a value that is not an array' => [serialize('text')],
-            'a position that is not a number' => [serialize(['0', [], [], 1, 1, []])],
+            'a position that is not a number' => [serialize(['0', [], [], 1, 1, [], []])],
             'a missing rule-calls slot' => [serialize([0, [], [], 1, 1])],
-            'a count that is not a number' => [serialize([0, [], [], true, 1, []])],
-            'a finding with an unknown severity' => [serialize([0, [['severity' => 'fatal'] + $finding], [], 1, 1, []])],
-            'a finding that is not an array' => [serialize([0, ['docs.example'], [], 1, 1, []])],
-            'a diagnostic without a message' => [serialize([0, [], [['parse-error']], 1, 1, []])],
-            'a diagnostic with a text line' => [serialize([0, [], [['parse-error', 'Syntax error', 'a.php', '7', null, true]], 1, 1, []])],
-            'a rule call without a duration' => [serialize([0, [], [], 1, 1, [['docs.example']]])],
-            'a serialised object' => [serialize([0, [new RunDiagnostic('parse-error', 'x')], [], 1, 1, []])],
+            'a count that is not a number' => [serialize([0, [], [], true, 1, [], []])],
+            'a finding with an unknown severity' => [serialize([0, [['severity' => 'fatal'] + $finding], [], 1, 1, [], []])],
+            'a finding that is not an array' => [serialize([0, ['docs.example'], [], 1, 1, [], []])],
+            'a diagnostic without a message' => [serialize([0, [], [['parse-error']], 1, 1, [], []])],
+            'a diagnostic with a text line' => [serialize([0, [], [['parse-error', 'Syntax error', 'a.php', '7', null, true]], 1, 1, [], []])],
+            'a rule call without a duration' => [serialize([0, [], [], 1, 1, [['docs.example']], []])],
+            'a serialised object' => [serialize([0, [new RunDiagnostic('parse-error', 'x')], [], 1, 1, [], []])],
         ];
     }
 }

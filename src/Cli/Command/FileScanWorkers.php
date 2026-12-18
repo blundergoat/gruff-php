@@ -9,6 +9,7 @@ use GruffPhp\Cli\Command\Runtime\RuleCallRecorder;
 use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Results\Finding\Finding;
+use GruffPhp\Rules\DeadCode\TraitMemberUsage;
 use GruffPhp\Rules\Shared\RuleRunnerObserver;
 use Throwable;
 
@@ -61,20 +62,22 @@ final readonly class FileScanWorkers
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing sink; null when this run isn't collecting per-rule timings.
      * @param bool                    $canSplit           - False keeps the scan in this process, for rules that carry state from file to file.
      *
-     * @return ScanTotals - Findings before deduplication, run diagnostics, and parsed paths and the scored file count.
+     * @return ScanTotals - Findings before deduplication, run diagnostics, parsed paths and the scored file count.
      */
     public function scan(array $files, Closure $scanFile, ?RuleRunnerObserver $ruleRunnerObserver, bool $canSplit): array
     {
         $workerCount = $canSplit ? $this->policy->workerCount(count($files)) : 1;
-        // One worker means no fork: the loop below analyses every file in this process.
-        $outcomes = $workerCount < 2 ? [] : self::scanInWorkers(self::shares($files, $workerCount), $scanFile, $ruleRunnerObserver);
-        $totals   = ['findings' => [], 'diagnostics' => [], 'parsedPaths' => [], 'evaluatedCount' => 0];
+        // With one worker, the join loop scans every file locally.
+        $outcomes     = $workerCount < 2 ? [] : self::scanInWorkers(self::shares($files, $workerCount), $scanFile, $ruleRunnerObserver);
+        $totals       = ['findings' => [], 'diagnostics' => [], 'parsedPaths' => [], 'evaluatedCount' => 0];
+        $traitMembers = [];
 
-        // Join in input order, analysing here any file no worker reported, so a failing file fails this process.
+        // Join results in input order. If a worker failed to report a file, scanning it here lets a repeat failure reach the caller.
         foreach ($files as $position => $file) {
             $outcome = $outcomes[$position] ?? $scanFile($file, $ruleRunnerObserver);
             unset($outcomes[$position]);
             array_push($totals['findings'], ...$outcome['findings']);
+            array_push($traitMembers, ...($outcome['traitMembers'] ?? []));
             array_push($totals['diagnostics'], ...$outcome['diagnostics']);
             if ($outcome['parsed'] === 1) {
                 $totals['parsedPaths'][] = $file->displayPath;
@@ -82,6 +85,8 @@ final readonly class FileScanWorkers
             $totals['evaluatedCount'] += $outcome['evaluated'];
         }
 
+        // A trait and its consumer may run on different workers. Wait for both before recommending a deletion.
+        $totals['findings'] = TraitMemberUsage::resolve($totals['findings'], $traitMembers);
         return $totals;
     }
 
@@ -235,7 +240,7 @@ final readonly class FileScanWorkers
      * Sends a complete record, resuming when the stream accepts only part of it.
      *
      * @param resource $socket - Worker socket with the parent as reader.
-     * @param string $record - Length header followed by the encoded file result.
+     * @param string   $record - Length header followed by the encoded file result.
      *
      * @return bool - False when a write stops making progress and the parent must retry the file.
      */

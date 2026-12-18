@@ -16,20 +16,19 @@ use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
 use PhpParser\Node;
+use PhpParser\Node\Expr\New_;
 use PhpParser\Node\Expr\Throw_;
 use PhpParser\Node\FunctionLike;
+use PhpParser\Node\Name;
 use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
+use PhpParser\Node\Stmt\TryCatch;
 use PhpParser\NodeFinder;
 
 /**
- * Flags a documented public method or function that throws in its own scope without declaring an `@throws`
- * contract, so the user tells callers what to catch and when.
- *
- * Runs per file over public function-likes. It looks only for a throw in the callable's own lexical scope
- * (throws inside nested closures, arrow functions, or nested classes belong to those scopes), and skips
- * declarations that inherit a documented contract. Advisory, medium confidence.
+ * Asks authors of documented public methods and functions to tell callers which failures they need to handle.
+ * Skips inherited contracts, nested scopes and throws with a matching local handler.
  */
 final readonly class MissingThrowsTagRule implements RuleInterface
 {
@@ -63,7 +62,7 @@ final readonly class MissingThrowsTagRule implements RuleInterface
     }
 
     /**
-     * Reports each documented public method or named function that contains a direct throw expression but lacks an @throws tag.
+     * Reports a missing @throws tag when a direct throw can reach the caller.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
      * @param RuleContext  $ruleContext  - Unused; the rule interface requires it, and this rule reads no options or project root.
@@ -86,7 +85,6 @@ final readonly class MissingThrowsTagRule implements RuleInterface
                 continue;
             }
 
-            // Without a direct throw expression, this syntax-based rule requests no local @throws tag.
             if (!$this->hasDirectThrow($node->stmts ?? [])) {
                 continue;
             }
@@ -128,19 +126,15 @@ final readonly class MissingThrowsTagRule implements RuleInterface
     }
 
     /**
-     * Reports whether a statement list contains a throw expression in its own lexical scope.
-     *
-     * Public so docs.missing-phpdoc asks when a callable throws by the same test.
+     * Both documentation rules use this check to decide which failures authors should document for callers.
      *
      * @param array<Node> $statements - Function-like body statements to search.
-     *
-     * @return bool - True when a throw expression appears outside nested functions, closures, arrow functions, and class-like declarations.
+     * @return bool - True for a direct throw without a known local handler, including a rethrow.
      */
     public function hasDirectThrow(array $statements): bool
     {
-        // A direct throw expression anywhere in the body is enough for this syntax-based rule.
         foreach ($statements as $statement) {
-            if ($this->containsDirectThrow($statement)) {
+            if ($this->containsDirectThrow($statement, [])) {
                 return true;
             }
         }
@@ -149,46 +143,84 @@ final readonly class MissingThrowsTagRule implements RuleInterface
     }
 
     /**
-     * Searches a node for a lexical throw, excluding nested functions and class-like declarations.
-     * Immediately invoked closures are excluded too; propagated exceptions are outside this rule's scope.
-     *
-     * @param Node $node - Node to inspect.
-     *
-     * @return bool - True when the node or a descendant is a throw before any nested scope boundary.
+     * @param Node                $node   - Node to inspect.
+     * @param array<string, true> $caught - Resolved exception types handled by surrounding try blocks.
+     * @return bool - True if this subtree contains an explicit throw with no known handler in this callable.
      */
-    private function containsDirectThrow(Node $node): bool
+    private function containsDirectThrow(Node $node, array $caught): bool
     {
-
-        if ($node instanceof Throw_) {
-            return true;
-        }
-
-        // Scope boundary: closures, arrow functions, nested functions, and (anonymous) class
-        // bodies own their throws; they are not part of the enclosing method's contract.
+        // A nested callable owns its own throws, even when invoked immediately.
         if ($node instanceof FunctionLike || $node instanceof ClassLike) {
             return false;
         }
 
+        // Even when a catch covers this throw, evaluating the thrown expression can throw a different exception.
+        if ($node instanceof Throw_ && !$this->isHandled($node, $caught)) {
+            return true;
+        }
 
-        foreach ($node->getSubNodeNames() as $name) {
-            $subNode = $node->$name;
-
-
-            if ($subNode instanceof Node && $this->containsDirectThrow($subNode)) {
-                return true;
+        // A catch protects only its try body. Throws in a handler or finally can still reach an outer catch.
+        $bodyHandlers = $caught;
+        if ($node instanceof TryCatch) {
+            foreach ($node->catches as $catch) {
+                foreach ($catch->types as $type) {
+                    $bodyHandlers[$this->resolvedType($type)] = true;
+                }
             }
+        }
 
-
-            if (is_array($subNode)) {
-
-                foreach ($subNode as $child) {
-                    if ($child instanceof Node && $this->containsDirectThrow($child)) {
-                        return true;
-                    }
+        foreach ($node->getSubNodeNames() as $field) {
+            $handlers = $field === 'stmts' ? $bodyHandlers : $caught;
+            $children = $node->$field;
+            foreach (is_array($children) ? $children : [$children] as $child) {
+                if ($child instanceof Node && $this->containsDirectThrow($child, $handlers)) {
+                    return true;
                 }
             }
         }
 
         return false;
+    }
+
+    /**
+     * A catch for Throwable covers even an unknown value. Narrower catches need a named exception the rule can match.
+     *
+     * @param Throw_              $throw  - Throw expression in the callable being documented.
+     * @param array<string, true> $caught - Active catch types, keyed by lowercase qualified name.
+     * @return bool - True when a surrounding handler covers the thrown value.
+     */
+    private function isHandled(Throw_ $throw, array $caught): bool
+    {
+        if (isset($caught['throwable'])) {
+            return true;
+        }
+        if ($caught === [] || !$throw->expr instanceof New_ || !$throw->expr->class instanceof Name) {
+            return false;
+        }
+
+        $type = $this->resolvedType($throw->expr->class);
+        if (isset($caught[$type])) {
+            return true;
+        }
+        // Only check inheritance for built-in exceptions. Determining a project's class hierarchy here could run its autoloader.
+        if (class_exists($type, false) && (new \ReflectionClass($type))->isInternal()) {
+            foreach ($caught as $handler => $_) {
+                if (is_a($type, $handler, true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param Name $name - Exception type as written in the throw or catch.
+     * @return string - Lowercase class name after resolving namespace imports.
+     */
+    private function resolvedType(Name $name): string
+    {
+        $resolved = $name->getAttribute('resolvedName');
+        return ($resolved instanceof Name ? $resolved : $name)->toLowerString();
     }
 }

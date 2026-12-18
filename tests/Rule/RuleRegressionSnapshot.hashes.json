@@ -5,7 +5,7 @@
     "tests/Fixtures/Cli/Golden/json-warning.json": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "tests/Fixtures/Complexity/bodyless.php": "c4d4f850c7eb0e0ebcdde7f8cfcc5a1c27499038adaf1e7dcfb308e48041d1f6",
     "tests/Fixtures/Complexity/cognitive.php": "e993912600906d70f8c6d450906716cfb9dd58c71021beecac8524d1755f38f9",
-    "tests/Fixtures/Complexity/cyclomatic.php": "7544e1fab44f2e947c69b1c57aef9bc8b86d4289fc248c941199a105e15535ad",
+    "tests/Fixtures/Complexity/cyclomatic.php": "c831c5b7d0afec0fba223d64834733233f14a28d8f9c5ec0d22e826e17d669d3",
     "tests/Fixtures/Complexity/guard-clauses.php": "e98d6ef54ed5e91f36c1b262de72df65d40905af7247d1f6b9e3835b4496a9fd",
     "tests/Fixtures/Complexity/nesting.php": "a156f1eeba64ce6616a4ded157a43c0872e6d4edae0100fbebe8f79dce79e0e0",
     "tests/Fixtures/Complexity/simple.php": "8b6cba44ed582d647ad5c31a57aff2ba90474c97c0448bb2dc63a52e8e8f0041",

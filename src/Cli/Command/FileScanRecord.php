@@ -7,6 +7,7 @@ namespace GruffPhp\Cli\Command;
 use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Results\Finding\Pillar;
+use GruffPhp\Rules\DeadCode\TraitMemberUsage;
 use ValueError;
 
 /**
@@ -16,6 +17,7 @@ use ValueError;
  * An unreadable record is dropped so the parent can retry the file from source.
  *
  * @phpstan-import-type FileScanOutcome from StreamedFileScanner
+ * @phpstan-import-type MemberFact from TraitMemberUsage
  * @phpstan-type RuleCalls list<array{0: string, 1: int}>
  * @phpstan-type DecodedRecord array{position: int, outcome: FileScanOutcome, ruleCalls: RuleCalls}
  */
@@ -25,10 +27,10 @@ final class FileScanRecord
      * Serialises one file's outcome with its place in the file list and the rule calls timed while analysing it.
      *
      * @param int             $position  - The file's index in the scan's file list.
-     * @param FileScanOutcome $outcome   - The file's findings, diagnostics and coverage counts.
-     * @param RuleCalls       $ruleCalls - Rule ID and elapsed nanoseconds of each timed call; empty when timings are off.
+     * @param FileScanOutcome $outcome   - The file's findings, diagnostics, coverage counts and optional trait references and candidates.
+     * @param RuleCalls       $ruleCalls - Rule ID and elapsed nanoseconds of each timed call. Empty when timings are off.
      *
-     * @return string - Binary-safe bytes that decode() turns back into the same values.
+     * @return string - Binary record for the parent. Decoding omits the optional trait member list when it is empty.
      */
     public static function encode(int $position, array $outcome, array $ruleCalls): string
     {
@@ -39,6 +41,7 @@ final class FileScanRecord
             $outcome['parsed'],
             $outcome['evaluated'],
             $ruleCalls,
+            $outcome['traitMembers'] ?? [],
         ]);
     }
 
@@ -60,28 +63,56 @@ final class FileScanRecord
             restore_error_handler();
         }
 
-        // Anything but an array is not a record.
         if (!is_array($record)) {
             return null;
         }
 
-        $position    = $record[0] ?? null;
-        $findings    = self::findings($record[1] ?? null);
-        $diagnostics = self::diagnostics($record[2] ?? null);
-        $parsed      = $record[3] ?? null;
-        $evaluated   = $record[4] ?? null;
-        $ruleCalls   = self::ruleCalls($record[5] ?? null);
+        $position     = $record[0] ?? null;
+        $findings     = self::findings($record[1] ?? null);
+        $diagnostics  = self::diagnostics($record[2] ?? null);
+        $parsed       = $record[3] ?? null;
+        $evaluated    = $record[4] ?? null;
+        $ruleCalls    = self::ruleCalls($record[5] ?? null);
+        $traitMembers = self::traitMembers($record[6] ?? null);
 
         // A malformed section makes the entire result unusable, so the parent retries the file instead of keeping a partial report.
-        if (!is_int($position) || !is_int($parsed) || !is_int($evaluated) || $findings === null || $diagnostics === null || $ruleCalls === null) {
+        if (!is_int($position) || !is_int($parsed) || !is_int($evaluated)
+            || $findings === null || $diagnostics === null || $ruleCalls === null || $traitMembers === null) {
             return null;
         }
 
+        $outcome = ['findings' => $findings, 'diagnostics' => $diagnostics, 'parsed' => $parsed, 'evaluated' => $evaluated];
+        if ($traitMembers !== []) {
+            $outcome['traitMembers'] = $traitMembers;
+        }
         return [
             'position' => $position,
-            'outcome' => ['findings' => $findings, 'diagnostics' => $diagnostics, 'parsed' => $parsed, 'evaluated' => $evaluated],
+            'outcome' => $outcome,
             'ruleCalls' => $ruleCalls,
         ];
+    }
+
+    /**
+     * A null `finding` marks a consumer reference. A missing `finding` key makes the record incomplete.
+     *
+     * @param mixed $encoded - Trait references and candidate fingerprints from the worker.
+     *
+     * @return list<MemberFact>|null - Empty if the file contributed no facts, or null if the parent must rescan the file.
+     */
+    private static function traitMembers(mixed $encoded): ?array
+    {
+        if (!is_array($encoded)) {
+            return null;
+        }
+        $facts = [];
+        foreach ($encoded as $fact) {
+            if (!is_array($fact) || !is_string($fact['trait'] ?? null) || !is_string($fact['member'] ?? null)
+                || !array_key_exists('finding', $fact) || ($fact['finding'] !== null && !is_string($fact['finding']))) {
+                return null;
+            }
+            $facts[] = ['trait' => $fact['trait'], 'member' => $fact['member'], 'finding' => $fact['finding']];
+        }
+        return $facts;
     }
 
     /**
@@ -139,7 +170,7 @@ final class FileScanRecord
                 /** @var array<string, mixed> $fields - Named finding fields. Finding::fromArray normalises these values and validates enums. */
                 $findings[] = Finding::fromArray($fields);
             } catch (ValueError) {
-                // A severity, pillar, tier or confidence that is not one of the known values is not a finding.
+                // An unknown enum value prevents rebuilding the finding. Reject the record so the parent retries the file.
                 return null;
             }
         }

@@ -13,19 +13,20 @@ use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Rules\Contracts\RuleContext;
+use GruffPhp\Rules\DeadCode\TraitMemberUsage;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Shared\RuleRunnerObserver;
 use GruffPhp\Rules\Size\SubstantiveLineCounter;
 
 /**
- * Analyses one discovered file for the streaming scan and releases it before the next.
+ * Analyses one file at a time for both single-process and parallel scans.
+ * A cache hit reuses findings. Otherwise the scanner parses the file, runs the file rules and releases the syntax tree.
  *
- * A file with a current cache entry replays its stored findings. Any other file is parsed, run through the
- * per-file rules, stored in the cache when it can be, and released. Each call returns everything the run
- * needs from that file, so the same call serves a one-process scan and a worker process.
+ * Files that contribute trait references or candidate warnings bypass cache writes because the cache stores only findings.
  *
- * @phpstan-type FileScanOutcome array{findings: list<Finding>, diagnostics: list<RunDiagnostic>, parsed: int, evaluated: int}
+ * @phpstan-import-type MemberFact from TraitMemberUsage
+ * @phpstan-type FileScanOutcome array{findings: list<Finding>, diagnostics: list<RunDiagnostic>, parsed: int, evaluated: int, traitMembers?: list<MemberFact>}
  */
 final readonly class StreamedFileScanner
 {
@@ -50,12 +51,12 @@ final readonly class StreamedFileScanner
     }
 
     /**
-     * Returns one file's findings, diagnostics and coverage counts, from the cache when its entry is current.
+     * Collects the results the parent needs after this file's syntax tree is released.
      *
      * @param SourceFile              $file               - Discovered file to analyse.
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing sink; null when this run isn't collecting per-rule timings.
      *
-     * @return FileScanOutcome - Findings before deduplication, run diagnostics, and 0 or 1 for the parsed and scored counts.
+     * @return FileScanOutcome - Findings before deduplication, diagnostics, optional trait facts and 0 or 1 for each parsed and scored count.
      */
     public function scan(SourceFile $file, ?RuleRunnerObserver $ruleRunnerObserver): array
     {
@@ -85,10 +86,12 @@ final readonly class StreamedFileScanner
             $diagnostics[] = self::runDiagnosticFor($diagnostic, $file);
         }
 
-        $findings = $this->registry->analyseUnit($unit, $this->ruleContext, $ruleRunnerObserver);
+        $traitUsage  = new TraitMemberUsage();
+        $fileContext = new RuleContext($this->ruleContext->projectRoot, $this->ruleContext->config, $traitUsage);
+        $findings    = $this->registry->analyseUnit($unit, $fileContext, $ruleRunnerObserver);
 
-        // Cache units without fatal parse errors, including bounded scans whose text-level findings can be replayed.
-        if ($this->cache instanceof ResultCache && $cached['key'] !== null && $isParsed) {
+        // Removing the only read of `Totals::LIMIT` can change the warning even if the trait file is unchanged.
+        if ($this->cache instanceof ResultCache && $cached['key'] !== null && $isParsed && $traitUsage->facts() === []) {
             $this->cache->put($cached['key'], $findings);
         }
 
@@ -96,7 +99,13 @@ final readonly class StreamedFileScanner
         SubstantiveLineCounter::evictUnit($unit);
         $unit->release();
 
-        return ['findings' => $findings, 'diagnostics' => $diagnostics, 'parsed' => $isParsed ? 1 : 0, 'evaluated' => $evaluated];
+        return [
+            'findings' => $findings,
+            'diagnostics' => $diagnostics,
+            'parsed' => $isParsed ? 1 : 0,
+            'evaluated' => $evaluated,
+            'traitMembers' => $traitUsage->facts(),
+        ];
     }
 
     /**
@@ -115,7 +124,7 @@ final readonly class StreamedFileScanner
     /**
      * Looks up cached findings and returns the key for a later cache write when one can be computed.
      *
-     * Disabled caching or unreadable files return no key; null findings mean a miss, while an empty list is a hit.
+     * Disabled caching or unreadable files return no key. Null findings mean a miss, while an empty list is a hit.
      * The budget check runs whenever a key is available, including on cache misses.
      *
      * @param SourceFile $file - Discovered file about to be analysed.

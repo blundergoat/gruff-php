@@ -111,6 +111,30 @@ final class AnalyseCliWorkersTest extends CliTestCase
     }
 
     /**
+     * Compares cache-enabled scans with an uncached single-process scan before and after Order stops reading Totals::LIMIT.
+     *
+     * @return void - Removing the only read restores the warning even though the trait file stays unchanged.
+     */
+    public function testTraitReadsSurviveWorkersAndChangesToACachedProject(): void
+    {
+        $traitPath    = $this->project . '/src/Totals.php';
+        $consumerPath = $this->project . '/src/Order.php';
+        file_put_contents($traitPath, '<?php trait Totals { private const LIMIT = 10; }');
+        file_put_contents($consumerPath, '<?php class Order { use Totals; public function limit() { return self::LIMIT; } }');
+        $args   = ['--include-rule', 'dead-code.unused-private-constant'];
+        $serial = $this->runScan(1, [...$args, '--no-cache']);
+        self::assertSame([], $this->columnOf($this->decodeJsonOutput($serial), 'findings', 'symbol'));
+        foreach ([4, 1, 4] as $processors) {
+            self::assertSame($serial->getOutput(), $this->runScan($processors, $args)->getOutput());
+        }
+
+        file_put_contents($consumerPath, '<?php class Order { use Totals; public function limit() { return 10; } }');
+        $changed = $this->runScan(4, $args);
+        self::assertSame(['Totals::LIMIT'], $this->columnOf($this->decodeJsonOutput($changed), 'findings', 'symbol'));
+        self::assertSame($changed->getOutput(), $this->runScan(1, [...$args, '--no-cache'])->getOutput());
+    }
+
+    /**
      * Check that populating the cache leaves the next scan's report and exit code unchanged.
      *
      * @return void - Asserts one cache entry per parsed file after the first scan, then equal stdout and exit code on the second.

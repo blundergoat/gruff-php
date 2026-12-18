@@ -1,11 +1,24 @@
 ---
 category: discipline
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-19
 ---
 
 # Discipline
 
 Lessons about honest progress tracking and not cutting corners.
+
+## Lesson: Check whether the parser resolved a declaration before reading its qualified name
+
+**Created:** 2026-12-19
+**Decision changed:** Use `isset` or `??` before reading `ClassLike::$namespacedName` in a rule. Keep uncertain visibility unresolved.
+**Trigger phase:** VERIFY
+
+`src/Engine/Parser/PhpFileParser.php` runs `NameResolver`. The inline parser in `tests/Rule/Security/SecurityRulesTest.php` only connects parents.
+The full registry failed in `testXmlPropertyReceiversUseTypedAndAssignedEvidence` because a named class still had an uninitialized typed property.
+The nullsafe operator tried to read it before checking for null.
+
+**Prevention:** Check both parser paths when adding a lookup such as the class index in `src/Rules/TestQuality/PrivateReflectionRule.php`.
+Run `vendor/bin/phpunit tests/Rule` to exercise inline fixtures outside the changed rule's own tests.
 
 ## Lesson: name test files for the contract they exercise
 
