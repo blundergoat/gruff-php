@@ -44,6 +44,7 @@ use GruffPhp\Results\Scoring\ScoreCalculator;
 use GruffPhp\Results\Scoring\ScoreReport;
 use GruffPhp\Results\Trend\TrendRecorder;
 use GruffPhp\Results\Trend\TrendReport;
+use GruffPhp\Support\Subprocess;
 use JsonException;
 use RuntimeException;
 use Symfony\Component\Console\Command\Command;
@@ -295,8 +296,10 @@ final class AnalyseCommand extends Command
         $diagnostics   = [];
         $reviewDiff    = $this->buildDiffResult($projectRoot, $options->changeScope->diffVs, $diagnostics);
         $diff          = $this->buildChangedDiffResult($projectRoot, $options, $diagnostics);
-        $scopeRefused = $reviewDiff === null || $diff === null;
-        $analysisPaths = $scopeRefused ? null : $this->currentAnalysisPaths($setup, $reviewDiff, $diff, $diagnostics);
+        $skipDiscovery = $reviewDiff === null || $diff === null
+            // Discovery can start Git. Skip it so the mutation stage can explain why PHP blocked Infection.
+            || ($options->mutation->shouldRunInfection && Subprocess::unavailableReason() !== null);
+        $analysisPaths = $skipDiscovery ? null : $this->currentAnalysisPaths($setup, $reviewDiff, $diff, $diagnostics);
         $discoverStart = hrtime(true);
 
         $ruleContext      = new RuleContext($projectRoot, $config);
@@ -321,8 +324,8 @@ final class AnalyseCommand extends Command
             $this->filterSourceDiagnostics($sources->diagnostics, $projectRoot, $options, $reviewDiff),
         );
         $filesDiscovered  = count($sources->discovery->files);
-        // A refused diff or an active diff with zero surviving files already explains an empty scan; keep quiet diff runs free of diagnostics.
-        if (!$scopeRefused && !$diff->active) {
+        // Only warn about empty inputs after a full scan. A refused run has its own diagnostic and a diff may legitimately match no files.
+        if (!$skipDiscovery && !$diff->active) {
             $diagnostics = $this->withEmptyAnalysisDiagnostic($diagnostics, $filesDiscovered);
         }
 
@@ -646,7 +649,7 @@ final class AnalyseCommand extends Command
         try {
             return (new GitDiffProvider())->changedLines($projectRoot, $diffMode);
         } catch (DiffException $exception) {
-            // A ref such as a deleted branch cannot define the changed region. Return an actionable diff error.
+            // PHP may block Git, or a branch may have been deleted. A null result stops discovery before it can widen the scan.
             $diagnostics[] = new RunDiagnostic(
                 type:    RunDiagnostic::CHANGED_REGION_TYPE,
                 message: $exception->getMessage(),
@@ -770,8 +773,7 @@ final class AnalyseCommand extends Command
             try {
                 $parsed = (new GitDiffProvider())->parseStdinPatch($projectRoot, $patch);
             } catch (DiffException $exception) {
-                // Reached when `--diff -` receives text that is not a patch, such as an upstream error message piped in by mistake.
-                // That text cannot define the changed region, so the parser's reason becomes a changed-region diagnostic and the run refuses.
+                // A malformed patch or a blocked Git path lookup leaves the changed files unknown.
                 $diagnostics[] = new RunDiagnostic(
                     type:    RunDiagnostic::CHANGED_REGION_TYPE,
                     message: $exception->getMessage(),

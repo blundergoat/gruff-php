@@ -15,6 +15,8 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixed
 
+- On restricted PHP installations, Git comparisons, reports, dashboard scans and Infection now name the missing PHP function instead of crashing.
+- Repeated whole-project JSON scans no longer count Gruff's own cache files as skipped inputs.
 - The private constant and opt-in private method checks now recognise uses in direct trait consumers in other scanned files.
 - PHPDoc checks no longer ask callers to document exceptions that a matching local catch handles.
 - Tests can read a public property through reflection without a warning when its class and visibility are clear in the same file.

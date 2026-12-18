@@ -30,6 +30,31 @@ use Symfony\Component\Process\Process;
 final class GitDiffProviderTest extends TestCase
 {
     /**
+     * @param string $function - Disabled PHP function needed by the Git path lookup.
+     *
+     * @return void - Checks that plain and empty patches still work and a Git patch cannot silently use the wrong directory.
+     */
+    private function assertOnlyRepositoryPathsRequireGit(string $function): void
+    {
+        $probe = <<<'PHP'
+            require 'vendor/autoload.php';
+            $provider = new GruffPhp\Results\Diff\GitDiffProvider();
+            $patch = "--- a/app.php\n+++ b/app.php\n@@ -1 +1 @@\n-old\n+new\n";
+            echo count($provider->parseStdinPatch(getcwd(), '')['files']), "\n";
+            echo implode(',', $provider->parseStdinPatch(getcwd(), $patch)['files']), "\n";
+            try {
+                $provider->parseStdinPatch(getcwd(), "diff --git a/app.php b/app.php\n" . $patch);
+            } catch (GruffPhp\Results\Diff\DiffException $exception) {
+                echo $exception->getMessage();
+            }
+            PHP;
+        $process = new Process([PHP_BINARY, '-d', 'disable_functions=' . $function, '-r', $probe], dirname(__DIR__, 2));
+        $process->mustRun();
+        self::assertStringStartsWith("0\napp.php\n", $process->getOutput());
+        self::assertStringContainsString($function, $process->getOutput());
+    }
+
+    /**
      * Verify both kinds of staged-only metadata detect later worktree replacements.
      * @return void - Asserts both divergent paths appear in the refusal.
      */
@@ -77,10 +102,22 @@ final class GitDiffProviderTest extends TestCase
      * Use Git's repository-relative stdin paths when scanning a nested package that has a same-named file at the repository root.
      * A `git diff --relative` patch, whose paths start at the directory Git ran in, selects the same package file.
      *
-     * @return void - Only the package file and its own changed line are selected.
+     * @param string|null $function - Null exercises real Git paths. A disabled function limits parsing to patches that need no Git lookup.
+     *
+     * @return void - Checks the selected package file and line, or the refusal to guess a repository path.
      */
-    public function testStdinPatchUsesSelectedPackagePaths(): void
+    #[TestWith([null])]
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    public function testStdinPatchUsesSelectedPackagePaths(?string $function): void
     {
+        if ($function !== null) {
+            $this->assertOnlyRepositoryPathsRequireGit($function);
+
+            return;
+        }
+
         $this->skipWhenGitIsUnavailable();
         $tempDir = $this->tempDir();
         try {

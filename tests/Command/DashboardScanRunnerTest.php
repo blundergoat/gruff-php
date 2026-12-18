@@ -8,11 +8,13 @@ use GruffPhp\Cli\Dashboard\DashboardPageRenderer;
 use GruffPhp\Cli\Dashboard\DashboardRequestContext;
 use GruffPhp\Cli\Dashboard\DashboardScanRunner;
 use GruffPhp\Cli\Dashboard\DashboardStateFactory;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputDefinition;
 use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Process\Process;
 
 /**
  * Covers dashboard scan caching using temporary projects and stub scanner scripts.
@@ -35,6 +37,43 @@ final class DashboardScanRunnerTest extends TestCase
         // Drop temporary projects after each case so later scans cannot reuse their state.
         foreach ($this->tempDirs as $tempDir) {
             $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * @param string $function - PHP function unavailable to the dashboard server.
+     *
+     * @return void - Checks that the error panel explains the restriction and the same runner handles another request.
+     */
+    #[TestWith(['proc_open'])]
+    #[TestWith(['proc_get_status'])]
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    public function testRestrictedPhpReturnsAnErrorPanelWithoutStartingTheScan(string $function): void
+    {
+        $project = $this->projectDir();
+        $binary  = $this->fakeGruffBinary('counter');
+        try {
+            $probe = <<<'PHP'
+                use GruffPhp\Cli\Dashboard\DashboardCommand;
+                use GruffPhp\Cli\Dashboard\{DashboardPageRenderer, DashboardRequestContext, DashboardScanRunner, DashboardStateFactory};
+                use Symfony\Component\Console\Input\ArrayInput;
+                require 'vendor/autoload.php';
+                $input = new ArrayInput([], (new DashboardCommand())->getDefinition());
+                $context = new DashboardRequestContext($input, $argv[1], $argv[1], 5.0, '127.0.0.1', 8765);
+                $runner = new DashboardScanRunner($argv[2], new DashboardStateFactory(), new DashboardPageRenderer());
+                echo $runner->scanHtml($context, ['paths' => 'src']);
+                fwrite(STDERR, $runner->scanHtml($context, ['project' => $argv[1] . '/missing']));
+                PHP;
+            $process = new Process([PHP_BINARY, '-d', 'disable_functions=' . $function, '-r', $probe, $project, $binary], dirname(__DIR__, 2));
+            $process->mustRun();
+            self::assertStringContainsString($function, $process->getOutput());
+            self::assertStringContainsString('Exit code: 2', $process->getOutput());
+            self::assertStringContainsString('Project root is not an existing directory.', $process->getErrorOutput());
+            self::assertFileDoesNotExist($project . '/scan-count.txt');
+        } finally {
+            unlink($binary);
         }
     }
 

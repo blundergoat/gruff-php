@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace GruffPhp\Results\Diff;
 
+use GruffPhp\Support\Subprocess;
+use Symfony\Component\Process\Exception\ExceptionInterface;
 use Symfony\Component\Process\Process;
 
 /**
@@ -25,7 +27,7 @@ final readonly class GitDiffProvider
      * @param string $patch - A Git diff, or a plain unified patch with package-relative paths. Empty selects no files.
      *
      * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} Changed paths and ranges relative to the selected package.
-     * @throws DiffException When the patch contains an incomplete file or hunk.
+     * @throws DiffException When the patch is malformed or PHP cannot run Git to resolve repository-relative paths.
      */
     public function parseStdinPatch(string $projectRoot, string $patch): array
     {
@@ -38,8 +40,7 @@ final readonly class GitDiffProvider
             return $parsed;
         }
 
-        $gitPrefix = new Process(['git', 'rev-parse', '--show-prefix'], $projectRoot);
-        $gitPrefix->run();
+        $gitPrefix = $this->runGit(['git', 'rev-parse', '--show-prefix'], $projectRoot);
         // Outside a checkout, the paths already describe the scan directory.
         if (!$gitPrefix->isSuccessful()) {
             return $parsed;
@@ -228,13 +229,12 @@ final readonly class GitDiffProvider
      * @param list<string> $arguments - Git subcommand and its options.
      * @param list<string> $questions - Lines to send, each without a newline.
      *
-     * @return list<string> - Answers in the order the lines were sent. Empty when Git fails, as it does for an unreadable file.
+     * @return list<string> - Answers in input order. A nonzero Git exit, for example from an unreadable file, gives no answers.
+     * @throws DiffException - When PHP cannot run the query to completion.
      */
     private function gitAnswers(string $repositoryRoot, array $arguments, array $questions): array
     {
-        $process = new Process(['git', ...$arguments], $repositoryRoot);
-        $process->setInput(implode("\n", $questions) . "\n");
-        $process->run();
+        $process = $this->runGit(['git', ...$arguments], $repositoryRoot, implode("\n", $questions) . "\n");
 
         return $process->isSuccessful() ? (preg_split('/\r?\n/', trim($process->getOutput())) ?: []) : [];
     }
@@ -253,8 +253,7 @@ final readonly class GitDiffProvider
     {
         $this->ensureGitWorkTree($projectRoot);
         $command = $this->diffCommand($mode);
-        $process = new Process($command, $projectRoot);
-        $process->run();
+        $process = $this->runGit($command, $projectRoot);
 
         // If Git rejects the comparison or cannot run it, surface stderr so the user sees the reason;
         // when Git is silent, use a mode-specific fallback.
@@ -329,8 +328,7 @@ final readonly class GitDiffProvider
      */
     private function appendUntrackedFiles(string $projectRoot, array &$changedFiles, array &$changedLines): void
     {
-        $process = new Process(['git', 'ls-files', '--others', '--exclude-standard', '-z'], $projectRoot);
-        $process->run();
+        $process = $this->runGit(['git', 'ls-files', '--others', '--exclude-standard', '-z'], $projectRoot);
 
         // If Git cannot enumerate untracked files, stop rather than return a scope that silently omits new files.
         if (!$process->isSuccessful()) {
@@ -359,11 +357,11 @@ final readonly class GitDiffProvider
      * @param string $projectRoot - Working directory for the repository comparison.
      * @param list<string> $arguments - Git subcommand and options that request NUL-terminated paths.
      * @return list<string> Paths relative to the selected project. An empty list means Git found no matching changes.
+     * @throws DiffException - When Git cannot list the paths needed for the staged comparison.
      */
     private function gitPathList(string $projectRoot, array $arguments): array
     {
-        $process = new Process(['git', ...$arguments], $projectRoot);
-        $process->run();
+        $process = $this->runGit(['git', ...$arguments], $projectRoot);
         // A failed Git command cannot establish a clean staged diff. Return its diagnostic to the CLI.
         if (!$process->isSuccessful()) {
             throw new DiffException(trim($process->getErrorOutput()) ?: 'Unable to list paths for staged diff mode.');
@@ -374,21 +372,39 @@ final readonly class GitDiffProvider
     }
 
     /**
-     * Guards diff mode behind a real git checkout, so running gruff-php analyse --diff outside a
-     * repository fails fast with a clear message instead of a confusing empty or half-broken diff.
+     * Refuses the comparison if Git cannot confirm that the selected directory belongs to a working tree.
      *
-     * @param string $projectRoot - Directory the git probe runs in; must be inside the working tree to inspect.
+     * @param string $projectRoot - Directory to check before asking Git for changes.
      *
      * @return void - Returns normally only when Git reports that the directory is inside a working tree.
+     * @throws DiffException - When the directory is outside a checkout or PHP cannot run Git.
      */
     private function ensureGitWorkTree(string $projectRoot): void
     {
-        $process = new Process(['git', 'rev-parse', '--is-inside-work-tree'], $projectRoot);
-        $process->run();
+        $process = $this->runGit(['git', 'rev-parse', '--is-inside-work-tree'], $projectRoot);
 
 
         if (!$process->isSuccessful() || trim($process->getOutput()) !== 'true') {
             throw new DiffException('Diff mode requires a git working tree.');
+        }
+    }
+
+    /**
+     * A process failure leaves the scope unknown. Both analyse and hook must refuse the comparison, even for a path lookup.
+     *
+     * @param list<string> $command     - Git executable and arguments.
+     * @param string       $projectRoot - Directory Git resolves paths against.
+     * @param string|null  $input       - Batch queries for Git, or null when no input is needed.
+     *
+     * @return Process - Git's response, including ordinary nonzero exits such as a directory outside a checkout.
+     * @throws DiffException - When PHP cannot run the Git command to completion.
+     */
+    private function runGit(array $command, string $projectRoot, ?string $input = null): Process
+    {
+        try {
+            return Subprocess::run($command, $projectRoot, $input);
+        } catch (ExceptionInterface $exception) {
+            throw new DiffException('Git comparison failed. ' . $exception->getMessage(), previous: $exception);
         }
     }
 

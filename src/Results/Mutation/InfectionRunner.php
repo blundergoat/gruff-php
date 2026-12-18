@@ -6,27 +6,27 @@ namespace GruffPhp\Results\Mutation;
 
 use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Support\PathHelper;
+use GruffPhp\Support\Subprocess;
+use Symfony\Component\Process\Exception\ExceptionInterface;
 use Symfony\Component\Process\ExecutableFinder;
-use Symfony\Component\Process\Process;
 
 /**
  * Resolves and launches Infection for mutation analysis, capturing its exit status and output.
  * Explicit paths are checked directly; bare names prefer the project's vendor/bin before PATH.
  *
- * An unresolved executable produces a diagnostic result before any process is started.
+ * A tool diagnostic stops the caller from interpreting a previous report as the result of this run.
  */
 final readonly class InfectionRunner
 {
     /**
-     * Runs Infection once, returning a diagnostic result when its executable cannot be resolved.
-     * Process-launch and wait errors propagate to the caller.
+     * Runs Infection at most once. A failed launch or wait cannot establish whether Infection rewrote the report.
      *
      * @param string $projectRoot - Working directory and base for relative executable and configuration paths.
      * @param string $binary - Infection executable path or command name.
      * @param string|null $configPath - Explicit config; null uses project infection.json5 when present, otherwise Infection's default.
      * @param string|null $testFrameworkOptions - Options forwarded to the test framework; null or blank forwards none.
      *
-     * @return InfectionRunResult - Captured process outcome, or a mutation-tool-error diagnostic when executable resolution fails.
+     * @return InfectionRunResult - Captured process outcome, or a mutation-tool-error diagnostic if Infection cannot be found or run.
      */
     public function runInfection(
         string $projectRoot,
@@ -34,21 +34,15 @@ final readonly class InfectionRunner
         ?string $configPath,
         ?string $testFrameworkOptions = null,
     ): InfectionRunResult {
+        // ExecutableFinder can start a shell when the command is missing from PATH.
+        $reason = Subprocess::unavailableReason();
+        if ($reason !== null) {
+            return $this->toolError($binary, 'Infection run failed. ' . $reason);
+        }
+
         $resolvedBinary = $this->resolveBinary($projectRoot, $binary);
-
-
         if ($resolvedBinary === null) {
-            // No executable means no run; report the failure as a result rather than throwing.
-            return new InfectionRunResult(
-                exitCode:    2,
-                output:      '',
-                errorOutput: '',
-                diagnostic:  new RunDiagnostic(
-                    type:        'mutation-tool-error',
-                    message:     sprintf('Infection executable not found: %s', $binary),
-                    path:        $binary,
-                ),
-            );
+            return $this->toolError($binary, sprintf('Infection executable not found: %s', $binary));
         }
 
         $defaultConfigPath   = 'infection.json5';
@@ -68,15 +62,33 @@ final readonly class InfectionRunner
             $command[] = '--test-framework-options=' . $testFrameworkOptions;
         }
 
-        $process = new Process($command, $projectRoot);
-        $process->setTimeout(null);
-        $process->run();
+        try {
+            $process = Subprocess::run($command, $projectRoot, timeout: null);
+        } catch (ExceptionInterface $exception) {
+            return $this->toolError($binary, 'Infection run failed. ' . $exception->getMessage());
+        }
 
         return new InfectionRunResult(
             // A process that reported no exit code stands in as 2, the same "errored" code used when the binary was missing.
             exitCode:    $process->getExitCode() ?? 2,
             output:      $process->getOutput(),
             errorOutput: $process->getErrorOutput(),
+        );
+    }
+
+    /**
+     * @param string $binary  - Infection command as configured by the caller.
+     * @param string $message - Reason the requested run could not complete.
+     *
+     * @return InfectionRunResult - Failure without usable process output, so mutation analysis stops before reading the report.
+     */
+    private function toolError(string $binary, string $message): InfectionRunResult
+    {
+        return new InfectionRunResult(
+            exitCode:    2,
+            output:      '',
+            errorOutput: '',
+            diagnostic:  new RunDiagnostic(type: 'mutation-tool-error', message: $message, path: $binary),
         );
     }
 

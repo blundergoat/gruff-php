@@ -193,7 +193,7 @@ final class HookCommand extends Command
 
             return Command::INVALID;
         } catch (DiffException $exception) {
-            // An unknown Git ref, an invalid changed range or stdin that holds no patch produces the same changed-region diagnostic as analyse.
+            // A blocked Git command or invalid range leaves the scope unknown. Tell the hook caller why no files were analysed.
             $this->writeJson($output, $this->emptyReport(true, $exception->getMessage(), RunDiagnostic::CHANGED_REGION_TYPE));
 
             return Command::INVALID;

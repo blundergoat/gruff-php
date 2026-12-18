@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Console;
 
 use JsonException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
@@ -14,6 +15,44 @@ use Symfony\Component\Process\Process;
  */
 final class AnalyseCliDiffTest extends CliTestCase
 {
+    /**
+     * A missing Git comparison must refuse the scan even if the requested file exists.
+     *
+     * @param string $function - PHP function disabled for this CLI process.
+     *
+     * @return void - Checks both report formats for a fatal scope error and zero analysed files.
+     * @throws JsonException - If the CLI fails to produce valid JSON.
+     */
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    public function testRestrictedPhpRefusesGitScope(string $function): void
+    {
+        $project = $this->tempDir();
+        try {
+            file_put_contents($project . '/Example.php', "<?php\n");
+            $cli = [PHP_BINARY, '-d', 'disable_functions=' . $function, self::PROJECT_ROOT . '/bin/gruff-php'];
+            foreach (['analyse', 'hook'] as $command) {
+                $process = new Process([...$cli, $command, 'Example.php', '--format=json', '--no-config', '--diff=working-tree'], $project);
+                $process->run();
+                self::assertSame(2, $process->getExitCode(), $command . $process->getErrorOutput());
+                $report = $this->decodeJsonOutput($process);
+                $counts = $this->decodedJsonObjectAt($report, $command === 'hook' ? 'run' : 'summary');
+                self::assertSame(0, $counts['analysedFiles'], $command);
+                self::assertIsArray($report['diagnostics'], $command);
+                self::assertSame(['changed-region'], array_column($report['diagnostics'], 'type'), $command);
+                if ($command === 'hook') {
+                    self::assertSame(['fatal'], array_column($report['diagnostics'], 'severity'), $command);
+                } else {
+                    self::assertSame([true], array_column($report['diagnostics'], 'invalidatesRun'), $command);
+                }
+                self::assertStringContainsString($function, $process->getOutput(), $command);
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
     /**
      * A refused diff cannot resolve baseline entries, append scores or widen discovery.
      * @return void - Asserts the failed scan has no discovered files or history changes.

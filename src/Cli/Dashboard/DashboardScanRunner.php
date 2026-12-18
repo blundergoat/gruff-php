@@ -8,9 +8,10 @@ use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Engine\Source\SourceDiscovery;
 use GruffPhp\Support\PathHelper;
+use GruffPhp\Support\Subprocess;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Process\Exception\ExceptionInterface;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
-use Symfony\Component\Process\Process;
 
 /**
  * Runs scans submitted from the dashboard and returns an HTML report or an error panel.
@@ -58,7 +59,7 @@ final class DashboardScanRunner
      * @param DashboardRequestContext $dashboardRequestContext - Per-run dashboard context: project root, launch dir, and scan timeout.
      * @param array<string, string>   $query                   - Submitted form values; empty input uses the launch defaults.
      *
-     * @return string - Scan HTML with dashboard metadata when output is nonempty; an error panel for an invalid root or empty output.
+     * @return string - Scan HTML with dashboard metadata, or an error panel for an invalid root, blocked scan or empty output.
      */
     public function scanHtml(DashboardRequestContext $dashboardRequestContext, array $query): string
     {
@@ -75,6 +76,12 @@ final class DashboardScanRunner
                 Command::INVALID,
                 0,
             );
+        }
+
+        // Checking whether a cached scan is still valid can start Git before the scan itself runs.
+        $reason = Subprocess::unavailableReason();
+        if ($reason !== null) {
+            return $renderer->errorHtml('The dashboard could not run the scan.', $reason, Command::INVALID, 0);
         }
 
         $paths     = $dashboardScanCommandBuilder->parsePaths($state['paths']);
@@ -103,20 +110,18 @@ final class DashboardScanRunner
             $fingerprint = null;
         }
 
-        $process = new Process($command, $scanRoot);
-        $process->setTimeout($dashboardRequestContext->scanTimeout);
-        $stderr   = '';
-        $exitCode = Command::SUCCESS;
-
-
         try {
-            $process->run();
+            $process  = Subprocess::run($command, $scanRoot, timeout: $dashboardRequestContext->scanTimeout);
             $stderr   = $process->getErrorOutput();
             $exitCode = $process->getExitCode() ?? Command::FAILURE;
         } catch (ProcessTimedOutException $exception) {
-            // When a large project exceeds the chosen timeout, show the failure details rather than waiting for the scan indefinitely.
+            // A scan that reached its time limit may already have produced HTML.
+            $process  = $exception->getProcess();
             $stderr   = $exception->getMessage();
             $exitCode = Command::FAILURE;
+        } catch (ExceptionInterface $exception) {
+            // Keep the server available for the next request and never cache a launch error as a scan result.
+            return $renderer->errorHtml('The dashboard could not run the scan.', $exception->getMessage(), Command::INVALID, 0);
         }
 
         $durationMs = (int) round((microtime(true) - $startedAt) * 1000);

@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace GruffPhp\Engine\Source;
 
 use DomainException;
+use FilesystemIterator;
+use GruffPhp\Engine\Cache\ResultCache;
 use GruffPhp\Support\PathHelper;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
+use UnexpectedValueException;
 
 /**
  * Selects PHP and text files for analysis using Git's file list or a filesystem walk.
@@ -210,7 +213,7 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Filters directories before descending into them so an excluded tree produces a single ignore record.
+     * Prunes excluded trees before descent. The project's own result cache can appear between otherwise identical scans.
      *
      * @param string            $directory - Existing directory whose tree is recursively scanned.
      * @param bool $shouldIncludeIgnored - Bypass built-in exclusions except VCS internals; config ignores still apply.
@@ -240,7 +243,14 @@ final readonly class SourceDiscovery
                     return true;
                 }
 
-                // Report every configured exclusion and each skipped directory.
+                // Explicit operands were handled by collectPath(). Here the cache is a side effect of a previous scan.
+                if ($displayPath === ResultCache::DIRECTORY
+                    && $decision->source === PathIgnoreResolver::SOURCE_DEFAULT
+                    && $this->containsOnlyCacheEntries($path)) {
+                    return false;
+                }
+
+                // Report configured exclusions and other skipped directories.
                 // For minified files, report only types Gruff would otherwise scan.
                 if ($decision->source === PathIgnoreResolver::SOURCE_CONFIG || $isDir || $this->isListedMinifiedFile($decision, $path)) {
                     $ignoredDetails[] = IgnoredPath::from($displayPath, $decision);
@@ -264,6 +274,47 @@ final readonly class SourceDiscovery
                 yield $file;
             }
         }
+    }
+
+    /**
+     * A filesystem walk reports one row per skipped directory. Keep that row if the directory holds anything besides Gruff's own files.
+     *
+     * @param string $directory - Absolute path of the project root's result cache.
+     *
+     * @return bool - True only when every name is a cache entry and the directory can be checked without following a link.
+     */
+    private function containsOnlyCacheEntries(string $directory): bool
+    {
+        if (is_link($directory)) {
+            return false;
+        }
+
+        try {
+            $entries = new FilesystemIterator($directory);
+        } catch (UnexpectedValueException) {
+            // If the cache disappeared or became unreadable, keep the directory in the skip report.
+            return false;
+        }
+
+        while ($entries->valid()) {
+            if (!$this->isResultCacheEntry($entries->getFilename())) {
+                return false;
+            }
+            $entries->next();
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string $name - Filename directly under the project result cache.
+     *
+     * @return bool - Whether ResultCache uses this name for eviction or per-file findings.
+     */
+    private function isResultCacheEntry(string $name): bool
+    {
+        // AnalysisFingerprint supplies exactly 64 lowercase hex digits before the JSON suffix.
+        return $name === '.eviction.lock' || preg_match('/^[a-f0-9]{64}\.json$/D', $name) === 1;
     }
 
     /**
@@ -608,6 +659,13 @@ final readonly class SourceDiscovery
         }
 
         if ($decision->ignored) {
+            // Git lists individual files. Keep configured exclusions, nested caches and unrelated files visible in the skip report.
+            if ($decision->source === PathIgnoreResolver::SOURCE_DEFAULT
+                && dirname($relativeDisplayPath) === ResultCache::DIRECTORY
+                && $this->isResultCacheEntry(basename($relativeDisplayPath))) {
+                return;
+            }
+
             $ignoredDisplayPath = $decision->source === PathIgnoreResolver::SOURCE_CONFIG
                 ? $this->configuredIgnoredDisplayPath($absolutePath, $configuredIgnorePatterns)
                 : $relativeDisplayPath;
