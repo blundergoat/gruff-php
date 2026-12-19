@@ -22,7 +22,7 @@ use Closure;
 use GruffPhp\Engine\Source\SourceDiscoveryResult;
 
 /**
- * Discovers and analyses sources for `gruff-php analyse`, returning findings and run metadata.
+ * Runs source discovery, parsing and rules for the analyse and hook commands.
  *
  * Releases parsed units as it goes when the enabled rules and requested scope support streaming.
  * Uses batch analysis for reviews, changed regions, narrow project-rule scopes, or rules that need all units.
@@ -45,26 +45,27 @@ final class AnalysisPipeline
      * Stores the rule registry, the project-context resolver used by the legacy pipeline, and the streaming scan's worker runner.
      *
      * @param RuleRegistry         $registry        - Registry used to execute enabled rules.
-     * @param ProjectContextLoader $closure         - Supplies the review context. The loader receives a null diff if the comparison failed.
+     * @param ProjectContextLoader $closure         - Loads additional units when project rules need context beyond the scan.
      * @param FileScanWorkers      $fileScanWorkers - Runs the per-file part of a streaming scan, in this process or in forked workers.
+     * @param list<string>|null    $changedFiles    - Null allows all eligible files. An empty list selects none.
      */
     public function __construct(
         private readonly RuleRegistry    $registry,
         Closure                          $closure,
         private readonly FileScanWorkers $fileScanWorkers = new FileScanWorkers(),
+        private readonly ?array $changedFiles = null,
     ) {
         $this->projectContextUnitsResolver = $closure;
     }
 
     /**
-     * Entry point AnalyseCommand calls once per gruff-php analyse: it routes the request to the
-     * streaming or legacy pipeline and hands back the findings and timings the run then reports.
+     * Chooses streaming or batch analysis and returns the findings and timings for the report.
      *
      * @param string                  $projectRoot        - Project root used for discovery and parsing.
      * @param AnalyseCommandOptions   $options            - Effective CLI analysis options.
      * @param AnalysisConfig          $config             - Effective rule and path configuration.
      * @param RuleContext             $ruleContext        - Context passed to each enabled rule.
-     * @param DiffResult|null         $reviewDiff         - Inactive for plain scans; null after a failed review diff lookup.
+     * @param DiffResult|null         $reviewDiff         - An active diff keeps units in memory. Null on lookup failure or when hook omits it.
      * @param list<string>|null       $analysisPaths      - Paths to analyse; null skips discovery and rule execution.
      * @param int                     $discoverStart      - Monotonic start timestamp for discovery timing.
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing observer; null when this run isn't collecting timings.
@@ -120,13 +121,13 @@ final class AnalysisPipeline
     }
 
     /**
-     * Routes one run to the streaming or legacy pipeline and returns its raw findings, before any configured sensitive exclusion has been applied.
+     * Returns raw findings from streaming or batch analysis before applying sensitive exclusions.
      *
      * @param string                  $projectRoot        - Project root used for discovery and parsing.
      * @param AnalyseCommandOptions   $options            - Effective CLI analysis options.
      * @param AnalysisConfig          $config             - Effective rule and path configuration.
      * @param RuleContext             $ruleContext        - Context passed to each enabled rule.
-     * @param DiffResult|null         $reviewDiff         - Inactive for plain scans; null after a failed review diff lookup.
+     * @param DiffResult|null         $reviewDiff         - An active diff keeps units in memory. Null on lookup failure or when hook omits it.
      * @param list<string>|null       $analysisPaths      - Paths to analyse; null skips discovery and rule execution.
      * @param int                     $discoverStart      - Monotonic start timestamp for discovery timing.
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing observer; null when this run isn't collecting timings.
@@ -196,7 +197,7 @@ final class AnalysisPipeline
      *
      * @param string                $projectRoot - Project root requested paths resolve against.
      * @param AnalyseCommandOptions $options     - CLI options; changed-region and diff modes force the legacy path.
-     * @param DiffResult|null       $reviewDiff  - Inactive for plain scans; null after a failed review diff lookup.
+     * @param DiffResult|null       $reviewDiff  - An active diff keeps units in memory. Null on lookup failure or when hook omits it.
      * @param RuleContext           $ruleContext - Context whose enabled rules must all tolerate per-unit release.
      *
      * @return bool - True when review, scope, and enabled-rule constraints permit streaming.
@@ -251,7 +252,7 @@ final class AnalysisPipeline
         int                   $discoverStart,
         ?RuleRunnerObserver   $ruleRunnerObserver,
     ): array {
-        $discovery = (new AnalysisSourceLoader())->discover(
+        $discovery = (new AnalysisSourceLoader(changedFiles: $this->changedFiles))->discover(
             $projectRoot,
             $analysisPaths,
             $options->shouldIncludeIgnored,
@@ -297,13 +298,14 @@ final class AnalysisPipeline
 
     /**
      * Loads requested sources and any wider project context for runs that cannot stream.
+     * When discovery leaves no units to analyse, skip loading the rest of the project.
      * Analyses them together, then limits project-rule findings to the requested files.
      *
      * @param string                  $projectRoot        - Root for discovery and parsing of the requested paths.
      * @param AnalyseCommandOptions   $options            - CLI options forwarded to discovery and the context resolver.
      * @param AnalysisConfig          $config             - Effective config supplying ignore patterns and rule selection.
      * @param RuleContext             $ruleContext        - Context the whole-project analysis pass runs against.
-     * @param DiffResult|null         $reviewDiff         - Diff metadata for the context resolver; null after a failed review lookup.
+     * @param DiffResult|null         $reviewDiff         - Diff for the context loader, or null when the hook omits it.
      * @param list<string>            $analysisPaths      - Project-relative paths to load and parse; never null here.
      * @param int                     $discoverStart      - Monotonic hrtime start for the discover-and-parse span.
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing sink; null when this run isn't collecting per-rule timings.
@@ -326,7 +328,7 @@ final class AnalysisPipeline
         int                   $discoverStart,
         ?RuleRunnerObserver   $ruleRunnerObserver,
     ): array {
-        $sources = (new AnalysisSourceLoader($this->registry))->load(
+        $sources = (new AnalysisSourceLoader($this->registry, $this->changedFiles))->load(
             $projectRoot,
             $analysisPaths,
             $options->shouldIncludeIgnored,
@@ -334,7 +336,7 @@ final class AnalysisPipeline
             $config->deepScanBudget(),
         );
         $discoverParseNs     = hrtime(true) - $discoverStart;
-        $projectContextUnits = ($this->projectContextUnitsResolver)(
+        $projectContextUnits = $sources->analysisUnits === [] ? [] : ($this->projectContextUnitsResolver)(
             $projectRoot,
             $options,
             $config,

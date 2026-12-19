@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace GruffPhp\Engine\Source;
 
 use RuntimeException;
-use Symfony\Component\Process\Process;
+use GruffPhp\Support\Subprocess;
 
 /**
  * Runs the Git queries shared by source discovery and check-ignore.
- * When PHP disables functions Symfony Process needs, a temporary file lets the scan keep using Git's ignore rules.
+ * If PHP cannot use Symfony Process pipes, Git can write its output to a temporary file.
+ * Both routes need PHP to start and monitor Git. Failure to do so stops discovery.
  */
 final class GitFileQuery
 {
@@ -17,7 +18,8 @@ final class GitFileQuery
     private const TIMEOUT_SECONDS = 60;
 
     /**
-     * An empty string means Git ran successfully and printed nothing.
+     * Runs a Git discovery query, preserving the exact output for the caller.
+     * An empty string is a successful query with no matches. Only a failed Git exit returns null.
      *
      * @param string       $projectRoot - Directory in which Git resolves the requested paths.
      * @param list<string> $arguments   - Git subcommand and arguments, passed without a shell.
@@ -28,10 +30,10 @@ final class GitFileQuery
     public static function run(string $projectRoot, array $arguments): ?string
     {
         $command = ['git', ...$arguments];
-        if (function_exists('stream_select') && function_exists('stream_set_blocking') && function_exists('proc_close')) {
-            $process = new Process($command, $projectRoot);
+        if (Subprocess::unavailableReason() === null) {
+            $process = Subprocess::run($command, $projectRoot);
 
-            return $process->run() === 0 ? $process->getOutput() : null;
+            return $process->isSuccessful() ? $process->getOutput() : null;
         }
 
         foreach (['proc_open', 'proc_get_status', 'proc_terminate', 'tmpfile'] as $function) {

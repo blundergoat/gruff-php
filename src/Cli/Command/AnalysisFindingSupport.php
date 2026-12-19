@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace GruffPhp\Cli\Command;
 
+use GruffPhp\Results\Diff\DiffException;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Support\PathHelper;
 
 /**
- * Stateless helpers that tidy findings and paths after a scan, before the user ever sees them.
- *
- * Changed-code and branch-review flows use them to scope findings and show short project-relative paths.
- * Methods never mutate their inputs; filesystem lookups only resolve the paths users supplied.
+ * Matches requested paths and findings to the files in a changed-code or branch review.
+ * Both analyse and hook use the same project-relative paths for explicit line ranges.
  */
 final readonly class AnalysisFindingSupport
 {
@@ -168,15 +167,15 @@ final readonly class AnalysisFindingSupport
         $normalised = [];
 
         foreach ($paths as $path) {
-            $candidate = PathHelper::normalizeSeparators($path);
-            if ($candidate === '') {
+            $candidate = str_replace('\\', '/', $path);
+            // A whitespace-only operand is blank, but spaces at the edges of a real filename identify a different file.
+            if (trim($candidate) === '') {
                 continue;
             }
 
             // An absolute path such as /home/me/proj/src must be rebased against the project root first.
             if (PathHelper::isAbsolute($candidate)) {
                 $candidate = rtrim(PathHelper::canonical($candidate), '/');
-                // An absolute path without the project-root prefix is omitted from this scoped set.
                 if ($candidate === $root) {
                     $candidate = '.';
                 } elseif (str_starts_with($candidate, $root . '/')) {
@@ -190,7 +189,7 @@ final readonly class AnalysisFindingSupport
                 $candidate = substr($candidate, 2);
             }
 
-            $candidate                                        = rtrim($candidate, '/');
+            $candidate = rtrim($candidate, '/');
             $normalised[$candidate === '' ? '.' : $candidate] = $candidate === '' ? '.' : $candidate;
         }
 
@@ -198,6 +197,33 @@ final readonly class AnalysisFindingSupport
         sort($paths, SORT_STRING);
 
         return $paths;
+    }
+
+    /**
+     * Explicit ranges must name the same project-relative files as discovery and the JSON report.
+     *
+     * @param string $projectRoot - Root that owns the changed files.
+     * @param list<string> $paths - File operands supplied with the line ranges.
+     *
+     * @return non-empty-list<string> - Unique range keys for both commands.
+     * @throws DiffException - When no operand remains or a path cannot be represented in the project.
+     */
+    public function explicitRangePaths(string $projectRoot, array $paths): array
+    {
+        $files = $this->normaliseRequestedPaths($projectRoot, $paths);
+        if ($files === []) {
+            throw new DiffException('--changed-ranges requires at least one file path.');
+        }
+        foreach ($files as $index => $file) {
+            $relative = PathHelper::relativeToRoot($projectRoot . '/' . $file, $projectRoot);
+            // A leading drive prefix is invalid in a relative machine path even on POSIX.
+            if ($relative === null || preg_match('/^[A-Za-z]:/', $relative) === 1) {
+                throw new DiffException('--changed-ranges requires project-relative file paths.');
+            }
+            $files[$index] = $relative;
+        }
+
+        return array_values(array_unique($files));
     }
 
     /**
@@ -211,7 +237,7 @@ final readonly class AnalysisFindingSupport
      */
     public function matchesRequestedPath(string $changedFile, array $requestedPaths): bool
     {
-        $changedFile = PathHelper::normalizeSeparators($changedFile);
+        $changedFile = str_replace('\\', '/', $changedFile);
 
         foreach ($requestedPaths as $requestedPath) {
             // A `.` request means the whole project, so any changed file counts as in scope.

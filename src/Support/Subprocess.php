@@ -15,11 +15,19 @@ use Symfony\Component\Process\Process;
 final class Subprocess
 {
     /**
+     * Checks the PHP functions needed to launch and monitor a child before it can change any files.
+     *
+     * @param bool $timed - Timed runs also require proc_terminate outside Windows.
+     *
      * @return string|null - Names the first missing function, or null when all required functions are available.
      */
-    public static function unavailableReason(): ?string
+    public static function unavailableReason(bool $timed = true): ?string
     {
-        foreach (['proc_open', 'proc_get_status', 'proc_close', 'stream_select', 'stream_set_blocking'] as $function) {
+        $required = ['proc_open', 'proc_get_status', 'proc_close', 'stream_select', 'stream_set_blocking'];
+        if ($timed && PHP_OS_FAMILY !== 'Windows') {
+            $required[] = 'proc_terminate';
+        }
+        foreach ($required as $function) {
             if (!function_exists($function)) {
                 return sprintf('Enable the PHP function %s() to run this command.', $function);
             }
@@ -29,6 +37,8 @@ final class Subprocess
     }
 
     /**
+     * Runs a command with separate output and error streams after checking that PHP can manage the process.
+     *
      * @param list<string> $command   - Executable and arguments passed directly to the child.
      * @param string|null  $directory - Working directory, or null to inherit the current directory.
      * @param string|null  $input     - Data to send on stdin, or null for no input.
@@ -39,7 +49,7 @@ final class Subprocess
      */
     public static function run(array $command, ?string $directory = null, ?string $input = null, ?float $timeout = 60.0): Process
     {
-        $reason = self::unavailableReason();
+        $reason = self::unavailableReason($timeout !== null);
         if ($reason !== null) {
             throw new RuntimeException($reason);
         }

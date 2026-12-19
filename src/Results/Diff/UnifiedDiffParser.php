@@ -8,7 +8,7 @@ namespace GruffPhp\Results\Diff;
  * Parses unified diff text into changed paths and new-side line ranges for diff-scoped analysis.
  *
  * Text headers, renames, copies, empty additions and permission-only changes register paths. Added lines and deletion anchors supply ranges.
- * Whole-file deletions keep the old path with an empty range list.
+ * Whole-file deletions keep the old path with no ranges unless the caller requests destinations only.
  *
  * With `--diff=-`, incomplete hunks and unfinished file sections are refused before they can select the wrong lines.
  *
@@ -18,7 +18,7 @@ final readonly class UnifiedDiffParser
 {
     /**
      * Collects changed paths and new-side ranges from unified diff text.
-     * Additions and delete-only hunk anchors contribute ranges; whole-file deletions keep an empty range list.
+     * A hunk that only removes lines still has an anchor in the surviving file. A deleted file has no new lines to anchor.
      *
      * @param string $diff - Unified diff text; file and rename headers can register paths without hunks.
      * @param bool $destinationsOnly - Omit removed paths when matching the patch to files still on disk.
@@ -119,7 +119,7 @@ final readonly class UnifiedDiffParser
      *
      * @return void - An empty pipe is a clean diff. Non-empty input must describe a complete change in every file section.
      *
-     * @throws DiffException - When the pipe contains an incomplete file section, inconsistent hunk lines, or non-empty text with no change.
+     * @throws DiffException - When the patch contains unsafe paths, incomplete sections, inconsistent hunks or non-blank text with no change.
      */
     public function assertStdinPatch(string $diff): void
     {
@@ -214,6 +214,11 @@ final readonly class UnifiedDiffParser
         }
         if ($state['hasGitHeader']) {
             $this->validateStdinGitMetadataLine($line, $state);
+            return;
+        }
+        // A rename or copy outside a Git section would introduce an unvalidated destination.
+        if (preg_match('/^(?:rename|copy) (?:to|from) /', $line) === 1) {
+            throw $this->invalidPatch();
         }
     }
 
@@ -276,7 +281,7 @@ final readonly class UnifiedDiffParser
     }
 
     /**
-     * Reports whether a Git `index` header promises changed content (distinct nonzero blob IDs or a truncated `index` line).
+     * Checks whether a Git index line still requires a hunk or binary marker.
      *
      * @param string $line - Non-hunk header line inside a Git file section.
      *
@@ -286,7 +291,14 @@ final readonly class UnifiedDiffParser
     {
         // Complete index lines carry `<old>..<new>` hex blob prefixes and an optional octal file mode.
         if (preg_match('/^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]+)?$/', $line, $blobs) === 1) {
-            return $blobs[1] !== $blobs[2] && trim($blobs[1], '0') !== '' && trim($blobs[2], '0') !== '';
+            if (trim($blobs[1], '0') === '' || trim($blobs[2], '0') === '') {
+                // An all-zero ID marks the absent side. Only an empty blob on the other side needs no content marker.
+                $existingBlobId = trim($blobs[1], '0') === '' ? $blobs[2] : $blobs[1];
+
+                return !str_starts_with(hash('sha1', "blob 0\0"), $existingBlobId) && !str_starts_with(hash('sha256', "blob 0\0"), $existingBlobId);
+            }
+
+            return $blobs[1] !== $blobs[2];
         }
 
         // Partial index lines truncated mid-range also fail closed until a content diff or binary marker finishes the section.
@@ -327,11 +339,11 @@ final readonly class UnifiedDiffParser
             $this->assertSafeStdinHeaderPath($tokens[1], 'b/');
             return;
         }
-        // Unquoted space-bearing rename/copy headers split cleanly on the last ` b/` separator so both endpoints are checked.
-        $destSplit = strrpos($tail, ' b/');
-        if ($destSplit !== false) {
-            $this->assertSafeStdinHeaderPath(substr($tail, 0, $destSplit), 'a/');
-            $this->assertSafeStdinHeaderPath(substr($tail, $destSplit + 1), 'b/');
+        // A destination can itself contain " b/". Rename and copy metadata supply the exact names separately.
+        $destinationSeparator = strpos($tail, ' b/');
+        if ($destinationSeparator !== false) {
+            $this->assertSafeStdinHeaderPath(substr($tail, 0, $destinationSeparator), 'a/');
+            $this->assertSafeStdinHeaderPath(substr($tail, $destinationSeparator + 1), 'b/');
         }
     }
 
@@ -391,18 +403,16 @@ final readonly class UnifiedDiffParser
      */
     private function assertSafeStdinHeaderPath(string $rawPath, string $stripPrefix = ''): void
     {
-        $decoded = $this->normaliseHeaderPath(trim($rawPath));
-        if ($decoded === '/dev/null') {
+        $decoded = $this->normaliseHeaderPath($rawPath, $stripPrefix);
+        // Check the marker before stripping a Git prefix too. Otherwise `b//dev/null` could pass as a deletion.
+        if ($decoded === '/dev/null' && $this->normaliseHeaderPath($rawPath) === '/dev/null') {
             return;
         }
-        if ($stripPrefix !== '' && str_starts_with($decoded, $stripPrefix)) {
-            $decoded = substr($decoded, strlen($stripPrefix));
-        }
-        $normalized = rtrim(str_replace('\\', '/', $decoded), '/');
+        $normalized = rtrim($decoded, '/');
         $segments = explode('/', $normalized);
         $hasDrive = strlen($normalized) >= 2 && ctype_alpha($normalized[0]) && $normalized[1] === ':';
         // Reject paths that escape the project root so unreadable scopes fail closed instead of scanning zero files.
-        if ($normalized === '' || $normalized === '.' || strpbrk($normalized, "\0\r\n") !== false
+        if (str_contains($decoded, '\\') || $normalized === '' || $normalized === '.' || strpbrk($normalized, "\0\r\n") !== false
             || str_starts_with($normalized, '/') || $hasDrive || in_array('..', $segments, true)) {
             throw new DiffException(sprintf('Stdin patch contains a path outside the project: %s', $decoded));
         }
@@ -745,16 +755,10 @@ final readonly class UnifiedDiffParser
      */
     private function parseNewFilePath(string $line): ?string
     {
-        $rawPath = $this->normaliseHeaderPath(substr($line, 4));
+        $rawPath = $this->normaliseHeaderPath(substr($line, 4), 'b/');
 
-        // A `/dev/null` destination means the file was deleted, so there is no current path to attach lines to.
         if ($rawPath === '/dev/null') {
             return null;
-        }
-
-
-        if (str_starts_with($rawPath, 'b/')) {
-            return substr($rawPath, 2);
         }
 
         return $rawPath;
@@ -770,43 +774,43 @@ final readonly class UnifiedDiffParser
      */
     private function parseOldFilePath(string $line): ?string
     {
-        $rawPath = $this->normaliseHeaderPath(substr($line, 4));
+        $rawPath = $this->normaliseHeaderPath(substr($line, 4), 'a/');
 
-        // A `/dev/null` source means the file is brand new, so there is no previous path to remember.
         if ($rawPath === '/dev/null') {
             return null;
-        }
-
-
-        if (str_starts_with($rawPath, 'a/')) {
-            return substr($rawPath, 2);
         }
 
         return $rawPath;
     }
 
     /**
-     * Cleans up the raw path slice from a diff header so the rest of the parser gets a plain path: it
-     * decodes git's C-quoted form (used for non-ASCII names under `core.quotePath`) and strips any
-     * trailing tab-separated metadata some patch tools append. Each file-path header parser here uses it.
+     * Decodes a Git or unified patch path for matching against discovery.
+     * Strip tab-separated metadata before decoding so an escaped tab inside a quoted filename survives.
      *
      * @param string $rawPath - Path slice from a diff header, still possibly C-quoted or tab-suffixed.
+     * @param string $stripPrefix - Optional Git prefix to remove after decoding.
      *
-     * @return string - Header path with tab metadata removed and surrounding C-quotes decoded; prefixes and absolute paths remain.
+     * @return string - Decoded path without leading dot segments or a timestamp.
      */
-    private function normaliseHeaderPath(string $rawPath): string
+    private function normaliseHeaderPath(string $rawPath, string $stripPrefix = ''): string
     {
         $tabIndex = strpos($rawPath, "\t");
 
-        // Some patch formats append `\t<metadata>` after the path; cut at the tab so it never leaks into the filename.
         if ($tabIndex !== false) {
             $rawPath = substr($rawPath, 0, $tabIndex);
         }
 
-        // A double-quoted path is git's escaped form for awkward characters; unwrap it and decode the `\`
-        // escapes so the user sees the real filename rather than `\303\251`-style byte sequences.
+        // Git can quote a non-ASCII name using octal bytes, for example `\303\251` for é.
         if (strlen($rawPath) >= 2 && $rawPath[0] === '"' && $rawPath[strlen($rawPath) - 1] === '"') {
-            return stripcslashes(substr($rawPath, 1, -1));
+            $rawPath = stripcslashes(substr($rawPath, 1, -1));
+        }
+
+        if ($stripPrefix !== '' && str_starts_with($rawPath, $stripPrefix)) {
+            $rawPath = substr($rawPath, strlen($stripPrefix));
+        }
+        // Discovery and line filtering share project-relative keys, including for plain unified patches.
+        while (str_starts_with($rawPath, './')) {
+            $rawPath = substr($rawPath, 2);
         }
 
         return $rawPath;

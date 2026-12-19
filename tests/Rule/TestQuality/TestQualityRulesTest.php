@@ -98,6 +98,30 @@ final class ReflectionAccessTest extends TestCase
         $flag && ($property = new \ReflectionProperty(Order::class, 'total'));
         $property->getValue(new Order());
     }
+    public function testShorthand(bool $flag): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        $flag ?: ($property = new \ReflectionProperty(Order::class, 'total'));
+        $property->getValue(new Order());
+    }
+    public function testCatch(): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        try { work(); } catch (\Exception $e) { $property = new \ReflectionProperty(Order::class, 'total'); }
+        $property->getValue(new Order());
+    }
+    public function testFinally(): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        try { work(); } catch (\Exception $e) {} finally { $property = new \ReflectionProperty(Order::class, 'total'); }
+        $property->getValue(new Order());
+    }
+    public function testSwitch(int $mode): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        switch ($mode) { case 1: $property = new \ReflectionProperty(Order::class, 'total'); break; }
+        $property->getValue(new Order());
+    }
     public function testOptionalTarget(mixed $fallback, mixed $order): void
     {
         $fallback ?? ($order = new Order());
@@ -399,6 +423,7 @@ PHP;
     /**
      * Reading class metadata or a known public property, including a promoted one, should leave the test unreported.
      * A write or a possible read of a non-public property still warrants a warning.
+     * A catch can leave the private reflector in place. An unconditional assignment in finally replaces it on every continuing path.
      *
      * @return void - Checks which receiver bindings can still reach a reflected member.
      */
@@ -416,7 +441,8 @@ PHP;
             self::assertSame([
                 'ReflectionAccessTest::testProtectedRead()', 'ReflectionAccessTest::testPrivateRead()',
                 'ReflectionAccessTest::testPublicWrite()', 'ReflectionAccessTest::testUnknownTarget()', 'ReflectionAccessTest::testMixedVisibility()',
-                'ReflectionAccessTest::testShortCircuitOverwrite()', 'ReflectionAccessTest::testOptionalTarget()',
+                'ReflectionAccessTest::testShortCircuitOverwrite()', 'ReflectionAccessTest::testShorthand()',
+                'ReflectionAccessTest::testCatch()', 'ReflectionAccessTest::testSwitch()', 'ReflectionAccessTest::testOptionalTarget()',
                 'ReflectionAccessTest::testPropertyValue()', 'ReflectionAccessTest::testLoopedProperties()',
                 'ReflectionAccessTest::testIndexedMethod()', 'ReflectionAccessTest::testOptionalAndClosureOverwrite()',
                 'ReflectionAccessTest::testChain()', 'ReflectionAccessTest::testCondition()', 'ReflectionAccessTest::testEmptyFirstArm()',

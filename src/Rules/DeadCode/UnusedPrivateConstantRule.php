@@ -25,7 +25,7 @@ use PhpParser\Node\Stmt\Trait_;
  * Reports private constants with no known reads in a class, trait or enum.
  * Within a file, the rule follows nested trait imports. A computed constant name or unresolved import can hide a read, so it skips that declaration.
  *
- * A consumer in another scanned file can clear a trait warning with a read such as `self::LIMIT`.
+ * A consumer in another scanned file can clear a trait warning with a read such as `self::LIMIT` or `$this::LIMIT`.
  * A read like `$other::LIMIT` can prevent a local warning, but the variable alone cannot establish a cross-file reference.
  */
 final class UnusedPrivateConstantRule implements RuleInterface
@@ -306,7 +306,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
      *
      * @param Class_|Trait_|Enum_ $classLike         - Declaration whose constant fetches are checked.
      * @param string|null         $ownClassName      - Name for explicit own-class fetches, or null for an anonymous class.
-     * @param bool                $requireKnownOwner - A variable class name alone cannot prove a cross-file read.
+     * @param bool                $requireKnownOwner - For cross-file matches, accept named owners and `$this` but skip other variables.
      *
      * @return array{referencedNames: array<string, true>, hasDynamicReference: bool} - Own-class names; true when a dynamic name blocks findings.
      */
@@ -323,7 +323,8 @@ final class UnusedPrivateConstantRule implements RuleInterface
                 continue;
             }
             // Only a fetch that can target this same class counts as an in-scope read.
-            if (($requireKnownOwner && !$node->class instanceof Node\Name) || !$this->refersToOwnClass($node->class, $ownClassName)) {
+            $isThis = $node->class instanceof Expr\Variable && $node->class->name === 'this';
+            if (($requireKnownOwner && !$isThis && !$node->class instanceof Node\Name) || !$this->refersToOwnClass($node->class, $ownClassName)) {
                 continue;
             }
 

@@ -215,11 +215,10 @@ final class ReportCommand extends Command
             return Command::INVALID;
         }
 
-        $profileIncludeError = $this->profileIncludeUsageError($input);
-        // Catching an incoherent `--profile`/`--include-rule` pair here keeps the init prompt from firing (and
-        // possibly writing config) for a run the forwarded analyse would refuse anyway.
-        if ($profileIncludeError !== null) {
-            $output->writeln(sprintf('<error>%s</error>', $profileIncludeError));
+        // Avoid offering to write config for a selection that analyse would reject.
+        $profileSelectionError = $this->profileSelectionError($input);
+        if ($profileSelectionError !== null) {
+            $output->writeln(sprintf('<error>%s</error>', $profileSelectionError));
 
             return Command::INVALID;
         }
@@ -601,15 +600,14 @@ final class ReportCommand extends Command
     }
 
     /**
-     * Rejects `--profile security` paired with an `--include-rule` that names a rule outside that
-     * profile, so the mismatch fails as a clear usage error here instead of surfacing later from the
-     * spawned analyse. Runs after id validation so every requested id is known to the registry.
+     * Checks the validated rule IDs against the profile before report forwards them to analyse.
+     * Rejects includes outside the scored pillars and exclusions that leave no rules enabled.
      *
      * @param InputInterface $input - Console input for the report command.
      *
-     * @return string|null - Usage error for the first out-of-profile include; null when the profile and includes agree, so the run proceeds.
+     * @return string|null - First conflict with the profile, or null when the selection is allowed.
      */
-    private function profileIncludeUsageError(InputInterface $input): ?string
+    private function profileSelectionError(InputInterface $input): ?string
     {
         $profile             = $this->optionalStringOption($input, 'profile') ?? 'default';
         $profileScorePillars = AnalyseCommandOptions::scorePillarsForProfile($profile);
@@ -618,12 +616,11 @@ final class ReportCommand extends Command
             return null;
         }
 
-        return AnalyseCommandSetupBuilder::outOfProfileIncludeError(
-            RuleRegistry::defaults(),
-            $profile,
-            $profileScorePillars,
-            $this->ruleIdListOption($input, 'include-rule'),
-        );
+        $registry = RuleRegistry::defaults();
+        $includes = $this->ruleIdListOption($input, 'include-rule');
+
+        return AnalyseCommandSetupBuilder::outOfProfileIncludeError($registry, $profile, $profileScorePillars, $includes)
+            ?? AnalyseCommandSetupBuilder::emptyProfileError($registry, $profileScorePillars, $includes, $this->ruleIdListOption($input, 'exclude-rule'));
     }
 
     /**

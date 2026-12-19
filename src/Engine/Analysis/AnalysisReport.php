@@ -765,7 +765,7 @@ final readonly class AnalysisReport
      *
      * @param list<string> $paths - Requested paths as the caller passed them.
      *
-     * @return list<string> - Unique project-relative POSIX paths in first-seen order, without any that lie outside the root.
+     * @return list<string> - Unique project-relative POSIX paths in first-seen order. Omits paths the report cannot represent.
      */
     private function machineInputs(array $paths): array
     {
@@ -803,14 +803,27 @@ final readonly class AnalysisReport
     }
 
     /**
-     * Attempts to express one native path relative to the canonical run root.
+     * Preserves project-relative filenames from discovery and resolves other inputs against the run root.
      *
      * @param string $path - Native absolute or root-relative path to normalize.
      *
-     * @return string|null - Project-relative POSIX path, or null when the path lies outside the root.
+     * @return string|null - Project-relative POSIX path, or null for an external path, a drive prefix or an ambiguous backslash.
      */
     private function machineRelativePath(string $path): ?string
     {
+        // A real POSIX backslash cannot be published as the separator of a different input.
+        if (DIRECTORY_SEPARATOR === '/' && str_contains($path, '\\')) {
+            $native = str_starts_with($path, '/') ? $path : $this->machineContext['projectRoot'] . '/' . $path;
+            if (file_exists($native)) {
+                return null;
+            }
+        }
+        // Discovery and Git already supply project-relative names. Resolving them again can trim spaces or follow a changed link.
+        if ($path !== '' && !str_contains($path, '\\') && !str_starts_with($path, '/')
+            && !str_contains($path, '//') && !str_ends_with($path, '/') && !array_intersect(explode('/', $path), ['.', '..'])) {
+            // Drive prefixes are invalid even on platforms where the colon is a legal filename character.
+            return preg_match('/^[A-Za-z]:/', $path) === 1 ? null : $path;
+        }
         $root     = PathHelper::canonical($this->machineContext['projectRoot']);
         $absolute = PathHelper::resolveAgainst($root, $path);
 

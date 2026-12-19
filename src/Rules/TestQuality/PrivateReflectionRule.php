@@ -23,8 +23,9 @@ use PhpParser\Node\Stmt;
 /**
  * Flags reflection that reads or writes state, invokes members, opens members with setAccessible(true), or bypasses constructors in tests.
  * A literal property read is safe when the test file declares the property public on the known target class.
- * Keep warnings for writes, unknown targets and any branch that could read a non-public member.
- * Emits at most one warning per test scope, at high confidence.
+ * Writes, unknown targets and possible reads of non-public members still trigger a warning.
+ *
+ * Reports the first such access per test scope with high confidence.
  */
 final readonly class PrivateReflectionRule implements RuleInterface
 {
@@ -178,7 +179,16 @@ final readonly class PrivateReflectionRule implements RuleInterface
      */
     private function scanChildren(Node $node, array &$locals, array $classes): ?Node
     {
+        if ($node instanceof Stmt\TryCatch) {
+            return $this->scanTryCatch($node, $locals, $classes);
+        }
+
+        if ($node instanceof Stmt\Switch_) {
+            return $this->scanSwitch($node, $locals, $classes);
+        }
+
         $exits = [];
+        $exhaustive = ($node instanceof Stmt\If_ && $node->else !== null) || ($node instanceof Expr\Ternary && $node->if !== null);
         foreach ($this->childGroups($node) as $field => $children) {
             $branch = $locals;
             // Inside a foreach body, the loop variable may hold a reflected property or method from the collection.
@@ -197,13 +207,92 @@ final readonly class PrivateReflectionRule implements RuleInterface
             }
         }
         if ($exits !== []) {
-            // If a loop, branch or right operand can be skipped, keep the receiver types from that path too.
-            if (!($node instanceof Stmt\If_ && $node->else !== null) && !$node instanceof Expr\Ternary) {
+            // In `$ok ?: ($r = null)`, a truthy `$ok` leaves the original reflector in scope. Keep that path too.
+            if (!$exhaustive) {
                 $exits[] = $locals;
             }
             $locals = $this->mergeBindings($exits);
         }
         return null;
+    }
+
+    /**
+     * A switch can skip every case unless it has a default. Each case can also be entered directly.
+     *
+     * @param Stmt\Switch_ $node - Subject and alternative case bodies.
+     * @param array<string, array<string, true>> $locals - Receiver types before and after the switch.
+     * @param array<string, Stmt\Class_|null> $classes - Declarations used to resolve property visibility.
+     *
+     * @return Node|null - First private access in the subject or a case.
+     */
+    private function scanSwitch(Stmt\Switch_ $node, array &$locals, array $classes): ?Node
+    {
+        $access = $this->firstPrivateAccess([$node->cond], $locals, $classes);
+        if ($access !== null) {
+            return $access;
+        }
+
+        $exits = [];
+        $hasDefault = false;
+        $fallthrough = null;
+        foreach ($node->cases as $case) {
+            $hasDefault = $hasDefault || $case->cond === null;
+            // A case can match directly or inherit a reflector assigned by the previous case.
+            $branch = $fallthrough === null ? $locals : $this->mergeBindings([$locals, $fallthrough]);
+            $access = $this->firstPrivateAccess([$case], $branch, $classes);
+            if ($access !== null) {
+                return $access;
+            }
+            // Grouped case labels share the following body. A break sends the current bindings directly past the switch.
+            if (end($case->stmts) instanceof Stmt\Break_) {
+                $exits[] = $branch;
+                $fallthrough = null;
+            } else {
+                $fallthrough = $branch;
+            }
+        }
+        if ($fallthrough !== null) {
+            $exits[] = $fallthrough;
+        }
+        // Without a default, every case can miss and leave the original bindings intact.
+        if (!$hasDefault || $exits === []) {
+            $exits[] = $locals;
+        }
+        $locals = $this->mergeBindings($exits);
+
+        return null;
+    }
+
+    /**
+     * A catch may see the original reflector or the one assigned in the try block, depending on when the exception occurs.
+     *
+     * @param Stmt\TryCatch $node - Alternatives whose normal exits all run the same finally block.
+     * @param array<string, array<string, true>> $locals - Possible receiver types before and after the statement.
+     * @param array<string, Stmt\Class_|null> $classes - Local declarations used to check member visibility.
+     *
+     * @return Node|null - First private access across the alternatives or the shared cleanup.
+     */
+    private function scanTryCatch(Stmt\TryCatch $node, array &$locals, array $classes): ?Node
+    {
+        $tryExit = $locals;
+        $access  = $this->firstPrivateAccess($node->stmts, $tryExit, $classes);
+        if ($access !== null) {
+            return $access;
+        }
+
+        $exits = [$tryExit];
+        foreach ($node->catches as $catch) {
+            $branch = $this->mergeBindings([$locals, $tryExit]);
+            $access = $this->firstPrivateAccess($catch->stmts, $branch, $classes);
+            if ($access !== null) {
+                return $access;
+            }
+            $exits[] = $branch;
+        }
+        $locals = $this->mergeBindings($exits);
+
+        // An unconditional assignment in finally replaces the receiver on every path that continues past the statement.
+        return $this->firstPrivateAccess($node->finally->stmts ?? [], $locals, $classes);
     }
 
     /**

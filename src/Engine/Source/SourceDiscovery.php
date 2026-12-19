@@ -55,30 +55,36 @@ final readonly class SourceDiscovery
      */
     private PathIgnoreResolver $ignoreResolver;
 
+    /** @var array<string, true>|null - Diff destinations keyed by their project-relative names. */
+    private ?array $changed;
+
     /**
      * Uses the same project root for file discovery and ignore decisions.
      *
      * @param string $projectRoot - Project root used to resolve requested paths.
+     * @param list<string>|null $changedFiles - Null leaves discovery unrestricted. An empty list selects no files.
      */
-    public function __construct(private string $projectRoot)
+    public function __construct(private string $projectRoot, ?array $changedFiles = null)
     {
+        $this->changed = $changedFiles === null ? null : array_fill_keys($changedFiles, true);
         $this->ignoreResolver = new PathIgnoreResolver($projectRoot);
     }
 
     /**
      * Tries Git first for directory scans. With --include-ignored, the scan walks the filesystem directly.
      *
-     * @param list<string> $paths                    - Requested paths. An empty list selects the whole project.
+     * @param list<string> $paths                    - Requested paths. An empty list starts at the project root, still subject to the diff filter.
      * @param bool         $shouldIncludeIgnored     - Skip Git and built-in exclusions except VCS internals. Configured ignores still apply.
      * @param list<string> $configuredIgnorePatterns - Globs from paths.ignore.
      *
-     * @return SourceDiscoveryResult - Sorted source files, missing inputs and one ignore record per excluded path.
+     * @return SourceDiscoveryResult - Sorted files, missing inputs and ignores, or a path error with no partial results.
      */
     public function discover(array $paths, bool $shouldIncludeIgnored = false, array $configuredIgnorePatterns = []): SourceDiscoveryResult
     {
         try {
             return $this->discoverPaths($paths, $shouldIncludeIgnored, $configuredIgnorePatterns);
         } catch (DomainException $error) {
+            // A path that resolves outside the project or aliases another name would make the report unreliable.
             return new SourceDiscoveryResult([], [], [], pathError: $error->getMessage());
         }
     }
@@ -97,10 +103,12 @@ final readonly class SourceDiscovery
     {
         $requestedPaths = $paths === [] ? ['.'] : $paths;
 
-        foreach ($requestedPaths as $path) {
-            if (DIRECTORY_SEPARATOR === '/' && str_contains($path, '\\') && file_exists($this->projectRoot . '/' . $path)) {
-                $this->requirePortablePath($path, $path);
-            }
+        // Empty patches require no directory walk or Git process. Missing explicit operands still invalidate the run.
+        if ($this->changed === []) {
+            $missing = array_filter($paths, fn(string $path): bool => !file_exists($this->absolutePath($path)));
+            sort($missing, SORT_STRING);
+
+            return new SourceDiscoveryResult([], $missing, []);
         }
 
         if (!$shouldIncludeIgnored) {
@@ -165,6 +173,9 @@ final readonly class SourceDiscovery
 
         $displayPath    = $this->displayPath($absolutePath);
         $isExplicitFile = is_file($absolutePath);
+        if ($isExplicitFile && !$this->isInDiffScope($absolutePath, $displayPath)) {
+            return;
+        }
         $decision       = $this->ignoreResolver->decide(
             $displayPath,
             $absolutePath,
@@ -235,6 +246,9 @@ final readonly class SourceDiscovery
                 $path        = $file->getPathname();
                 $isDir       = $file->isDir();
                 $displayPath = $this->displayPath($path);
+                if (!$isDir && !$this->isInDiffScope($path, $displayPath)) {
+                    return false;
+                }
                 $decision    = $this->ignoreResolver->decide($displayPath, $path, $configuredIgnorePatterns, $shouldIncludeIgnored, false, $isDir);
 
 
@@ -281,7 +295,7 @@ final readonly class SourceDiscovery
      *
      * @param string $directory - Absolute path of the project root's result cache.
      *
-     * @return bool - True only when every name is a cache entry and the directory can be checked without following a link.
+     * @return bool - True if the directory is readable, contains only regular cache files or is empty, and has no symbolic links.
      */
     private function containsOnlyCacheEntries(string $directory): bool
     {
@@ -297,7 +311,7 @@ final readonly class SourceDiscovery
         }
 
         while ($entries->valid()) {
-            if (!$this->isResultCacheEntry($entries->getFilename())) {
+            if ($entries->isLink() || !$entries->isFile() || !$this->isResultCacheEntry($entries->getFilename())) {
                 return false;
             }
             $entries->next();
@@ -326,6 +340,14 @@ final readonly class SourceDiscovery
      */
     private function absolutePath(string $path): string
     {
+        // On POSIX a backslash or leading space can be part of a real name. Preserve it before any separator conversion.
+        if (DIRECTORY_SEPARATOR === '/' && (str_contains($path, '\\') || trim($path) !== $path)) {
+            $native = str_starts_with($path, '/') ? $path : $this->projectRoot . '/' . $path;
+            if (trim($path) !== $path || file_exists($native)) {
+                return $native;
+            }
+        }
+
         return PathHelper::resolveAgainst($this->projectRoot, $path);
     }
 
@@ -350,6 +372,13 @@ final readonly class SourceDiscovery
      */
     private function displayPath(string $path): string
     {
+        if (DIRECTORY_SEPARATOR === '/' && str_contains($path, '\\')) {
+            $native = realpath($path) ?: $path;
+            $prefix = rtrim($this->canonicalPath($this->projectRoot), '/') . '/';
+
+            return str_starts_with($native, $prefix) ? substr($native, strlen($prefix)) : $native;
+        }
+
         return PathHelper::relativeToRoot($path, $this->projectRoot) ?? PathHelper::canonical($path);
     }
 
@@ -428,7 +457,7 @@ final readonly class SourceDiscovery
             return null;
         }
 
-        // With no pathspecs, git ls-files would list the whole project even though every input was missing or ignored.
+        // If no operand survives filtering, calling git ls-files without pathspecs would select the whole project.
         if ($request['pathspecs'] === []) {
             return $this->emptyGitDiscoveryResult($request['missingPaths'], $request['ignoredDetails']);
         }
@@ -500,6 +529,9 @@ final readonly class SourceDiscovery
 
             $displayPath    = $this->displayPath($absolutePath);
             $isExplicitFile = is_file($absolutePath);
+            if ($isExplicitFile && !$this->isInDiffScope($absolutePath, $displayPath)) {
+                continue;
+            }
             $decision       = $this->ignoreResolver->decide(
                 $displayPath,
                 $absolutePath,
@@ -513,6 +545,17 @@ final readonly class SourceDiscovery
                 continue;
             }
 
+            // Git pathspecs use forward slashes, so check ambiguous native names before converting the operand.
+            if ($isExplicitFile && $this->sourceType($absolutePath) !== null) {
+                $this->requirePortablePath($absolutePath, $displayPath);
+            }
+            if (DIRECTORY_SEPARATOR === '/' && str_contains($absolutePath, '\\')) {
+                // Unsupported files contribute no source or pathspec. Keep Git filtering for the other operands.
+                if ($isExplicitFile) {
+                    continue;
+                }
+                $this->requirePortablePath($absolutePath, $displayPath);
+            }
             $pathspec = $this->gitPathspec($absolutePath);
             // If one path lies outside the root, use filesystem discovery for the entire request.
             if ($pathspec === null) {
@@ -643,6 +686,9 @@ final readonly class SourceDiscovery
             return;
         }
 
+        if (!$this->isInDiffScope($absolutePath, $displayPath)) {
+            return;
+        }
         $relativeDisplayPath = $this->displayPath($absolutePath);
 
         $decision = $this->ignoreResolver->decide(
@@ -661,6 +707,7 @@ final readonly class SourceDiscovery
         if ($decision->ignored) {
             // Git lists individual files. Keep configured exclusions, nested caches and unrelated files visible in the skip report.
             if ($decision->source === PathIgnoreResolver::SOURCE_DEFAULT
+                && !is_link($absolutePath)
                 && dirname($relativeDisplayPath) === ResultCache::DIRECTORY
                 && $this->isResultCacheEntry(basename($relativeDisplayPath))) {
                 return;
@@ -691,16 +738,46 @@ final readonly class SourceDiscovery
     }
 
     /**
-     * Check the original spelling before a literal backslash can alias a directory separator.
+     * Limit path checks to the diff. A changed symbolic link cannot stand in for the file it points to.
+     *
+     * @param string $path - Native file being considered.
+     * @param string $display - Git name or resolved project-relative path.
+     *
+     * @return bool - True when the diff allows the file or no diff filter applies. Ignore rules still apply.
+     * @throws DomainException - When following a changed link would substitute another file.
+     */
+    private function isInDiffScope(string $path, string $display): bool
+    {
+        if ($this->changed === null) {
+            return true;
+        }
+        if (is_link($path)) {
+            $name = $this->displayPath(dirname($path));
+            $name = ($name === '.' ? '' : $name . '/') . basename($path);
+            if (isset($this->changed[$name])) {
+                throw new DomainException('A changed symbolic link cannot be analysed as its target.');
+            }
+
+            return false;
+        }
+
+        return isset($this->changed[$display]);
+    }
+
+    /**
+     * Check that the report can identify this file by its project-relative path on every platform.
      *
      * @param string $native - Native filename from the directory entry or Git.
      * @param string $display - Project-relative path used by the report.
      *
-     * @return void
-     * @throws DomainException - When the path is ambiguous on another platform.
+     * @return void - Accepts paths the report can represent without changing their meaning.
+     * @throws DomainException - When the path resolves outside the project or has an ambiguous spelling.
      */
     private function requirePortablePath(string $native, string $display): void
     {
+        if (str_starts_with($display, '/')) {
+            throw new DomainException('A source path resolves outside the project root.');
+        }
         // A leading letter and colon is a drive prefix in machine reports, even on POSIX.
         if ((DIRECTORY_SEPARATOR === '/' && str_contains($native, '\\')) || preg_match('/^[A-Za-z]:/', $display) === 1) {
             throw new DomainException('A source path has a drive prefix or literal backslash. Rename it or exclude it from the scan.');
@@ -814,7 +891,7 @@ final readonly class SourceDiscovery
      */
     private function configuredIgnoredDisplayPath(string $path, array $patterns): string
     {
-        $displayPath = str_replace('\\', '/', $this->displayPath($path));
+        $displayPath = $this->displayPath($path);
 
 
         foreach ($patterns as $pattern) {
@@ -846,6 +923,7 @@ final readonly class SourceDiscovery
     {
         $byPath = [];
         foreach ($ignoredDetails as $ignoredPath) {
+            $this->requirePortablePath($ignoredPath->path, $ignoredPath->path);
             $byPath[$ignoredPath->path] ??= $ignoredPath;
         }
 

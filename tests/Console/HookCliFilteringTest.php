@@ -8,7 +8,8 @@ use JsonException;
 use Symfony\Component\Process\Process;
 
 /**
- * Covers gruff.hook.v2 rule-selection and new-only identity edge cases.
+ * Checks how rule selection, diff scope and comparisons with a baseline affect gruff.hook.v2 findings.
+ * Invalid comparison inputs must produce a diagnostic before the hook can report a clean run.
  */
 final class HookCliFilteringTest extends CliTestCase
 {
@@ -26,6 +27,8 @@ final class HookCliFilteringTest extends CliTestCase
             foreach ([
                 [],
                 ['--diff', 'staged'],
+                ['--diff', 'HEAD..HEAD'],
+                ['--diff', 'HEAD...HEAD'],
                 ['--diff', '-'],
                 ['--diff', 'staged', '--diff', 'HEAD'],
                 ['--diff=HEAD', '--diff=staged'],
@@ -397,9 +400,9 @@ PHP;
     }
 
     /**
-     * Verifies `hook . --diff -` honours ignore rules for diff-selected directory files and keeps fatal `missing-path` errors for missing operands.
+     * A patch narrows directory scans in hook and analyse without turning ignored files into explicit operands.
      *
-     * @return void - Asserts ignored vendor files stay unanalysed and missing explicit operands exit 2 even on empty stdin patches.
+     * @return void - Checks vendor and Git exclusions, plus a fatal missing-path error from hook even with an empty patch.
      */
     public function testHookDiffHonoursDirectoryIgnoresAndMissingOperandDiagnostics(): void
     {
@@ -432,6 +435,7 @@ PHP;
             $analyseIgnored->run();
             self::assertSame(0, $analyseIgnored->getExitCode(), $analyseIgnored->getErrorOutput());
             $analysePayload = $this->decodeJsonOutput($analyseIgnored);
+            self::assertSame(0, $this->decodedJsonObjectAt($analysePayload, 'paths')['analysedFiles']);
             self::assertSame([], $analysePayload['findings'] ?? null);
 
             $missingRun = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook', '--no-config', '--diff', '-', '--format', 'json', 'missing-file.php'], $project);

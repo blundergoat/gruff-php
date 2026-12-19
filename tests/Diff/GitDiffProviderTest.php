@@ -145,8 +145,10 @@ final class GitDiffProviderTest extends TestCase
     }
 
     /**
-     * Compare Git's permission-only diff with the same patch piped into a nested package.
-     * @return void - Both inputs select the full paths, including spaces and Git-quoted characters.
+     * Permission changes, empty additions and copies still select files without text hunks.
+     * Removing the package prefix can reveal a drive prefix even in the name of a non-source file.
+     *
+     * @return void - Checks complete paths with spaces and Git quoting, and rejection of a drive prefix after rebasing.
      */
     public function testMetadataOnlyPatchesSelectChangedFiles(): void
     {
@@ -178,6 +180,10 @@ final class GitDiffProviderTest extends TestCase
             self::assertSame(['Empty.php'], $provider->parseStdinPatch($package, $emptyFile)['files']);
             $copy = "diff --git a/package/Original.php b/package/New copy.php\nsimilarity index 100%\ncopy from package/Original.php\ncopy to package/New copy.php\n";
             self::assertSame(['New copy.php'], $provider->parseStdinPatch($package, $copy)['files']);
+
+            $this->expectException(DiffException::class);
+            $this->expectExceptionMessage('drive prefix');
+            $provider->parseStdinPatch($package, str_replace('Empty.php', 'a:b.bin', $emptyFile));
         } finally {
             $this->removeDir($tempDir);
         }
@@ -382,9 +388,9 @@ final class GitDiffProviderTest extends TestCase
     }
 
     /**
-     * Verify working tree mode includes untracked, unignored files.
+     * Working tree mode includes untracked files unless Git ignores them. Their names must fit the report even for non-source files.
      *
-     * @return void - Asserts the new file is included without ranges and the ignored file is excluded.
+     * @return void - Checks empty ranges for the new file, exclusion of the ignored file and rejection of drive prefixes on POSIX.
      */
     public function testGitDiffProviderWorkingTreeIncludesUntrackedFiles(): void
     {
@@ -402,6 +408,13 @@ final class GitDiffProviderTest extends TestCase
             self::assertContains('NewFile.php', $diff->changedFiles);
             self::assertNotContains('ignored.php', $diff->changedFiles);
             self::assertSame([], $diff->rangesFor('NewFile.php'));
+
+            if (DIRECTORY_SEPARATOR === '/') {
+                file_put_contents($tempDir . '/a:b.bin', '');
+                $this->expectException(DiffException::class);
+                $this->expectExceptionMessage('drive prefix');
+                (new GitDiffProvider())->changedLines($tempDir, 'working-tree');
+            }
         } finally {
             $this->removeDir($tempDir);
         }
@@ -1017,6 +1030,16 @@ PHP;
         $this->runGit($package, 'add', 'src/Only.php');
         file_put_contents($package . '/src/Only.php', "<?php\n// line 1\n");
         self::assertSame(['src/Only.php'], $selected($gitDiff($package, '--relative', '-U3', '--', 'src/Only.php')));
+        // Git's patch names the new LF blob while the index still holds the old one and the worktree uses CRLF.
+        file_put_contents($package . '/.gitattributes', "*.php text eol=crlf\n");
+        file_put_contents($package . '/src/Twin.php', "<?php\r\n// package only\r\n");
+        // A competing file with conversion disabled keeps its CRLF bytes and cannot identify this LF patch.
+        file_put_contents($repository . '/.gitattributes', "*.php -text\n");
+        file_put_contents($repository . '/src/Twin.php', "<?php\r\n// package only\r\n");
+        $crlfPatch = $gitDiff($package, '--relative', '-U0', '--', 'src/Twin.php');
+        $parsed = $provider->parseStdinPatch($package, $crlfPatch);
+        self::assertSame(['src/Twin.php'], $parsed['files']);
+        self::assertSame([2], array_column($parsed['lines']['src/Twin.php'], 'startLine'));
         $this->assertStdinPatchHardeningRegressions();
     }
 
@@ -1033,6 +1056,9 @@ PHP;
         try {
             $provider = new GitDiffProvider();
             $invalidPatches = [
+                "--- Example.php\n+++ Example.php\n@@ -1 +1 @@\n-a\n+b\nrename to other.php\n",
+                "diff --git a/New.php b/New.php\nnew file mode 100644\nindex 0000000..1234567\n",
+                "diff --git a/Old.php b/Old.php\ndeleted file mode 100644\nindex 1234567..0000000\n",
                 "diff --git a/old.php b/new.php\nsimilarity index 81%\nrename from old.php\nrename to new.php\nindex 1111111..2222222 100644\n",
                 "diff --git a/old.php b/new.php\nsimilarity index 74%\nrename from old.php\nrename to new.php\n",
                 "diff --git a/../outside.php b/../outside.php\n--- a/../outside.php\n+++ b/../outside.php\n@@ -1 +1 @@\n-a\n+b\n",
@@ -1049,6 +1075,10 @@ PHP;
                 }
                 self::assertTrue($threw, 'Expected DiffException for invalid stdin patch: ' . $patch);
             }
+
+            // The second ` b/` belongs to the destination name. Splitting there would mistake the last component for a drive path.
+            $rename = "diff --git a/Old.php b/docs b/C:note.php\nsimilarity index 100%\nrename from Old.php\nrename to docs b/C:note.php\n";
+            self::assertSame(['docs b/C:note.php'], $provider->parseStdinPatch($tempDir, $rename)['files']);
 
             // Valid space-bearing filenames containing a standalone dot segment remain accepted.
             $spacedDotPatch = "diff --git a/my . file.php b/my . file.php\n--- a/my . file.php\n+++ b/my . file.php\n@@ -1 +1 @@\n-<?php\n+<?php\n";

@@ -244,39 +244,37 @@ final class HookCommand extends Command
         if ($commit !== null && $this->diffMode($input) === 'working-tree' && $commit !== $this->sizeCommit($projectRoot, 'HEAD')) {
             throw new DiffException('HEAD changed during the size comparison.');
         }
-        ['paths' => $analysisPaths, 'diagnostics' => $discoveryDiagnostics, 'ignoredPathRows' => $discoveredIgnoredRows] =
-            $this->resolveHookPaths($projectRoot, $paths, $diff, $shouldIncludeIgnored, $config, $registry);
-        $analysis      = $this->analyse($projectRoot, $analysisPaths, $shouldIncludeIgnored, $config, $registry, $changedScope === DiffFindingFilter::SCOPE_SYMBOL ? $diff : null);
-        $findings             = $analysis['findings'];
-        // When an active diff selects zero surviving files under the requested paths, skip base-ref scanning too.
-        $baseStableIdentities = $analysisPaths === null
+        $changedFiles = $diff?->active && $diff->mode !== 'explicit-ranges' ? $diff->changedFiles : null;
+        $symbolRegion = $changedScope === DiffFindingFilter::SCOPE_SYMBOL ? $diff : null;
+        $analysis = $this->analyse($projectRoot, $paths, $shouldIncludeIgnored, $config, $registry, $symbolRegion, $changedFiles);
+        $sources = $analysis['sources'];
+        // For a diff, compare only the files left after discovery and ignores.
+        // Skip an empty selection because the base scan would interpret no operands as the whole project.
+        $basePaths            = $changedFiles === null ? $paths : $sources->displayPaths();
+        $baseStableIdentities = $changedFiles !== null && $basePaths === []
             ? null
-            : $this->baseStableIdentities($input, $projectRoot, $analysisPaths, $shouldIncludeIgnored, $config, $commit);
+            : $this->baseStableIdentities($input, $projectRoot, $basePaths, $shouldIncludeIgnored, $config, $commit);
         $hasNewOnlySource = $baseStableIdentities !== null || $this->stringOption($input, 'baseline') !== null;
         $filterResult     = (new HookFindingFilter())->apply(
-            $findings,
+            $analysis['findings'],
             $diff,
             $baseStableIdentities ?? [],
             $hasNewOnlySource,
-            $analysis['sources']->analysisUnits,
+            $sources->analysisUnits,
             $changedScope,
         );
         $inventory      = DeclarationInventory::forFindings($projectRoot, $filterResult->findings);
         $baselineResult = $this->applyBaseline($input, $projectRoot, $filterResult->findings, $inventory);
-        $diagnostics    = array_merge($discoveryDiagnostics, $analysis['sources']->diagnostics);
-        $ignoredRows    = $discoveredIgnoredRows ?? $analysis['sources']->discovery->ignoredPathDetails;
-
-        $analysedFileCount = $analysis['sources']->parsedFileCount();
-        $payload           = $this->report(
+        $payload = $this->report(
             findings:          $baselineResult['findings'],
             suppressedCount:   $filterResult->suppressedCount,
-            ignoredPathRows:   $ignoredRows,
-            diagnostics:       $diagnostics,
+            ignoredPathRows:   $sources->discovery->ignoredPathDetails,
+            diagnostics:       $sources->diagnostics,
             runAudit:          new HookRunAudit(
                                   mode:              $this->runMode($input),
                                   scope:             $this->runScope($input, $changedScope),
                                   paths:             $this->paths($input),
-                                  analysedFiles:     $analysedFileCount,
+                                  analysedFiles:     $sources->parsedFileCount(),
                                   isBaselineApplied: $baselineResult['path'] !== null,
                                   baselinePath:      $baselineResult['path'],
                               ),
@@ -287,7 +285,7 @@ final class HookCommand extends Command
         $this->writeJson($output, $payload);
 
         // Any fatal input or parse diagnostic invalidates the hook run even when other operands parsed.
-        foreach ($diagnostics as $diagnostic) {
+        foreach ($sources->diagnostics as $diagnostic) {
             // A missing operand or a file that does not parse means the edit was not fully checked, so the hook exits 2.
             if ($diagnostic->isFatal) {
                 return Command::INVALID;
@@ -309,6 +307,7 @@ final class HookCommand extends Command
         if ((bool)$input->getOption('report-size-crossings')
             && (count((array)$input->getOption('diff')) !== 1
                 || in_array($this->diffMode($input), [null, '-', 'staged', 'unstaged'], true)
+                || str_contains((string)$this->diffMode($input), '..')
                 || $input->hasParameterOption(['--since', '--changed-ranges', '--baseline', '--fail-on-new'], true))) {
             return '--report-size-crossings requires only --diff working-tree or a commit ref.';
         }
@@ -620,25 +619,28 @@ final class HookCommand extends Command
      * Runs one full analysis pass over the given paths - the shared engine step every hook run and base snapshot feeds from.
      *
      * @param string            $projectRoot          - Project root the scan is anchored to.
-     * @param list<string>|null $paths                - Paths to analyse; null scans nothing and yields an empty result.
+     * @param list<string> $paths - Original operands governing discovery and ignore handling.
      * @param bool              $shouldIncludeIgnored - Whether ignored files are pulled in via filesystem traversal.
      * @param AnalysisConfig    $config               - Effective config driving rule selection and ignores.
      * @param RuleRegistry      $registry             - Rule set executed against the discovered sources.
      * @param DiffResult|null   $symbolRegion         - Requested symbol scope. Null means the caller does not need declaration spans for filtering.
+     * @param list<string>|null $changedFiles         - Diff destinations. Null allows all eligible operands and an empty list selects none.
      *
      * @return array{sources: AnalysisSourceSet, findings: list<Finding>, suppressions: list<SensitiveExclusionSummary>} - Sources, kept findings,
      *     and audit rows for configured exclusions, test-path skips, inline markers, and duplicates.
      */
     private function analyse(
         string $projectRoot,
-        ?array $paths,
+        array $paths,
         bool $shouldIncludeIgnored,
         AnalysisConfig $config,
         RuleRegistry $registry,
         ?DiffResult $symbolRegion = null,
+        ?array $changedFiles = null,
     ): array {
         $options = new AnalyseCommandOptions(
-            paths:                         $paths ?? [],
+            // Project rules need wider context even when the original operand was the entire project.
+            paths:                         $changedFiles ?? $paths,
             shouldIncludeIgnored:          $shouldIncludeIgnored,
             configPath:                    null,
             noConfig:                      true,
@@ -682,7 +684,7 @@ final class HookCommand extends Command
         );
 
         $branchReviewBuilder = new BranchReviewBuilder();
-        $analysisPipeline    = new AnalysisPipeline($registry, $branchReviewBuilder->projectContextUnits(...));
+        $analysisPipeline    = new AnalysisPipeline($registry, $branchReviewBuilder->projectContextUnits(...), changedFiles: $changedFiles);
         $analysisRun         = $analysisPipeline->runAnalysis(
             projectRoot:        $projectRoot,
             options:            $options,
@@ -711,7 +713,7 @@ final class HookCommand extends Command
      *
      * @return DiffResult|null - Active changed region to filter against; null when no source was given, so nothing is narrowed.
      *
-     * @throws DiffException - When ranges are invalid, a Git diff fails, or stdin cannot be read or holds no patch.
+     * @throws DiffException - When paths or ranges are invalid, Git fails, or stdin is unreadable or malformed. An empty patch is valid.
      */
     private function changedRegion(InputInterface $input, string $projectRoot, array $paths): ?DiffResult
     {
@@ -719,16 +721,12 @@ final class HookCommand extends Command
 
         // Explicit spans let a caller review edits supplied by an editor without asking Git for a diff.
         if ($changedRanges !== null) {
-            $changedFiles = (new AnalysisFindingSupport())->normaliseRequestedPaths($projectRoot, $paths);
-            // Line numbers need a file operand to identify what the hook should review.
-            if ($changedFiles === []) {
-                throw new DiffException('--changed-ranges requires at least one file path.');
-            }
-
+            $changedFiles = (new AnalysisFindingSupport())->explicitRangePaths($projectRoot, $paths);
+            $ranges = $this->parseChangedRanges($changedRanges);
             $changedLines = [];
             // Apply the caller's line spans to each selected file.
             foreach ($changedFiles as $changedFile) {
-                $changedLines[$changedFile] = $this->parseChangedRanges($changedRanges);
+                $changedLines[$changedFile] = $ranges;
             }
 
             return new DiffResult(
@@ -774,51 +772,6 @@ final class HookCommand extends Command
         }
 
         return (new GitDiffProvider())->changedLines($projectRoot, $diffMode);
-    }
-
-    /**
-     * Discovers eligible operands before intersecting with an active diff so ignore rules and missing-operand errors stay intact.
-     *
-     * @param string         $projectRoot          - Root used to resolve requested operands and ignore rules.
-     * @param list<string>   $paths                - Original CLI path operands; empty scans the project root.
-     * @param DiffResult|null $diff                - Active changed-region scope, or null when unscoped.
-     * @param bool           $shouldIncludeIgnored - Whether discovery includes default- and git-ignored files.
-     * @param AnalysisConfig $config               - Effective configuration providing `paths.ignore` patterns.
-     * @param RuleRegistry   $registry             - Rule registry passed to the source loader.
-     *
-     * @return array{paths: list<string>|null, diagnostics: list<RunDiagnostic>, ignoredPathRows: list<IgnoredPath>|null}
-     *         - Narrowed paths (null skips parsing), discovery diagnostics, and preserved ignore audit rows.
-     */
-    private function resolveHookPaths(
-        string         $projectRoot,
-        array          $paths,
-        ?DiffResult    $diff,
-        bool           $shouldIncludeIgnored,
-        AnalysisConfig $config,
-        RuleRegistry   $registry,
-    ): array {
-        // Without an active diff (or under --changed-ranges), explicit operands stay authoritative and [] triggers project discovery.
-        if (!$diff instanceof DiffResult || !$diff->active || $diff->mode === 'explicit-ranges') {
-            return ['paths' => $paths, 'diagnostics' => [], 'ignoredPathRows' => null];
-        }
-
-        // Discover on the original operands without parsing PHP so directory ignore rules and fatal missing-path diagnostics still hold.
-        $discovered  = (new AnalysisSourceLoader($registry))->discover($projectRoot, $paths, $shouldIncludeIgnored, $config->ignoredPathPatterns());
-        $changedSet  = array_flip($diff->changedFiles);
-        $matchedPaths = [];
-        foreach ($discovered['discovery']->files as $file) {
-            // Keep only eligible discovered files whose project-relative path was selected by the active diff.
-            if (isset($changedSet[$file->displayPath])) {
-                $matchedPaths[] = $file->displayPath;
-            }
-        }
-        sort($matchedPaths, SORT_STRING);
-
-        return [
-            'paths'           => $matchedPaths === [] ? null : $matchedPaths,
-            'diagnostics'     => $discovered['diagnostics'],
-            'ignoredPathRows' => $discovered['discovery']->ignoredPathDetails,
-        ];
     }
 
     /**

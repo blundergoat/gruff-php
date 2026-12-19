@@ -43,7 +43,7 @@ final class TraitMemberUsage
      * Associates each read or call with the traits the consumer imports directly.
      *
      * @param ClassLike           $consumer - Class, enum or trait that imports other traits.
-     * @param array<string, true> $names    - Literal reads or calls resolved against the consumer.
+     * @param array<array-key, true> $names    - Literal reads or calls resolved against the consumer.
      * @param bool                $methods  - Method names ignore case and occupy a separate namespace from constants.
      * @return void - Skips overridden methods and imports with method adaptations when matching calls.
      */
@@ -64,16 +64,20 @@ final class TraitMemberUsage
     }
 
     /**
+     * Records references that can clear a warning on the imported trait.
+     * Calls to a method declared by the consumer resolve to that method even when the trait has the same name.
+     *
      * @param string              $trait    - Qualified name resolved at the use statement.
      * @param ClassLike           $consumer - Declaration whose own methods take precedence over imported methods.
-     * @param array<string, true> $names    - Names reached by the consumer.
+     * @param array<array-key, true> $names    - Names reached by the consumer.
      * @param bool                $methods  - True for calls, false for constant reads.
      * @return void - Stores one reference per member, excluding calls to an override.
      */
     private function recordReferences(string $trait, ClassLike $consumer, array $names, bool $methods): void
     {
         foreach ($names as $name => $_) {
-            if ($methods && $consumer->getMethod($name) !== null) {
+            // PHP can turn a lookup such as "123" into an integer key. It cannot match a declared member.
+            if (is_int($name) || ($methods && $consumer->getMethod($name) !== null)) {
                 continue;
             }
             $this->facts[] = ['trait' => $trait, 'member' => $methods ? $name . '()' : $name, 'finding' => null];

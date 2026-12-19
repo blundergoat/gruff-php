@@ -8,9 +8,8 @@ use JsonException;
 use Symfony\Component\Process\Process;
 
 /**
- * Covers the --fail-on-new gate end-to-end: passes when nothing new, fails with a
- * "new" scope against a baseline or a --diff-vs ref, and errors when no reference
- * point is configured.
+ * Checks how --fail-on-new compares findings with a baseline or Git ref and handles a missing reference.
+ * Also checks which method size changes the hook reports against a Git base.
  */
 final class NewFindingsGateCliTest extends CliTestCase
 {
@@ -70,9 +69,7 @@ final class NewFindingsGateCliTest extends CliTestCase
     public function testFailOnNewDoesNotApplyDefaultTotalGate(): void
     {
         $this->writeCalc(true);
-        $this->git(['init', '-q']);
-        $this->git(['add', 'src/Calc.php', 'README.md']);
-        $this->git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base']);
+        $this->recordBase();
 
         $process = $this->runGruff(['analyse', 'src', '--no-config', '--no-baseline', '--diff-vs', 'HEAD', '--fail-on-new', '--format', 'json']);
 
@@ -130,9 +127,7 @@ final class NewFindingsGateCliTest extends CliTestCase
      */
     public function testFailsOnDiffVsIntroducedFinding(): void
     {
-        $this->git(['init', '-q']);
-        $this->git(['add', 'src/Calc.php', 'README.md']);
-        $this->git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base']);
+        $this->recordBase();
         $this->writeCalc(true);
 
         $process = $this->runGruff(['analyse', 'src', '--no-config', '--no-baseline', '--diff-vs', 'HEAD', '--fail-on-new', '--format', 'json']);
@@ -141,6 +136,44 @@ final class NewFindingsGateCliTest extends CliTestCase
         $failureReason = $this->failureReason($this->decodeJsonOutput($process));
         self::assertIsArray($failureReason);
         self::assertSame('new', $failureReason['scope'] ?? null);
+    }
+
+    /**
+     * All three methods grow. One stays below the threshold and one starts at it, so only the middle method crosses it.
+     *
+     * @return void - Only the method growing from 149 to 150 lines enters the upper band.
+     * @throws JsonException - If the hook fails to return a machine report.
+     */
+    public function testHookReportsOnlyTheMethodCrossingTheUpperBoundary(): void
+    {
+        // The declaration and closing brace account for two lines of each method.
+        $method = static fn(string $name, int $lines): string =>
+            "public function $name(): void {\n" . str_repeat("work();\n", $lines - 2) . "}\n";
+        $source = static fn(int $lower, int $crossing, int $upper): string =>
+            "<?php\nclass Calc {\n" . $method('small', $lower) . $method('boundary', $crossing) . $method('large', $upper) . "}\n";
+        $this->writeProjectFile('src/Calc.php', $source(145, 149, 150));
+        $this->recordBase();
+        $this->writeProjectFile('src/Calc.php', $source(149, 150, 151));
+
+        foreach (['HEAD', 'working-tree'] as $ref) {
+            $process = $this->runGruff(['hook', 'src', '--no-config', '--diff', $ref, '--report-size-crossings', '--include-rule=size.method-length']);
+            self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+            $report = $this->decodeJsonOutput($process);
+            self::assertSame([], $report['diagnostics']);
+            self::assertIsArray($report['findings']);
+            self::assertCount(1, $report['findings']);
+            self::assertSame(['Calc::boundary()'], array_column($report['findings'], 'symbol'));
+        }
+    }
+
+    /**
+     * @return void - Gives the isolated fixture a HEAD for comparisons against later edits.
+     */
+    private function recordBase(): void
+    {
+        $this->git(['init', '-q']);
+        $this->git(['add', 'src/Calc.php', 'README.md']);
+        $this->git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base']);
     }
 
     /**

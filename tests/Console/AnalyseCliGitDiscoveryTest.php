@@ -9,8 +9,8 @@ use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
- * Checks which files analyse selects in a Git repository when PHP limits subprocess support.
- * The scan must include the untracked skill and explain why Git excluded the requested directory.
+ * Checks which files analyse selects when PHP limits Git subprocesses and which names can appear in the JSON report.
+ * Covers ignored inputs, untracked files and distinct filenames that could collapse to the same report path.
  */
 final class AnalyseCliGitDiscoveryTest extends CliTestCase
 {
@@ -56,6 +56,77 @@ final class AnalyseCliGitDiscoveryTest extends CliTestCase
             } finally {
                 $this->removeDir($project);
             }
+        }
+    }
+
+    /**
+     * Ignored paths also appear in JSON. A drive prefix or literal backslash can make even an ignored filename ambiguous.
+     *
+     * @return void - Unrepresentable inputs produce diagnostics and valid JSON without selecting a similarly named file.
+     * @throws JsonException - When a refusal is not valid JSON.
+     */
+    public function testAmbiguousAndIgnoredNamesCannotBreakReports(): void
+    {
+        if (DIRECTORY_SEPARATOR !== '/') {
+            self::markTestSkipped('These filenames require POSIX semantics.');
+        }
+        $project = $this->tempDir();
+        try {
+            $this->writeProjectFile($project, 'dir/name.php', '<?php');
+            $this->writeProjectFile($project, 'dir\\name.php', '<?php');
+            $this->writeProjectFile($project, 'dir\\other.bin', '');
+            $this->writeProjectFile($project, 'a:b.php', '<?php');
+            $this->writeProjectFile($project, '.gruff-php.yaml', "schemaVersion: gruff-php.config.v0.1\npaths:\n  ignore: ['a:b.php']\n");
+            $cli = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--format=json', '--no-cache', '--fail-on=none'];
+            foreach (['a:b.php', 'dir\\name.php', $project . '/dir\\name.php'] as $name) {
+                $scan = new Process([...$cli, $name], $project);
+                $scan->run();
+                self::assertSame(2, $scan->getExitCode(), $scan->getErrorOutput());
+                $report = $this->decodeJsonOutput($scan);
+                self::assertIsArray($report['diagnostics']);
+                self::assertContains('report-path', array_column($report['diagnostics'], 'type'));
+                self::assertSame(0, $this->decodedJsonObjectAt($report, 'paths')['analysedFiles']);
+            }
+            $scan = new Process([...$cli, 'dir/name.php', 'dir\\other.bin'], $project);
+            $scan->mustRun();
+            self::assertSame(1, $this->decodedJsonObjectAt($this->decodeJsonOutput($scan), 'paths')['analysedFiles']);
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * A reported path must identify the scanned file, including spaces in its name, and stay inside the project.
+     *
+     * @return void - Distinct source names stay distinct and a link outside the project produces a JSON diagnostic.
+     * @throws JsonException - When the CLI fails to return a report.
+     */
+    public function testScannedPathsRetainWhitespaceAndRejectExternalLinks(): void
+    {
+        if (DIRECTORY_SEPARATOR !== '/' || !function_exists('symlink')) {
+            self::markTestSkipped('The fixture uses POSIX file links.');
+        }
+        $project = $this->tempDir();
+        try {
+            $this->writeProjectFile($project, 'App.php', '<?php');
+            $this->writeProjectFile($project, ' App.php', '<?php');
+            $cli = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--format=json', '--no-config', '--no-cache', '--fail-on=none'];
+            $scan = new Process($cli, $project);
+            $scan->mustRun();
+            $report = $this->decodeJsonOutput($scan);
+            self::assertSame(2, $this->decodedJsonObjectAt($report, 'paths')['analysedFiles']);
+            self::assertSame([' App.php', 'App.php'], $this->decodedJsonObjectAt($report, 'paths', 'extensions', 'php', 'paths')['scanned']);
+
+            self::assertTrue(symlink(__FILE__, $project . '/Outside.php'));
+            $scan = new Process($cli, $project);
+            $scan->run();
+            self::assertSame(2, $scan->getExitCode(), $scan->getErrorOutput());
+            $report = $this->decodeJsonOutput($scan);
+            self::assertIsArray($report['diagnostics']);
+            self::assertContains('report-path', array_column($report['diagnostics'], 'type'));
+            self::assertStringNotContainsString(__FILE__, $scan->getOutput());
+        } finally {
+            $this->removeDir($project);
         }
     }
 

@@ -87,7 +87,8 @@ final class DeadCodeRulesTest extends TestCase
     }
 
     /**
-     * A computed target can hide a local use, but the scan still knows which trait members the consumer names explicitly.
+     * Computed lookups must leave known reads such as `$this::STEP` intact across files.
+     * The numeric method name becomes an integer array key and must not hide the remaining trait references.
      *
      * @return void - Only the trait members with no matching literal read or call remain in the report.
      */
@@ -98,6 +99,7 @@ final class DeadCodeRulesTest extends TestCase
             trait Totals {
                 private const MIN = 1;
                 private const MAX = 100;
+                private const STEP = 2;
                 private const UNUSED = 0;
                 private function total(): int { return 5; }
                 private static function roundTotal(int $value): int { return $value; }
@@ -111,7 +113,8 @@ final class DeadCodeRulesTest extends TestCase
                 private function hook(): void {}
                 public function amount(string $method, string $name): int {
                     if ($method !== '') { $this->{$method}(); }
-                    $min = constant('self::MIN');
+                    $this->{'123'}();
+                    $min = constant('self::MIN') + $this::STEP;
                     $limit = constant($name);
                     $max = constant('self::MAX');
                     $round = [__CLASS__, 'roundTotal'];

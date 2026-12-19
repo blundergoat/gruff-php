@@ -69,6 +69,12 @@ final class SourceDiscoveryTest extends TestCase
         self::assertSame($cachePath, $discovery->discover(['.gruff-cache'], true)->files[0]->displayPath);
         self::assertSame('config', $discovery->discover([], false, ['.gruff-cache'])->ignoredPathDetails[0]->source);
 
+        if (!$withGit) {
+            // Only regular files count as internal cache entries, even when a directory has a matching name.
+            self::assertTrue(mkdir($root . '/.gruff-cache/' . str_repeat('a', 64) . '.json'));
+            self::assertSame(['.gruff-cache'], $discovery->discover([])->ignoredPaths);
+        }
+
         // A directory walk reports the whole excluded tree, while Git reports each unrelated file by name.
         $this->writeFile($root, '.gruff-cache/manual.php', "<?php\n");
         $this->writeFile($root, 'lib/' . $cachePath, '{}');

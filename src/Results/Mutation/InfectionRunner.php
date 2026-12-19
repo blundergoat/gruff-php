@@ -34,8 +34,9 @@ final readonly class InfectionRunner
         ?string $configPath,
         ?string $testFrameworkOptions = null,
     ): InfectionRunResult {
-        // ExecutableFinder can start a shell when the command is missing from PATH.
-        $reason = Subprocess::unavailableReason();
+        // Check before ExecutableFinder can start a shell for a missing command.
+        // Infection runs without a timeout, so this check uses the same requirements as the run below.
+        $reason = Subprocess::unavailableReason(timed: false);
         if ($reason !== null) {
             return $this->toolError($binary, 'Infection run failed. ' . $reason);
         }

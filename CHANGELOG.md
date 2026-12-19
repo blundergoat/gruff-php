@@ -2,7 +2,7 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
-## [Unreleased]
+## 0.8.0 - 2026-12-20
 
 ### Added
 
@@ -11,8 +11,9 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Changed
 
+- When a scan produces no score, JSON consumers can read `score.evaluatedFiles` and `score.scoredPillars`. These fields replace the old `score.coverage` object on unscored runs.
 - `--profile security` now enables security and sensitive-data rules disabled in project settings. CLI exclusions still apply. An empty profile selection exits with code `2`.
-- `gruff-php init` no longer seeds `.github/**` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
+- `gruff-php init` leaves `.github/**` available for text checks on workflow YAML and other supported files. `init --force` preserves existing `paths.ignore` entries.
 
 ### Fixed
 
@@ -21,7 +22,8 @@ Notable user-facing changes to `gruff-php` are listed here.
 - The private constant and opt-in private method checks now recognise uses in direct trait consumers in other scanned files.
 - PHPDoc checks no longer ask callers to document exceptions that a matching local catch handles.
 - Tests can read a public property through reflection without a warning when its class and visibility are clear in the same file.
-- `hook <dir> --diff -` now skips parsing unrelated broken files in `<dir>` when a valid diff selects zero surviving files, exiting `0` with `analysedFiles: 0` and zero diagnostics.
+- `analyse` and `hook` recognise `./` paths in piped patches and skip unrelated files. An empty patch still reports missing operands. JSON analysis reports retain the reasons for configured exclusions.
+- Piped Git diffs in nested packages recognise edits in CRLF checkouts when the repository stores LF.
 
 ## 0.7.0 - 2026-12-12
 
