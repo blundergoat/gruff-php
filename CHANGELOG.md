@@ -6,6 +6,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Added
 
+- `hook --report-size-crossings` checks the Git base and reports each method crossing once.
 - JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.php.paths.scanned`.
 
 ### Changed

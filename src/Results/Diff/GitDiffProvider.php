@@ -18,6 +18,11 @@ use Symfony\Component\Process\Process;
 final readonly class GitDiffProvider
 {
     /**
+     * The parser needs plain hunk headers and predictable a/ and b/ prefixes even when Git uses colours or mnemonic prefixes.
+     */
+    public const PATCH_OPTIONS = ['--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--unified=0', '--no-ext-diff', '--find-renames'];
+
+    /**
      * Read a piped patch and select only the paths that belong to this scan.
      *
      * A Git diff names its files from the repository root, or from the directory Git ran in when made with `git diff --relative` or with
@@ -421,10 +426,10 @@ final readonly class GitDiffProvider
         // --unified=0 reports the exact changed-line ranges; --find-renames lets the parser
         // recognise moved paths and retain both path names.
         return match ($mode) {
-            'staged' => ['git', 'diff', '--cached', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'unstaged' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'working-tree' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', 'HEAD', '--'],
-            default => ['git', 'diff', '--merge-base', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', $this->validatedRef($mode), '--'],
+            'staged' => ['git', 'diff', '--cached', ...self::PATCH_OPTIONS, '--'],
+            'unstaged' => ['git', 'diff', ...self::PATCH_OPTIONS, '--'],
+            'working-tree' => ['git', 'diff', ...self::PATCH_OPTIONS, 'HEAD', '--'],
+            default => ['git', 'diff', '--merge-base', ...self::PATCH_OPTIONS, $this->validatedRef($mode), '--'],
         };
     }
 

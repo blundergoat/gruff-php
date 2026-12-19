@@ -313,6 +313,9 @@ final class GitDiffProviderTest extends TestCase
             $this->runGit($tempDir, 'commit', '-m', 'second');
             file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 3;\n    }\n}\n");
 
+            // Terminal settings must not hide tracked edits from the working-tree or revision comparison.
+            $this->runGit($tempDir, 'config', 'color.ui', 'always');
+            $this->runGit($tempDir, 'config', 'diff.mnemonicPrefix', 'true');
             $workingTree = (new GitDiffProvider())->changedLines($tempDir, 'working-tree');
             $baseRef     = (new GitDiffProvider())->changedLines($tempDir, 'HEAD~1');
 

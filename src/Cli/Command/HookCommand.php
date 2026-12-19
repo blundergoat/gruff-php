@@ -23,6 +23,9 @@ use GruffPhp\Results\Diff\DiffFindingFilter;
 use GruffPhp\Results\Diff\ChangeScopeOptions;
 use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Diff\GitDiffProvider;
+use GruffPhp\Results\Diff\UnifiedDiffParser;
+use GruffPhp\Support\Subprocess;
+use Symfony\Component\Process\Exception\ExceptionInterface as ProcessException;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Output\Hook\HookFindingFilter;
 use GruffPhp\Output\Hook\HookFindingIdentity;
@@ -80,6 +83,7 @@ final class HookCommand extends Command
             ->addArgument('paths', InputArgument::IS_ARRAY | InputArgument::OPTIONAL, 'Files or directories to analyse.')
             ->addOption('file', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'File to analyse. Can be repeated.')
             ->addOption('format', null, InputOption::VALUE_REQUIRED, 'Output format. Hook mode supports json.', default: 'json')
+            ->addOption('report-size-crossings', null, InputOption::VALUE_NONE, 'Report oversized methods entering the upper band. Requires exactly one --diff working-tree or --diff <ref>.')
             ->addOption('capabilities', null, InputOption::VALUE_NONE, 'Print hook capabilities and exit.')
             ->addOption('config', null, InputOption::VALUE_REQUIRED, 'Path to a gruff YAML config file (.yaml or .yml).')
             ->addOption('no-config', null, InputOption::VALUE_NONE, 'Skip auto-applying the default .gruff-php.yaml file for this run.')
@@ -87,7 +91,7 @@ final class HookCommand extends Command
             ->addOption('include-ignored', null, InputOption::VALUE_NONE, 'Scan ignored files by using filesystem traversal instead of Git/default ignores.')
             ->addOption('changed-ranges', null, InputOption::VALUE_REQUIRED, 'Explicit changed line ranges, e.g. 3-3,8-10.')
             ->addOption('changed-scope', null, InputOption::VALUE_REQUIRED, 'Changed-region scope: symbol, hunk, or file.', default: DiffFindingFilter::SCOPE_SYMBOL)
-            ->addOption('diff', null, InputOption::VALUE_OPTIONAL, 'Use a git diff mode/base ref for changed regions and new-only filtering.')
+            ->addOption('diff', null, InputOption::VALUE_OPTIONAL | InputOption::VALUE_IS_ARRAY, 'Use a git diff mode/base ref for changed regions and new-only filtering.')
             ->addOption('since', null, InputOption::VALUE_REQUIRED, 'Use a git base ref for changed regions and new-only filtering.')
             ->addOption('baseline', null, InputOption::VALUE_REQUIRED, 'Path to a gruff.baseline.v3 file for new-only filtering.')
             ->addOption('include-rule', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Run only the named rule id. Can be repeated or comma-separated.')
@@ -230,7 +234,16 @@ final class HookCommand extends Command
         array $gate,
     ): int {
         $shouldIncludeIgnored = (bool)$input->getOption('include-ignored');
-        $diff                 = $this->changedRegion($input, $projectRoot, $paths);
+        $crossings = (bool)$input->getOption('report-size-crossings');
+        $commit = $crossings ? $this->sizeCommit($projectRoot, (string)$this->baseRef($input)) : null;
+        $diff = $commit !== null && $this->diffMode($input) !== 'working-tree'
+            ? $this->sizeDiff($projectRoot, $commit)
+            : $this->changedRegion($input, $projectRoot, $paths);
+
+        // Keep the working-tree provider for untracked files. It resolves HEAD itself, so check that the prior scan will use the same commit.
+        if ($commit !== null && $this->diffMode($input) === 'working-tree' && $commit !== $this->sizeCommit($projectRoot, 'HEAD')) {
+            throw new DiffException('HEAD changed during the size comparison.');
+        }
         ['paths' => $analysisPaths, 'diagnostics' => $discoveryDiagnostics, 'ignoredPathRows' => $discoveredIgnoredRows] =
             $this->resolveHookPaths($projectRoot, $paths, $diff, $shouldIncludeIgnored, $config, $registry);
         $analysis      = $this->analyse($projectRoot, $analysisPaths, $shouldIncludeIgnored, $config, $registry, $changedScope === DiffFindingFilter::SCOPE_SYMBOL ? $diff : null);
@@ -238,7 +251,7 @@ final class HookCommand extends Command
         // When an active diff selects zero surviving files under the requested paths, skip base-ref scanning too.
         $baseStableIdentities = $analysisPaths === null
             ? null
-            : $this->baseStableIdentities($input, $projectRoot, $analysisPaths, $shouldIncludeIgnored, $config);
+            : $this->baseStableIdentities($input, $projectRoot, $analysisPaths, $shouldIncludeIgnored, $config, $commit);
         $hasNewOnlySource = $baseStableIdentities !== null || $this->stringOption($input, 'baseline') !== null;
         $filterResult     = (new HookFindingFilter())->apply(
             $findings,
@@ -285,14 +298,21 @@ final class HookCommand extends Command
     }
 
     /**
-     * Validates exit thresholds and reads the switches for new findings and diagnostics.
+     * Checks that the requested comparison can support the hook flags, then validates the exit thresholds.
      *
-     * @param InputInterface $input - Flags carrying `--fail-on`, `--min-confidence`, `--fail-on-new` and `--fail-on-diagnostics`.
+     * @param InputInterface $input - Comparison options and the `--fail-on`, `--min-confidence`, `--fail-on-new` and `--fail-on-diagnostics` gates.
      *
      * @return array{failOn: string, minConfidence: Confidence, failOnNew: bool, failOnDiagnostics: bool}|string - Gate or validation error.
      */
     private function exitGate(InputInterface $input): array|string
     {
+        if ((bool)$input->getOption('report-size-crossings')
+            && (count((array)$input->getOption('diff')) !== 1
+                || in_array($this->diffMode($input), [null, '-', 'staged', 'unstaged'], true)
+                || $input->hasParameterOption(['--since', '--changed-ranges', '--baseline', '--fail-on-new'], true))) {
+            return '--report-size-crossings requires only --diff working-tree or a commit ref.';
+        }
+
         $failOn = strtolower(trim($this->stringOption($input, 'fail-on') ?? 'none'));
 
         // `none` disables the severity gate; new-finding and diagnostic gates remain independent.
@@ -477,6 +497,7 @@ final class HookCommand extends Command
                 'metadata' => true,
                 'newOnly' => true,
                 'scopeField' => true,
+                'sizeBandCrossings' => true,
                 'stableIdentity' => true,
             ],
             'flags' => [
@@ -486,6 +507,7 @@ final class HookCommand extends Command
                 'diff' => '--diff',
                 'failOnDiagnostics' => '--fail-on-diagnostics',
                 'minConfidence' => '--min-confidence',
+                'sizeBandCrossings' => '--report-size-crossings',
             ],
             'flagOrder' => 'any',
         ];
@@ -800,6 +822,54 @@ final class HookCommand extends Command
     }
 
     /**
+     * Resolves the revision once so the diff and the prior scan agree even if a branch moves.
+     *
+     * @param string $projectRoot - Directory containing the selected Git worktree.
+     * @param string $ref         - User-selected revision or HEAD.
+     *
+     * @return string - One verified commit ID for scope and measurement.
+     * @throws DiffException - When the revision is ambiguous or cannot be read.
+     */
+    private function sizeCommit(string $projectRoot, string $ref): string
+    {
+        try {
+            $revision = Subprocess::run(['git', 'rev-parse', '--verify', '--end-of-options', $ref . '^{commit}'], $projectRoot);
+        } catch (ProcessException $exception) {
+            throw new DiffException('Unable to resolve the size comparison.', previous: $exception);
+        }
+        // Git may accept an ambiguous name but warn that more than one ref matches.
+        if (!$revision->isSuccessful() || trim($revision->getErrorOutput()) !== '') {
+            throw new DiffException('The size comparison requires one valid Git commit.');
+        }
+
+        return trim($revision->getOutput());
+    }
+
+    /**
+     * Compares live files directly with the commit used to measure prior sizes, even when the branches have diverged.
+     *
+     * @param string $projectRoot - Directory containing the live files.
+     * @param string $commit      - Verified comparison commit.
+     *
+     * @return DiffResult - Changed paths and ranges against that same commit.
+     * @throws DiffException - When Git cannot read the requested changes.
+     */
+    private function sizeDiff(string $projectRoot, string $commit): DiffResult
+    {
+        try {
+            $process = Subprocess::run(['git', 'diff', ...GitDiffProvider::PATCH_OPTIONS, $commit, '--'], $projectRoot);
+        } catch (ProcessException $exception) {
+            throw new DiffException('Unable to read the size comparison.', previous: $exception);
+        }
+        if (!$process->isSuccessful()) {
+            throw new DiffException('Unable to read the size comparison.');
+        }
+        $parsed = (new UnifiedDiffParser())->parse($process->getOutput());
+
+        return new DiffResult(true, 'diff', $commit, $parsed['lines'], $parsed['files'], 'Compared with the requested commit.');
+    }
+
+    /**
      * Gathers finding identities from the Git comparison tree.
      *
      * @param InputInterface $input                - Flags that may select a Git comparison ref.
@@ -807,8 +877,10 @@ final class HookCommand extends Command
      * @param list<string>   $paths                - Paths to analyse in the base so their prior findings are known.
      * @param bool           $shouldIncludeIgnored - Whether ignored files should be included in the base scan.
      * @param AnalysisConfig $config               - Effective config, applied identically to the base for a fair comparison.
+     * @param string|null    $commit               - Pinned size comparison commit, or null to use the ordinary hook flags.
      *
-     * @return array<string, true>|null - Prior identities; null disables new-only filtering when no comparison source applies.
+     * @return array<string, true>|null - Prior identities, empty if none matched the paths. Null means no Git comparison applies.
+     * @throws DiffException - When a fatal diagnostic prevents the prior size comparison.
      */
     private function baseStableIdentities(
         InputInterface $input,
@@ -816,22 +888,25 @@ final class HookCommand extends Command
         array $paths,
         bool $shouldIncludeIgnored,
         AnalysisConfig $config,
+        ?string $commit,
     ): ?array {
-        $baseRef = $this->baseRef($input);
+        $baseRef = $commit ?? $this->baseRef($input);
 
-        return $baseRef === null ? null : $this->baseRefIdentities($projectRoot, $baseRef, $paths, $shouldIncludeIgnored, $config);
+        return $baseRef === null ? null : $this->baseRefIdentities($projectRoot, $baseRef, $paths, $shouldIncludeIgnored, $config, $commit !== null);
     }
 
     /**
-     * Snapshots a git base ref, scans it with the same rules, and records its finding identities - the "before" of new-only filtering.
+     * Scans the selected paths at the Git revision with the same rules as the working tree.
      *
      * @param string         $projectRoot          - Project root the base snapshot is exported from.
      * @param string         $baseRef              - Git base ref to compare the working tree against.
      * @param list<string>   $paths                - Paths to analyse inside the base snapshot.
      * @param bool           $shouldIncludeIgnored - Whether ignored files should be included in the base scan.
      * @param AnalysisConfig $config               - Effective config, matched to the main scan for a fair diff.
+     * @param bool           $crossings            - Whether the comparison requires a complete prior scan.
      *
-     * @return array<string, true> - Identities of every finding already present at the base; empty when it had none.
+     * @return array<string, true> - Prior finding identities, empty if the paths are new or the base scan found no issues.
+     * @throws DiffException - When a fatal diagnostic prevents the prior size comparison.
      */
     private function baseRefIdentities(
         string $projectRoot,
@@ -839,6 +914,7 @@ final class HookCommand extends Command
         array $paths,
         bool $shouldIncludeIgnored,
         AnalysisConfig $config,
+        bool $crossings,
     ): array {
         $snapshot     = new GitArchiveSnapshot();
         $snapshotRoot = null;
@@ -859,6 +935,15 @@ final class HookCommand extends Command
                 config:               $config,
                 registry:             $registry,
             );
+
+            // A file that failed to parse may already have exceeded the limit. Its missing measurements cannot establish a crossing.
+            if ($crossings) {
+                foreach ($analysis['sources']->diagnostics as $diagnostic) {
+                    if ($diagnostic->isFatal) {
+                        throw new DiffException('Unable to analyse the prior method sizes.');
+                    }
+                }
+            }
 
             $identities = [];
             // Keep the identities from the comparison so familiar findings can be recognized in the current tree.
@@ -1206,7 +1291,9 @@ final class HookCommand extends Command
             return null;
         }
 
-        $diffOption = $input->getOption('diff');
+        // Ordinary hooks use the last selector. Size comparisons reject multiple selectors in exitGate before reading any patch.
+        $modes      = (array)$input->getOption('diff');
+        $diffOption = end($modes);
 
         return is_string($diffOption) && $diffOption !== '' ? $diffOption : 'working-tree';
     }

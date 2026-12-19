@@ -33,6 +33,7 @@ final class HookCliContractTest extends CliTestCase
         self::assertIsArray($flags);
         self::assertSame('--changed-ranges', $flags['changedRanges'] ?? null);
         self::assertSame('--diff', $flags['diff'] ?? null);
+        self::assertSame('--report-size-crossings', $flags['sizeBandCrossings'] ?? null);
         self::assertSame('--baseline', $flags['baseline'] ?? null);
         self::assertSame('--deep-scan-budget', $flags['deepScanBudget'] ?? null);
 
@@ -42,7 +43,7 @@ final class HookCliContractTest extends CliTestCase
         // Verify the advertised features so hook consumers know which scope and gates they can request.
         foreach ([
             'baseline', 'baselineV3', 'changedRanges', 'confidenceGate', 'deepScanBudget', 'diagnostics',
-            'diff', 'ignoreReport', 'metadata', 'newOnly', 'scopeField', 'stableIdentity',
+            'diff', 'ignoreReport', 'metadata', 'newOnly', 'scopeField', 'sizeBandCrossings', 'stableIdentity',
         ] as $capability) {
             self::assertTrue($supports[$capability] ?? false, $capability);
         }

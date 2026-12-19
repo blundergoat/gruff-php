@@ -13,6 +13,41 @@ use Symfony\Component\Process\Process;
 final class HookCliFilteringTest extends CliTestCase
 {
     /**
+     * Verify an unsupported selector or missing revision never falls back to a full scan.
+     *
+     * @return void - Asserts one fatal diagnostic and no findings per refused request.
+     * @throws JsonException - When the hook output cannot be decoded.
+     */
+    public function testSizeCrossingRequiresComparableGitBase(): void
+    {
+        $tempDir = $this->tempDir();
+        try {
+            // Only the last request has valid options. It fails when Git tries to resolve HEAD in the temporary directory.
+            foreach ([
+                [],
+                ['--diff', 'staged'],
+                ['--diff', '-'],
+                ['--diff', 'staged', '--diff', 'HEAD'],
+                ['--diff=HEAD', '--diff=staged'],
+                ['--diff', 'HEAD', '--baseline', 'missing.json'],
+                ['--diff', 'HEAD'],
+            ] as $options) {
+                [$process, $report] = $this->runHook($tempDir, ['hook', '--report-size-crossings', ...$options]);
+                self::assertSame(2, $process->getExitCode());
+                self::assertSame([], $report['findings'] ?? null);
+                $diagnostics = $report['diagnostics'] ?? null;
+                self::assertIsArray($diagnostics);
+                self::assertCount(1, $diagnostics);
+                self::assertIsArray($diagnostics[0]);
+                self::assertSame($options === ['--diff', 'HEAD'] ? 'changed-region' : 'usage-error', $diagnostics[0]['type']);
+                self::assertSame('fatal', $diagnostics[0]['severity']);
+            }
+        } finally {
+            $this->removeDir($tempDir);
+        }
+    }
+
+    /**
      * Verify that an explicit hook rule replaces the configured pillar selection.
      * Retaining both selections would also run the configured pillar's rules.
      *
