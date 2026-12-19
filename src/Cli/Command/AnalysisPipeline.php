@@ -287,7 +287,7 @@ final class AnalysisPipeline
         $sourceDiagnostics = [...$discovery['diagnostics'], ...$scan['diagnostics']];
 
         return [
-            'sources' => new AnalysisSourceSet($discoveryResult, [], $sourceDiagnostics, $scan['parsedCount'], $scan['evaluatedCount']),
+            'sources' => new AnalysisSourceSet($discoveryResult, [], $sourceDiagnostics, $scan['parsedPaths'], $scan['evaluatedCount']),
             'findings' => $findings,
             'discoverParseNs' => $discoverParseNs,
             'analyseNs' => $analyseNs,

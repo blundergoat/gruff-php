@@ -30,6 +30,31 @@ use Symfony\Component\Process\Process;
 final class GitDiffProviderTest extends TestCase
 {
     /**
+     * @param string $function - Disabled PHP function needed by the Git path lookup.
+     *
+     * @return void - Checks that plain and empty patches still work and a Git patch cannot silently use the wrong directory.
+     */
+    private function assertOnlyRepositoryPathsRequireGit(string $function): void
+    {
+        $probe = <<<'PHP'
+            require 'vendor/autoload.php';
+            $provider = new GruffPhp\Results\Diff\GitDiffProvider();
+            $patch = "--- a/app.php\n+++ b/app.php\n@@ -1 +1 @@\n-old\n+new\n";
+            echo count($provider->parseStdinPatch(getcwd(), '')['files']), "\n";
+            echo implode(',', $provider->parseStdinPatch(getcwd(), $patch)['files']), "\n";
+            try {
+                $provider->parseStdinPatch(getcwd(), "diff --git a/app.php b/app.php\n" . $patch);
+            } catch (GruffPhp\Results\Diff\DiffException $exception) {
+                echo $exception->getMessage();
+            }
+            PHP;
+        $process = new Process([PHP_BINARY, '-d', 'disable_functions=' . $function, '-r', $probe], dirname(__DIR__, 2));
+        $process->mustRun();
+        self::assertStringStartsWith("0\napp.php\n", $process->getOutput());
+        self::assertStringContainsString($function, $process->getOutput());
+    }
+
+    /**
      * Verify both kinds of staged-only metadata detect later worktree replacements.
      * @return void - Asserts both divergent paths appear in the refusal.
      */
@@ -77,10 +102,22 @@ final class GitDiffProviderTest extends TestCase
      * Use Git's repository-relative stdin paths when scanning a nested package that has a same-named file at the repository root.
      * A `git diff --relative` patch, whose paths start at the directory Git ran in, selects the same package file.
      *
-     * @return void - Only the package file and its own changed line are selected.
+     * @param string|null $function - Null exercises real Git paths. A disabled function limits parsing to patches that need no Git lookup.
+     *
+     * @return void - Checks the selected package file and line, or the refusal to guess a repository path.
      */
-    public function testStdinPatchUsesSelectedPackagePaths(): void
+    #[TestWith([null])]
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    public function testStdinPatchUsesSelectedPackagePaths(?string $function): void
     {
+        if ($function !== null) {
+            $this->assertOnlyRepositoryPathsRequireGit($function);
+
+            return;
+        }
+
         $this->skipWhenGitIsUnavailable();
         $tempDir = $this->tempDir();
         try {
@@ -276,6 +313,9 @@ final class GitDiffProviderTest extends TestCase
             $this->runGit($tempDir, 'commit', '-m', 'second');
             file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 3;\n    }\n}\n");
 
+            // Terminal settings must not hide tracked edits from the working-tree or revision comparison.
+            $this->runGit($tempDir, 'config', 'color.ui', 'always');
+            $this->runGit($tempDir, 'config', 'diff.mnemonicPrefix', 'true');
             $workingTree = (new GitDiffProvider())->changedLines($tempDir, 'working-tree');
             $baseRef     = (new GitDiffProvider())->changedLines($tempDir, 'HEAD~1');
 
@@ -952,22 +992,74 @@ PHP;
         file_put_contents($package . '/src/Only.php', "// later\n", FILE_APPEND);
         $provider = new GitDiffProvider();
         $selected = static fn(string $patch): array => $provider->parseStdinPatch($package, $patch)['files'];
-        // The deleted b.php records no content, so the root file at its name cannot stand in for the package's edit.
-        self::assertSame(['gen/a.php', 'gen/b.php'], $selected($gitDiff($package, '--relative', '--', 'gen')));
+        // The deleted b.php records no content and has no surviving destination, so only the package's edited gen/a.php is selected.
+        self::assertSame(['gen/a.php'], $selected($gitDiff($package, '--relative', '--', 'gen')));
         // A staged file edited again no longer holds the patch's content on disk, but Git's index does.
         self::assertSame(['src/Staged.php'], $selected($gitDiff($package, '--relative', '--cached', '--', 'src/Staged.php')));
         // Once the index moves on too, no content matches anywhere, and the only directory holding the file decides.
         $this->runGit($package, 'add', 'src/Only.php');
         self::assertSame(['src/Only.php'], $selected($stagedOnly));
         $rename = "diff --git a/src/Old.php b/src/Only.php\nsimilarity index 100%\nrename from src/Old.php\nrename to src/Only.php\n";
-        // Only surviving destinations can locate the patch, even when a source name exists elsewhere.
+        // Only surviving destinations can locate and enter the patch, even when a source name exists elsewhere.
         file_put_contents($repository . '/src/Old.php', "<?php\n// unrelated\n");
-        self::assertSame(['src/Old.php', 'src/Only.php'], $selected($rename));
+        self::assertSame(['src/Only.php'], $selected($rename));
         self::assertSame(['src/Only.php'], $selected("diff --git a/src/Only.php b/src/Only.php\nold mode 100644\nnew mode 100755\n"));
         file_put_contents($repository . '/src/Only.php', "<?php\n// competing destination\n");
         self::assertSame([], $selected($rename));
         // Identical files with identical edits tie, and a tie reads the patch as Git's default: the root file, outside the package.
         self::assertSame([], $selected($gitDiff($package, '--relative', '--', 'src/Twin.php')));
+        // Mixed-root tie: 1 matching blob at root vs 1 below package (even with 2 package destinations) still resolves to root.
+        $mixedTie = $gitDiff($repository, '--no-relative', '--', 'src/Twin.php')
+            . $gitDiff($package, '--relative', '--', 'src/Only.php');
+        self::assertSame([], $selected($mixedTie));
+        // A -U3 delete-only edit inside the nested package carries context lines and must still match via its new blob ID.
+        file_put_contents($package . '/src/Only.php', "<?php\n// line 1\n// line 2\n");
+        $this->runGit($package, 'add', 'src/Only.php');
+        file_put_contents($package . '/src/Only.php', "<?php\n// line 1\n");
+        self::assertSame(['src/Only.php'], $selected($gitDiff($package, '--relative', '-U3', '--', 'src/Only.php')));
+        $this->assertStdinPatchHardeningRegressions();
+    }
+
+    /**
+     * Verifies stdin patch validation refuses truncated edited renames, escaping paths, and unmapped mnemonic prefixes,
+     * while saved `+++ /dev/null` deletions select no surviving files.
+     *
+     * @return void - Asserts each invalid patch throws DiffException and deletion-only patches return no files.
+     */
+    private function assertStdinPatchHardeningRegressions(): void
+    {
+        $tempDir = $this->tempDir();
+
+        try {
+            $provider = new GitDiffProvider();
+            $invalidPatches = [
+                "diff --git a/old.php b/new.php\nsimilarity index 81%\nrename from old.php\nrename to new.php\nindex 1111111..2222222 100644\n",
+                "diff --git a/old.php b/new.php\nsimilarity index 74%\nrename from old.php\nrename to new.php\n",
+                "diff --git a/../outside.php b/../outside.php\n--- a/../outside.php\n+++ b/../outside.php\n@@ -1 +1 @@\n-a\n+b\n",
+                "diff --git a/my file.php b/../escape.php\n--- a/my file.php\n+++ b/../escape.php\n@@ -1 +1 @@\n-a\n+b\n",
+                "--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n",
+                "diff --git i/app.php w/app.php\n--- i/app.php\n+++ w/app.php\n@@ -1 +1 @@\n-a\n+b\n",
+            ];
+            foreach ($invalidPatches as $patch) {
+                $threw = false;
+                try {
+                    $provider->parseStdinPatch($tempDir, $patch);
+                } catch (DiffException) {
+                    $threw = true;
+                }
+                self::assertTrue($threw, 'Expected DiffException for invalid stdin patch: ' . $patch);
+            }
+
+            // Valid space-bearing filenames containing a standalone dot segment remain accepted.
+            $spacedDotPatch = "diff --git a/my . file.php b/my . file.php\n--- a/my . file.php\n+++ b/my . file.php\n@@ -1 +1 @@\n-<?php\n+<?php\n";
+            self::assertSame(['my . file.php'], $provider->parseStdinPatch($tempDir, $spacedDotPatch)['files']);
+
+            file_put_contents($tempDir . '/Existing.php', "<?php\n");
+            $deletionPatch = "diff --git a/Existing.php b/Existing.php\ndeleted file mode 100644\n--- a/Existing.php\n+++ /dev/null\n@@ -1 +0,0 @@\n-<?php\n";
+            self::assertSame([], $provider->parseStdinPatch($tempDir, $deletionPatch)['files']);
+        } finally {
+            $this->removeDir($tempDir);
+        }
     }
 
     /**

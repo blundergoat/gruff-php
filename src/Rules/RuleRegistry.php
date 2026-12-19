@@ -19,6 +19,7 @@ use GruffPhp\Rules\Complexity\CyclomaticComplexityRule;
 use GruffPhp\Rules\Complexity\HalsteadVolumeRule;
 use GruffPhp\Rules\Complexity\MaintainabilityIndexRule;
 use GruffPhp\Rules\Complexity\NestingDepthRule;
+use GruffPhp\Rules\DeadCode\TraitMemberUsage;
 use GruffPhp\Rules\DeadCode\UnusedPrivateConstantRule;
 use GruffPhp\Rules\DeadCode\UnusedPrivateMethodRule;
 use GruffPhp\Rules\Docs\MissingClassPhpdocRule;
@@ -748,7 +749,7 @@ final class RuleRegistry
      * Runs all enabled file and project rules against parsed units.
      *
      * @param list<AnalysisUnit>      $units                           - Parsed units to analyse with file-scoped rules.
-     * @param RuleContext             $ruleContext                     - Context passed through every file and project rule execution path.
+     * @param RuleContext             $ruleContext                     - Project rule context that also supplies the root and config for file rules.
      * @param list<AnalysisUnit>|null $projectUnits                    - Separate project-rule units; null reuses $units for project analysis.
      * @param RuleRunnerObserver|null $ruleRunnerObserver              - Optional per-rule timing hook; default analyse runs leave this null.
      * @param bool                    $shouldReleaseUnitsAfterAnalysis - Requests release when no separate project units or legacy rule needs them.
@@ -769,10 +770,13 @@ final class RuleRegistry
 
         $this->beginStreaming($ruleContext);
 
-        $findings = [];
+        // Only target files contribute trait references. Extra files supplied for project rules cannot clear a warning in a scoped scan.
+        $traitUsage  = new TraitMemberUsage();
+        $fileContext = new RuleContext($ruleContext->projectRoot, $ruleContext->config, $traitUsage);
+        $findings    = [];
         // Run per-unit rules on every target unit, streaming into accumulators and freeing memory when safe.
         foreach ($units as $unit) {
-            array_push($findings, ...$this->runPerUnitRules($unit, $ruleContext, $ruleRunnerObserver));
+            array_push($findings, ...$this->runPerUnitRules($unit, $fileContext, $ruleRunnerObserver));
             // When no separate project unit list was supplied, target units double as project context.
             if ($projectUnits === null) {
                 $this->accumulateForUnit($unit, $ruleContext, $ruleRunnerObserver);
@@ -805,7 +809,7 @@ final class RuleRegistry
             ));
         }
 
-        return $this->finalizeFindings($findings);
+        return $this->finalizeFindings(TraitMemberUsage::resolve($findings, $traitUsage->facts()));
     }
 
     /**

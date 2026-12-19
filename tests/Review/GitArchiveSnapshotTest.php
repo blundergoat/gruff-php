@@ -6,6 +6,7 @@ namespace GruffPhp\Tests\Review;
 
 use GruffPhp\Results\Diff\DiffException;
 use GruffPhp\Results\Review\GitArchiveSnapshot;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
@@ -16,6 +17,37 @@ use Symfony\Component\Process\Process;
  */
 final class GitArchiveSnapshotTest extends TestCase
 {
+    /**
+     * @param string $function - Disabled function needed to run Git.
+     *
+     * @return void - Checks the comparison diagnostic and cleanup of temporary snapshot files.
+     */
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    public function testRestrictedPhpLeavesNoSnapshot(string $function): void
+    {
+        $temporaryRoot = $this->tempDir('gruff-snapshot-');
+        try {
+            $probe = <<<'PHP'
+                require 'vendor/autoload.php';
+                try {
+                    (new GruffPhp\Results\Review\GitArchiveSnapshot())->create(getcwd(), 'HEAD', ['src/Cli/Application.php']);
+                } catch (GruffPhp\Results\Diff\DiffException $exception) {
+                    echo $exception->getMessage();
+                }
+                PHP;
+            $process = new Process([
+                PHP_BINARY, '-d', 'disable_functions=' . $function, '-d', 'sys_temp_dir=' . $temporaryRoot, '-r', $probe,
+            ], dirname(__DIR__, 2));
+            $process->mustRun();
+            self::assertStringContainsString($function, $process->getOutput());
+            self::assertSame(['.', '..'], scandir($temporaryRoot));
+        } finally {
+            $this->removeDir($temporaryRoot);
+        }
+    }
+
     /**
      * Verify create archives only requested base paths.
      *

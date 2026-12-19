@@ -48,7 +48,7 @@ final class FileScanWorkersTest extends TestCase
 
         self::assertEquals($one['findings'], $four['findings']);
         self::assertSame(self::displayPaths($files), self::diagnosticPaths($four['diagnostics']));
-        self::assertSame(12, $four['parsedCount']);
+        self::assertSame(self::displayPaths($files), $four['parsedPaths']);
         self::assertSame(8, $four['evaluatedCount']);
 
         $processIds = array_unique(self::analysingProcessIds($four['diagnostics']));
@@ -153,7 +153,7 @@ PHP;
 
         self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
         self::assertSame('', $process->getErrorOutput());
-        self::assertSame('{"findings":[],"diagnostics":[],"parsedCount":2,"evaluatedCount":1}', $process->getOutput());
+        self::assertSame('{"findings":[],"diagnostics":[],"parsedPaths":["a.php","b.php"],"evaluatedCount":1}', $process->getOutput());
     }
 
     /**

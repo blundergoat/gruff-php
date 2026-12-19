@@ -6,6 +6,7 @@ namespace GruffPhp\Tests\Console;
 
 use GruffPhp\Cli\Command\AnalyseCommandSetupBuilder;
 use JsonException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
@@ -15,6 +16,46 @@ use Symfony\Component\Process\Process;
  */
 final class AnalyseCliMutationTest extends CliTestCase
 {
+    /**
+     * A missing pipe function can fail after Infection has already started. The marker catches even one unexpected launch.
+     *
+     * @param string $function - PHP function disabled for this analysis.
+     *
+     * @return void - Checks that the old report contributes no results and that Infection never starts.
+     * @throws JsonException - If the analysis report cannot be decoded.
+     */
+    #[TestWith(['proc_open'])]
+    #[TestWith(['proc_get_status'])]
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    public function testRestrictedPhpRejectsInfectionBeforeLaunch(string $function): void
+    {
+        $project = $this->createBaselineProject();
+        try {
+            file_put_contents($project . '/infection', "#!/bin/sh\necho started > launched\n");
+            self::assertTrue(chmod($project . '/infection', 0755));
+            self::assertTrue(copy(self::PROJECT_ROOT . '/tests/Fixtures/Mutation/Infection/infection-valid.json', $project . '/old.json'));
+            $process = new Process([
+                PHP_BINARY, '-d', 'disable_functions=' . $function, self::PROJECT_ROOT . '/bin/gruff-php',
+                'analyse', 'src', '--format=json', '--no-config', '--no-cache',
+                '--infection-run', '--infection-bin=./infection', '--infection-report=old.json',
+            ], $project);
+            $process->run();
+
+            self::assertSame(2, $process->getExitCode(), $process->getErrorOutput());
+            $report = $this->decodeJsonOutput($process);
+            self::assertIsArray($report['diagnostics']);
+            self::assertSame(['mutation-tool-error'], array_column($report['diagnostics'], 'type'));
+            self::assertSame(0, $this->decodedJsonObjectAt($report, 'summary')['discoveredFiles']);
+            self::assertStringContainsString($function, $process->getOutput());
+            self::assertStringNotContainsString('mutation.survived-mutant', $process->getOutput());
+            self::assertFileDoesNotExist($project . '/launched');
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
     /**
      * Keeps a launch project's policy for nested packages and refuses executable discovery in an external package.
      *

@@ -8,13 +8,14 @@ use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Support\PathHelper;
+use GruffPhp\Support\Subprocess;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
-use Symfony\Component\Process\Process;
+use Symfony\Component\Process\Exception\ExceptionInterface;
 
 /**
  * Runs `gruff-php report` by capturing a child `analyse` process's output and forwarding supported scan options.
@@ -253,7 +254,7 @@ final class ReportCommand extends Command
      * @param string|null $resolvedOutput - Validated report path, or null to use the terminal.
      * @param string|null $outputPath - The `--output` value as the user typed it, used in write-failure messages.
      *
-     * @return int - The child analyse exit code, or a failure exit when the report cannot be saved.
+     * @return int - The analyse exit code, 2 if the child cannot run, or 1 if saving the report fails.
      */
     private function runReport(
         InputInterface $input,
@@ -263,9 +264,15 @@ final class ReportCommand extends Command
         ?string $resolvedOutput,
         ?string $outputPath,
     ): int {
-        $process = new Process($this->analyseCommand($input, $projectRoot), $launchDirectory);
-        $process->setTimeout(null);
-        $process->run();
+        try {
+            $process = Subprocess::run($this->analyseCommand($input, $projectRoot), $launchDirectory, timeout: null);
+        } catch (ExceptionInterface $exception) {
+            // No complete report is available. Leave any previous output file intact and keep diagnostics off stdout.
+            $this->writeStderr($output, 'Report generation failed. ' . $exception->getMessage());
+
+            return Command::INVALID;
+        }
+
         $this->writeStderr($output, $process->getErrorOutput());
         $report = $process->getOutput();
 

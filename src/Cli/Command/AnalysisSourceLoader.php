@@ -46,7 +46,7 @@ final readonly class AnalysisSourceLoader
     ): AnalysisSourceSet {
         $discoveryResult = (new SourceDiscovery($projectRoot))->discover($paths, $shouldIncludeIgnored, $ignoredPathPatterns);
         $phpFileParser   = new PhpFileParser(registry: $this->registry);
-        $diagnostics     = $this->missingPathDiagnostics($discoveryResult);
+        $diagnostics     = $this->inputDiagnostics($discoveryResult);
         $analysisUnits   = [];
 
 
@@ -89,20 +89,23 @@ final readonly class AnalysisSourceLoader
 
         return [
             'discovery' => $discoveryResult,
-            'diagnostics' => $this->missingPathDiagnostics($discoveryResult),
+            'diagnostics' => $this->inputDiagnostics($discoveryResult),
         ];
     }
 
     /**
-     * Creates one diagnostic for each missing path reported by source discovery.
+     * Report missing inputs and names that cannot be represented as portable paths.
      *
      * @param SourceDiscoveryResult $sourceDiscoveryResult - Discovery output; each missing path yields one diagnostic.
      *
      * @return list<RunDiagnostic> - One diagnostic per reported missing path, in discovery order; empty when none are missing.
      */
-    private function missingPathDiagnostics(SourceDiscoveryResult $sourceDiscoveryResult): array
+    private function inputDiagnostics(SourceDiscoveryResult $sourceDiscoveryResult): array
     {
         $diagnostics = [];
+        if ($sourceDiscoveryResult->pathError !== null) {
+            $diagnostics[] = new RunDiagnostic(type: 'report-path', message: $sourceDiscoveryResult->pathError);
+        }
 
         foreach ($sourceDiscoveryResult->missingPaths as $missingPath) {
             $diagnostics[] = new RunDiagnostic(

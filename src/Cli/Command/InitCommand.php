@@ -97,6 +97,7 @@ final class InitCommand extends Command
     /**
      * Path globs seeded into `paths.ignore` for a fresh config.
      * Keeps agent harness files, generated reports, copied vendor code, and analyzer fixtures out of day-to-day scans.
+     * `.github/**` is intentionally omitted so GitHub Actions workflow security rules stay active on newly initialized repositories.
      *
      * @var list<string>
      */
@@ -105,7 +106,6 @@ final class InitCommand extends Command
         '.antigravitycli/**',
         '.claude/**',
         '.codex/**',
-        '.github/**',
         '.goat-flow/**',
         'history.json',
         'infection-report.json',

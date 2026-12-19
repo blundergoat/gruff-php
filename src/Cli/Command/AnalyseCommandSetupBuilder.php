@@ -10,6 +10,7 @@ use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Engine\Config\RuleSelection;
+use GruffPhp\Engine\Config\RuleSettings;
 use GruffPhp\Cli\Application;
 use GruffPhp\Output\Reporter\FailThreshold;
 use GruffPhp\Output\Reporter\FailThresholds;
@@ -586,12 +587,25 @@ final readonly class AnalyseCommandSetupBuilder
         $profileRuleSelection = $options->profileRuleSelection();
         // --profile security narrows execution to its own pillars, overriding the config's rule selection.
         if ($profileRuleSelection !== null) {
-            $configResult = $configResult->withRuleSelection($profileRuleSelection);
+            $configResult = $this->applyProfile($configResult, $profileRuleSelection, $registry);
         }
         // Explicit includes replace the selection with those ids; without includes, CLI excludes extend the existing exclusions.
         if ($options->includeRules !== [] || $options->excludeRules !== []) {
             $configResult = $configResult->withRuleSelection(
                 $this->refinedSelection($configResult->ruleSelection(), $options->includeRules, $options->excludeRules),
+            );
+        }
+
+        if ($profileRuleSelection !== null && $registry->enabledRules($configResult) === []) {
+            return AnalyseCommandSetupResult::reportError(
+                $this->usageReport(
+                    options: $options,
+                    format:  $formatResult,
+                    failOn:  $failThreshold->value,
+                    message: 'Execution selectors leave no rules enabled for --profile security.',
+                    type:    'config-error',
+                ),
+                $formatResult,
             );
         }
 
@@ -605,6 +619,32 @@ final readonly class AnalyseCommandSetupBuilder
             configPath:     $this->effectiveConfigPath($options, $configLoader),
             registry:       $registry,
         ));
+    }
+
+    /**
+     * Enable profile rules before applying CLI filters, preserving thresholds and scoring options.
+     *
+     * @param AnalysisConfig $config - Loaded project settings.
+     * @param RuleSelection $selection - Pillars selected by the profile.
+     * @param RuleRegistry $registry - Definitions used to match rules to pillars.
+     *
+     * @return AnalysisConfig - Effective profile configuration before CLI exclusions.
+     */
+    private function applyProfile(AnalysisConfig $config, RuleSelection $selection, RuleRegistry $registry): AnalysisConfig
+    {
+        foreach ($config->rules() as $id => $settings) {
+            if (!$settings->enabled && $selection->allows($registry->get($id)->definition())) {
+                $config = $config->withRuleSettings($id, new RuleSettings(
+                    true,
+                    $settings->thresholds,
+                    $settings->options,
+                    $settings->severityThreshold,
+                    $settings->excludeFromScore,
+                ));
+            }
+        }
+
+        return $config->withRuleSelection($selection);
     }
 
     /**

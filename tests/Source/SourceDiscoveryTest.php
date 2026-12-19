@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Source;
 
 use GruffPhp\Engine\Source\SourceDiscovery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
@@ -28,6 +29,53 @@ final class SourceDiscoveryTest extends TestCase
         foreach ($this->tempDirs as $tempDir) {
             $this->removeDir($tempDir);
         }
+    }
+
+    /**
+     * A warm scan must describe the same inputs as the first scan, including when Git lists the cache files individually.
+     *
+     * @param bool $withGit - Initialise a worktree to exercise Git discovery instead of the filesystem walk.
+     *
+     * @return void - Checks complete JSON, explicit cache operands and the visibility of unrelated files in the cache directory.
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testResultCacheDoesNotChangeWholeProjectReports(bool $withGit): void
+    {
+        $root = $this->tempDir();
+        if ($withGit) {
+            $this->requireGit();
+            $this->runGit($root, ['init', '-q']);
+        }
+
+        $this->writeFile($root, 'app.php', "<?php\nfunction ok(): int { return 1; }\n");
+        // Checking the cache on a repeat scan must also work on hosts that disable scandir.
+        $command = [
+            PHP_BINARY, '-d', 'disable_functions=scandir', dirname(__DIR__, 2) . '/bin/gruff-php',
+            'analyse', '--no-config', '--no-baseline', '--fail-on=none', '--format=json', '.',
+        ];
+        $cold    = (new Process($command, $root))->mustRun()->getOutput();
+        $entries = glob($root . '/.gruff-cache/*.json');
+        self::assertIsArray($entries);
+        self::assertCount(1, $entries);
+        foreach ([2, 3] as $scanNumber) {
+            self::assertSame($cold, (new Process($command, $root))->mustRun()->getOutput(), 'JSON changed on scan ' . $scanNumber);
+        }
+
+        $discovery = new SourceDiscovery($root);
+        $cachePath = '.gruff-cache/' . basename($entries[0]);
+        self::assertSame(['.gruff-cache'], $discovery->discover(['.gruff-cache'])->ignoredPaths);
+        self::assertSame($cachePath, $discovery->discover([$cachePath])->files[0]->displayPath);
+        self::assertSame($cachePath, $discovery->discover(['.gruff-cache'], true)->files[0]->displayPath);
+        self::assertSame('config', $discovery->discover([], false, ['.gruff-cache'])->ignoredPathDetails[0]->source);
+
+        // A directory walk reports the whole excluded tree, while Git reports each unrelated file by name.
+        $this->writeFile($root, '.gruff-cache/manual.php', "<?php\n");
+        $this->writeFile($root, 'lib/' . $cachePath, '{}');
+        self::assertSame(
+            $withGit ? ['.gruff-cache/manual.php', 'lib/' . $cachePath] : ['.gruff-cache', 'lib/.gruff-cache'],
+            $discovery->discover([])->ignoredPaths,
+        );
     }
 
     /**

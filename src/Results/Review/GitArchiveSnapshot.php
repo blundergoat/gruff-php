@@ -6,8 +6,9 @@ namespace GruffPhp\Results\Review;
 
 use GruffPhp\Results\Diff\DiffException;
 use GruffPhp\Support\PathHelper;
+use GruffPhp\Support\Subprocess;
 use RuntimeException;
-use Symfony\Component\Process\Process;
+use Symfony\Component\Process\Exception\ExceptionInterface;
 
 /**
  * Extracts a Git ref into a temporary tree for branch-review analysis without checking out that ref.
@@ -57,8 +58,7 @@ final readonly class GitArchiveSnapshot
                 array_push($archiveCommand, ...$archivePaths);
             }
 
-            $archiveProcess = new Process($archiveCommand, $projectRoot);
-            $archiveProcess->run();
+            $archiveProcess = Subprocess::run($archiveCommand, $projectRoot);
 
 
             if (!$archiveProcess->isSuccessful()) {
@@ -67,8 +67,7 @@ final readonly class GitArchiveSnapshot
                                             : sprintf('Unable to archive base ref "%s".', $ref));
             }
 
-            $extractProcess = new Process(['tar', '-xf', $archivePath, '-C', $tempRoot]);
-            $extractProcess->run();
+            $extractProcess = Subprocess::run(['tar', '-xf', $archivePath, '-C', $tempRoot]);
 
 
             if (!$extractProcess->isSuccessful()) {
@@ -85,6 +84,10 @@ final readonly class GitArchiveSnapshot
                 unlink($archivePath);
             }
             $this->remove($tempRoot);
+
+            if ($throwable instanceof ExceptionInterface) {
+                throw new DiffException('Git snapshot failed. ' . $throwable->getMessage(), previous: $throwable);
+            }
 
             throw $throwable;
         } finally {
@@ -133,14 +136,15 @@ final readonly class GitArchiveSnapshot
     }
 
     /**
-     * Lists tracked files matched by the requested paths, so git archive receives only entries present
-     * at the ref.
+     * Limits the archive to files that exist at the requested ref, since a new file may exist only in the working tree.
      *
      * @param string       $projectRoot - Working tree the git ls-tree runs in.
      * @param string       $ref - Git ref whose tree is queried for the requested paths.
      * @param list<string> $paths - Path filters normalised for Git before the query; escaping relative paths remain for Git to reject.
      *
-     * @return list<string> - Matched root-relative file paths, sorted and de-duplicated; empty when no requested path matches a tracked file.
+     * @return list<string> - Sorted, unique root-relative paths. Empty when no requested path matches a tracked file.
+     * @throws DiffException - When Git rejects the tree query.
+     * @throws ExceptionInterface - When PHP cannot complete the query. The caller removes the temporary snapshot before reporting the failure.
      */
     private function existingPathsInRef(string $projectRoot, string $ref, array $paths): array
     {
@@ -151,11 +155,10 @@ final readonly class GitArchiveSnapshot
             return [];
         }
 
-        $process = new Process(
+        $process = Subprocess::run(
             array_merge(['git', 'ls-tree', '-r', '-z', '--name-only', $ref, '--'], $candidatePaths),
             $projectRoot,
         );
-        $process->run();
 
 
         if (!$process->isSuccessful()) {

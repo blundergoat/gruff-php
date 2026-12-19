@@ -140,6 +140,10 @@ execution path rather than extracting helper methods.
 `dead-code.unused-private-method` is off by default since 0.6.0 (ADR-034): the latest precision measurement judged it right on
 4 of 38 findings, too few to establish its floor. Set `rules.dead-code.unused-private-method.enabled: true` to run it.
 
+Before deleting a private trait constant or method, scan its consumers too.
+Both dead-code rules count a resolved read or call in a class, enum or trait that directly imports the trait, even across files.
+A partial scan can still report a member used outside the selected files. The method check skips imports with trait adaptations.
+
 `dead-code.unused-private-method` counts callable references as real
 usage when the method name is statically visible: `[$this, 'method']`,
 `[self::class, 'method']`, `[ClassName::class, 'method']`, and PHP 8.1
@@ -173,6 +177,10 @@ branchy `if` version of branchless arithmetic. An older version of the line belo
 | `docs.return-comment` | Described return tag | `advisory` | `high` | yes |
 | `docs.todo-density` | TODO/FIXME density | `error` | `high` | yes |
 | `docs.var-annotation-description` | Var annotation description | `warning` | `high` | yes |
+
+`docs.missing-throws-tag` and `docs.missing-phpdoc` ask about direct throws that can reach the caller.
+A matching local catch can handle a named exception. A catch for `Throwable` can also handle a value of unknown type.
+Document rethrows, failures that escape a `finally` block and exceptions whose handler the analyser cannot establish.
 
 `docs.missing-constant-phpdoc` distinguishes missing documentation from
 useful local documentation. By default, constants may use an immediately
@@ -437,6 +445,9 @@ measure `.php` source; configuration and data files never reach them.
 | `test-quality.test-longer-than-sut` | Test longer than apparent SUT | `advisory` | `low` | no |
 | `test-quality.testdox-readability` | Testdox readability | `advisory` | `low` | yes |
 | `test-quality.trivial-snapshot` | Trivial snapshot | `advisory` | `medium` | yes |
+
+`test-quality.private-reflection` allows reading a named property when the test file declares it public on the known target class.
+It still reports writes, non-public reads and reads where the class or visibility is uncertain. Metadata queries alone stay quiet.
 
 These two rules are off by default after calibration left them below the 70% test-quality precision floor: `test-quality.loop-assertion-without-message` and `test-quality.no-assertions`. Set the chosen rule's `rules.<rule-id>.enabled` to `true` to opt in.
 

@@ -100,6 +100,8 @@ vendor/bin/gruff-php dashboard
 
 ## Output Formats
 
+In the JSON analysis report, `paths.extensions.php.paths.scanned` lists the project-relative paths counted in `paths.analysedFiles`, sorted with each file listed once.
+
 `analyse --format <fmt>` accepts:
 
 | Format | Use it for |
@@ -160,7 +162,7 @@ A security-only gate can skip the adoption baseline:
 vendor/bin/gruff-php analyse --profile security --no-baseline --fail-on warning
 ```
 
-`--profile security` runs and scores only security and sensitive-data rules. An `--include-rule` from any other pillar is a usage error (exit `2`), so a non-security finding can't hide behind a security-only score. `--exclude-rule` still narrows the profile freely.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile.
 
 ## Configuration
 

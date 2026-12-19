@@ -6,31 +6,30 @@ namespace GruffPhp\Rules\Contracts;
 
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\RuleSettings;
+use GruffPhp\Rules\DeadCode\TraitMemberUsage;
 
 /**
- * The per-run context handed to every rule as it executes, carrying the project root and the effective
- * config so a rule can read its own thresholds and options.
- *
- * Rules never load config themselves; they ask this object. It bundles the analysis root (for resolving
- * paths) with the merged AnalysisConfig, and settingsFor() hands back the enabled flag, thresholds, and
- * options that apply to one rule once defaults and any user override are combined.
+ * Gives rules the project root for resolving paths and the configuration after applying user overrides.
+ * File rules can also share a collector so a read or call in one file can clear an unused trait member warning in another.
  */
 final readonly class RuleContext
 {
     /**
      * Captures the project root and effective config for one analysis run.
      *
-     * @param string         $projectRoot - Project root for the analysis run.
-     * @param AnalysisConfig $config - Effective analysis configuration.
+     * @param string                $projectRoot - Project root for the analysis run.
+     * @param AnalysisConfig        $config      - Effective analysis configuration.
+     * @param TraitMemberUsage|null $traitUsage  - Collects trait references for the caller. Null limits resolution to the current file.
      */
     public function __construct(
         public string $projectRoot,
         public AnalysisConfig $config,
+        public ?TraitMemberUsage $traitUsage = null,
     ) {
     }
 
     /**
-     * Hands a rule the effective settings - enabled, thresholds, options - that apply to it this run.
+     * Looks up the effective settings for this rule.
      *
      * @param RuleDefinition $definition - Rule definition whose settings should be read.
      *

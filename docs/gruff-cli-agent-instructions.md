@@ -97,6 +97,28 @@ php bin/gruff-php analyse src --diff=<base-ref> --format json --fail-on none > /
 
 `--diff=<base>` semantics use Git diff filtering against that ref. It is still a changed-line/file filter, not base/current finding subtraction.
 
+## Report size crossings
+
+Check `hook --capabilities` for `supports.sizeBandCrossings` and use the
+option in `flags.sizeBandCrossings`. Existing commands keep their behaviour.
+
+```bash
+php bin/gruff-php hook --report-size-crossings --diff working-tree --fail-on warning --min-confidence medium .
+```
+
+This compares the working tree with `HEAD`. Use `--diff <ref>` to select a
+single commit. The hook reports an already oversized method once when
+its length moves from below 1.5 times the `size.method-length` limit
+to that boundary or above. Both measurements must use the same limit
+and uniquely match the same declaration in the changed scope.
+The flag keeps crossings that PHP already reports without duplicating them.
+Growth within a band adds no finding. First violations follow the usual rules.
+
+Use this option without `--baseline` or `--fail-on-new`. Staged, unstaged,
+stdin, range and mixed selectors are unsupported. An invalid request or
+unusable Git base exits with code 2. A crossing keeps its severity and
+confidence. It exits with code 0 by default or 1 when the gate blocks it.
+
 ## Ignored Paths
 
 `paths.ignore` is authoritative in every invocation mode, including the explicit-path and diff scans a hook uses: a matching path is excluded from analysis and produces no findings, however it was supplied. `--include-ignored` opts back into Git/default ignores only; it never overrides `paths.ignore`. Every ignored path is reported in the JSON report's `paths.details` (each with `reason`, `source`, and `pattern` when the source has one); `paths.ignoredPaths` is the ordered path projection of those rows.

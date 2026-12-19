@@ -243,7 +243,8 @@ final readonly class AnalysisFindingSupport
         $existing = [];
 
         foreach ($changedFiles as $changedFile) {
-            if (file_exists(PathHelper::resolveAgainst($projectRoot, $changedFile))) {
+            // Require a regular file (never a directory colliding with a synthetic diff entry) before handing the path to discovery.
+            if (is_file(PathHelper::resolveAgainst($projectRoot, $changedFile))) {
                 $existing[] = $changedFile;
             }
         }
