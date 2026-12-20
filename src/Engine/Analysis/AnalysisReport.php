@@ -807,7 +807,7 @@ final readonly class AnalysisReport
      *
      * @param string $path - Native absolute or root-relative path to normalize.
      *
-     * @return string|null - Project-relative POSIX path, or null for an external path, a drive prefix or an ambiguous backslash.
+     * @return string|null - Project-relative POSIX path, or null for an external path, a drive-relative name or an ambiguous backslash.
      */
     private function machineRelativePath(string $path): ?string
     {
@@ -818,10 +818,10 @@ final readonly class AnalysisReport
                 return null;
             }
         }
-        // Discovery and Git already supply project-relative names. Resolving them again can trim spaces or follow a changed link.
-        if ($path !== '' && !str_contains($path, '\\') && !str_starts_with($path, '/')
+        // Check for / or C:/ before normalization. Trimming a relative path like " /Job.php" would turn it into an absolute path.
+        if ($path !== '' && !str_contains($path, '\\') && preg_match('~^(?:[A-Za-z]:)?/~', $path) !== 1
             && !str_contains($path, '//') && !str_ends_with($path, '/') && !array_intersect(explode('/', $path), ['.', '..'])) {
-            // Drive prefixes are invalid even on platforms where the colon is a legal filename character.
+            // A drive-relative name such as C:file.php cannot be resolved against the project root.
             return preg_match('/^[A-Za-z]:/', $path) === 1 ? null : $path;
         }
         $root     = PathHelper::canonical($this->machineContext['projectRoot']);
