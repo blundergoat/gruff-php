@@ -11,6 +11,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Changed
 
+- **BREAKING:** A source path with a drive prefix or a literal backslash on POSIX can collide with another file in a report. Scans now exit with code `2` and a `report-path` diagnostic. Rename the file or exclude it from the scan.
 - When a scan produces no score, JSON consumers can read `score.evaluatedFiles` and `score.scoredPillars`. These fields replace the old `score.coverage` object on unscored runs.
 - `--profile security` now enables security and sensitive-data rules disabled in project settings. CLI exclusions still apply. An empty profile selection exits with code `2`.
 - `gruff-php init` leaves `.github/**` available for text checks on workflow YAML and other supported files. `init --force` preserves existing `paths.ignore` entries.
