@@ -18,6 +18,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixed
 
+- Diff scans now check source files that Git marks as binary. If a file contains a NUL byte, `analyse` and `hook` report it and exit with code `2`.
 - On restricted PHP installations, Git comparisons, reports, dashboard scans and Infection now name the missing PHP function instead of crashing.
 - Repeated whole-project JSON scans no longer count Gruff's own cache files as skipped inputs.
 - The private constant and opt-in private method checks now recognise uses in direct trait consumers in other scanned files.

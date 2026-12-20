@@ -7,7 +7,7 @@ namespace GruffPhp\Results\Diff;
 /**
  * Parses unified diff text into changed paths and new-side line ranges for diff-scoped analysis.
  *
- * Text headers, renames, copies, empty additions and permission-only changes register paths. Added lines and deletion anchors supply ranges.
+ * Text headers, binary edits, renames, copies, empty additions and permission-only changes register paths. Added lines and deletion anchors supply ranges.
  * Whole-file deletions keep the old path with no ranges unless the caller requests destinations only.
  *
  * With `--diff=-`, incomplete hunks and unfinished file sections are refused before they can select the wrong lines.
@@ -16,6 +16,9 @@ namespace GruffPhp\Results\Diff;
  */
 final readonly class UnifiedDiffParser
 {
+    // With --no-prefix Git repeats the literal path, including unquoted spaces and any leading a/ or b/ directory.
+    private const PREFIXLESS_SAME_PATH = '~^diff --git (.+) \1$~D';
+
     /**
      * Collects changed paths and new-side ranges from unified diff text.
      * A hunk that only removes lines still has an anchor in the surviving file. A deleted file has no new lines to anchor.
@@ -42,15 +45,18 @@ final readonly class UnifiedDiffParser
                 $this->consumeHunkBodyLine($line, $currentFile, $currentNewLine, $changedLines);
                 continue;
             }
-            // A permission-only change or empty new file has no +++ header. Git's file header identifies the destination.
+            // Git can omit the +++ header. Keep the section header until we know whether a destination survives.
             if (str_starts_with($line, 'diff --git ')) {
                 $gitHeader = $line;
                 continue;
             }
-            // Both names match for a chmod or addition. Matching them together preserves spaces and directory names containing " b/".
-            if ((str_starts_with($line, 'new mode ') || str_starts_with($line, 'new file mode '))
-                && preg_match('~^diff --git ("?)a/(.+)\1 \1b/\2\1$~D', $gitHeader, $path) === 1) {
-                $this->appendChangedFile($this->normaliseHeaderPath($path[1] . $path[2] . $path[1]), $changedFiles, $changedLines);
+            if (str_starts_with($line, 'deleted file mode ')) {
+                $gitHeader = '';
+                continue;
+            }
+            $destination = $this->metadataDestination($gitHeader, $line);
+            if ($destination !== null) {
+                $this->appendChangedFile($destination, $changedFiles, $changedLines);
                 continue;
             }
             // A `--- ` line opens a file's diff; note its old path in case the new side turns out to be a deletion.
@@ -95,8 +101,6 @@ final readonly class UnifiedDiffParser
             )) {
                 continue;
             }
-
-
         }
 
         // Sort the files and their range buckets so the changed set is stable run to run and diff-friendly in reports.
@@ -252,7 +256,7 @@ final readonly class UnifiedDiffParser
             }
         }
         if ($this->isGitMetadataChange($line)) {
-            if (str_starts_with($line, 'Binary files ') || $line === 'GIT binary patch') {
+            if ($this->isBinaryMarker($line)) {
                 $state['needsContentDiff'] = false;
             }
             $state['hasChange'] = true;
@@ -325,6 +329,10 @@ final readonly class UnifiedDiffParser
                 $this->assertSafeStdinHeaderPath($same[1] . $same[3] . $same[1]);
                 return;
             }
+        }
+        if (preg_match(self::PREFIXLESS_SAME_PATH, $line, $same) === 1) {
+            $this->assertSafeStdinHeaderPath($same[1]);
+            return;
         }
         $tail = trim(substr($line, strlen('diff --git ')));
         $tokens = $this->splitGitHeaderTokens($tail);
@@ -511,14 +519,42 @@ final readonly class UnifiedDiffParser
     private function isGitMetadataChange(string $line): bool
     {
         // Each prefix names a line Git writes for a change that can appear without text hunks.
-        foreach (['new file mode ', 'deleted file mode ', 'new mode ', 'rename to ', 'copy to ', 'Binary files '] as $prefix) {
+        foreach (['new file mode ', 'deleted file mode ', 'new mode ', 'rename to ', 'copy to '] as $prefix) {
             // One matching prefix is enough to mark the file changed.
             if (str_starts_with($line, $prefix)) {
                 return true;
             }
         }
 
-        return $line === 'GIT binary patch';
+        return $this->isBinaryMarker($line);
+    }
+
+    /**
+     * Select a file even when Git has no text hunks. Binary edits still need parsing so a NUL byte can invalidate the scan.
+     *
+     * @param string $gitHeader - Active Git header, empty after a deletion or a text header.
+     * @param string $line - Current line outside a hunk.
+     * @return string|null - The surviving path, or null when another header must supply it.
+     */
+    private function metadataDestination(string $gitHeader, string $line): ?string
+    {
+        if (!str_starts_with($line, 'new mode ') && !str_starts_with($line, 'new file mode ') && !$this->isBinaryMarker($line)) {
+            return null;
+        }
+        // Matching both paths preserves spaces and directory names containing " b/". Renames and copies have their own headers.
+        if (preg_match('~^diff --git ("?)a/(.+)\1 \1b/\2\1$~D', $gitHeader, $path) === 1) {
+            return $this->normaliseHeaderPath($path[1] . $path[2] . $path[1]);
+        }
+        return preg_match(self::PREFIXLESS_SAME_PATH, $gitHeader, $path) === 1 ? $this->normaliseHeaderPath($path[1]) : null;
+    }
+
+    /**
+     * @param string $line - Git metadata outside a text hunk.
+     * @return bool - True for a binary difference notice or the start of an encoded binary patch.
+     */
+    private function isBinaryMarker(string $line): bool
+    {
+        return str_starts_with($line, 'Binary files ') || $line === 'GIT binary patch';
     }
 
     /**

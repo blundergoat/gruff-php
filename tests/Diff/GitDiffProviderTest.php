@@ -145,7 +145,7 @@ final class GitDiffProviderTest extends TestCase
     }
 
     /**
-     * Permission changes, empty additions and copies still select files without text hunks.
+     * Permission changes, binary edits, empty additions and copies still select files without text hunks.
      * Removing the package prefix can reveal a drive prefix even in the name of a non-source file.
      *
      * @return void - Checks complete paths with spaces and Git quoting, and rejection of a drive prefix after rebasing.
@@ -175,6 +175,20 @@ final class GitDiffProviderTest extends TestCase
             self::assertSame($paths, $provider->changedLines($package, 'unstaged')->changedFiles);
             self::assertSame($paths, $parsed['files']);
             self::assertSame(array_fill_keys($paths, []), $parsed['lines']);
+
+            // Stage the mode changes and a binary file to delete. Only the binary edit should select a surviving file.
+            file_put_contents($package . '/' . $paths[1], "\0", FILE_APPEND);
+            $this->runGit($package, 'add', '.');
+            file_put_contents($package . '/' . $paths[0], "\0", FILE_APPEND);
+            unlink($package . '/' . $paths[1]);
+            $prefixes = ['--src-prefix=a/', '--dst-prefix=b/'];
+            foreach ([$prefixes, [...$prefixes, '--binary'], ['--no-prefix']] as $options) {
+                $binary = (new Process(['git', 'diff', ...$options], $package))->mustRun()->getOutput();
+                $parsed = $provider->parseStdinPatch($package, $binary);
+                self::assertSame([$paths[0]], $parsed['files']);
+                self::assertSame([$paths[0] => []], $parsed['lines']);
+            }
+
             // Git also omits text headers when adding an empty source file.
             $emptyFile = "diff --git a/package/Empty.php b/package/Empty.php\nnew file mode 100644\nindex 0000000..e69de29\n";
             self::assertSame(['Empty.php'], $provider->parseStdinPatch($package, $emptyFile)['files']);
