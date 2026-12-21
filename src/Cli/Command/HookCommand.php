@@ -308,7 +308,7 @@ final class HookCommand extends Command
     {
         $diffMode = (string)$this->diffMode($input);
         // Reject explicit Git range syntax (`..` or trailing `^!`, `^@`, `^-`) under size-crossing comparisons.
-        $isRangeRef = preg_match('/\.\.|\^[!@-]$/', $diffMode) === 1;
+        $isRangeRef = preg_match('/\.\.|\^(?:[!@]|-[0-9]*)$/', $diffMode) === 1;
         if ((bool)$input->getOption('report-size-crossings')
             && (count((array)$input->getOption('diff')) !== 1
                 || in_array($this->diffMode($input), [null, '-', 'staged', 'unstaged'], true)

@@ -32,6 +32,8 @@ final class HookCliFilteringTest extends CliTestCase
                 ['--diff', 'HEAD^!'],
                 ['--diff', 'HEAD^@'],
                 ['--diff', 'HEAD^-'],
+                ['--diff', 'HEAD^-1'],
+                ['--diff', 'HEAD^-12'],
                 ['--diff', '-'],
                 ['--diff', 'staged', '--diff', 'HEAD'],
                 ['--diff=HEAD', '--diff=staged'],
