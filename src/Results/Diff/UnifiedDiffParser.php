@@ -7,12 +7,13 @@ namespace GruffPhp\Results\Diff;
 /**
  * Parses unified diff text into changed paths and new-side line ranges for diff-scoped analysis.
  *
- * Text headers, binary edits, renames, copies, empty additions and permission-only changes register paths. Added lines and deletion anchors supply ranges.
+ * Text headers, binary edits, renames, copies, empty additions and permission changes register paths.
+ * Added lines and deletion anchors supply ranges.
  * Whole-file deletions keep the old path with no ranges unless the caller requests destinations only.
  *
  * With `--diff=-`, incomplete hunks and unfinished file sections are refused before they can select the wrong lines.
  *
- * The resulting scope describes patch locations rather than when findings were introduced.
+ * A finding inside the selected lines may predate the change.
  */
 final readonly class UnifiedDiffParser
 {
@@ -139,7 +140,7 @@ final readonly class UnifiedDiffParser
             'hasChange'        => false,
             'needsChange'      => false,
             'awaitingNewPath'  => false,
-            'needsContentDiff' => false,
+            'pendingContent'   => null,
         ];
         $expected = null;
         // Verify each file section before a hook or analysis command accepts the piped patch.
@@ -218,7 +219,7 @@ final readonly class UnifiedDiffParser
      *     hasChange: bool,
      *     needsChange: bool,
      *     awaitingNewPath: bool,
-     *     needsContentDiff: bool
+     *     pendingContent: 'addition'|'deletion'|'edit'|null
      * } $state - Mutable validation flags tracked across header lines.
      *
      * @return void - Mutates `$state` flags in place.
@@ -247,7 +248,8 @@ final readonly class UnifiedDiffParser
             }
             $this->assertSafeStdinGitHeader($line);
             $state['hasGitHeader'] = $state['needsChange'] = true;
-            $state['hasFilePair'] = $state['needsContentDiff'] = false;
+            $state['hasFilePair'] = false;
+            $state['pendingContent'] = null;
             return;
         }
         if (str_starts_with($line, '--- ')) {
@@ -266,7 +268,8 @@ final readonly class UnifiedDiffParser
                 throw $this->invalidPatch();
             }
             $state['hasChange'] = true;
-            $state['needsChange'] = $state['needsContentDiff'] = false;
+            $state['needsChange'] = false;
+            $state['pendingContent'] = null;
             return;
         }
         if ($state['hasGitHeader']) {
@@ -289,16 +292,22 @@ final readonly class UnifiedDiffParser
      *     hasChange: bool,
      *     needsChange: bool,
      *     awaitingNewPath: bool,
-     *     needsContentDiff: bool
+     *     pendingContent: 'addition'|'deletion'|'edit'|null
      * } $state - Mutable validation flags updated when metadata promises or completes a file change.
      *
      * @return void - Mutates `$state` flags in place.
-     * @throws DiffException - When a rename or copy path escapes the project root.
+     * @throws DiffException - When a file mode is invalid or a rename or copy path escapes the project root.
      */
     private function validateStdinGitMetadataLine(string $line, array &$state): void
     {
-        if ($this->indexNamesChangedContent($line) || $this->similarityNeedsContentDiff($line)) {
-            $state['needsContentDiff'] = true;
+        $indexNeedsContent = $this->indexNeedsContent($line, $state['pendingContent']);
+        if ($indexNeedsContent === false) {
+            $state['pendingContent'] = null;
+            $state['needsChange'] = false;
+            return;
+        }
+        if ($indexNeedsContent === true || $this->similarityNeedsContentDiff($line)) {
+            $state['pendingContent'] = 'edit';
             $state['needsChange'] = true;
             return;
         }
@@ -308,17 +317,21 @@ final readonly class UnifiedDiffParser
                 break;
             }
         }
-        foreach (['new file mode ', 'deleted file mode '] as $modePrefix) {
-            if (str_starts_with($line, $modePrefix) && !$this->isValidGitMode(substr($line, strlen($modePrefix)))) {
+        foreach (['new file mode ' => 'addition', 'deleted file mode ' => 'deletion'] as $modePrefix => $change) {
+            if (!str_starts_with($line, $modePrefix)) {
+                continue;
+            }
+            if (!$this->isValidGitMode(substr($line, strlen($modePrefix)))) {
                 throw $this->invalidPatch();
             }
+            $state['pendingContent'] = $state['pendingContent'] === null ? $change : 'edit';
         }
         if ($this->isGitMetadataChange($line)) {
             if ($this->isBinaryMarker($line)) {
-                $state['needsContentDiff'] = false;
+                $state['pendingContent'] = null;
             }
             $state['hasChange'] = true;
-            $state['needsChange'] = $state['needsContentDiff'];
+            $state['needsChange'] = $state['pendingContent'] !== null;
         }
     }
 
@@ -344,27 +357,33 @@ final readonly class UnifiedDiffParser
 
     /**
      * Checks whether a Git index line still requires a hunk or binary marker.
+     * An empty file needs neither, but the zero ID must be on the side where the file is absent.
      *
      * @param string $line - Non-hunk header line inside a Git file section.
+     * @param string|null $pendingContent - The change still awaiting content, or null when no earlier header requires it.
      *
-     * @return bool - True when the section must be followed by a text diff or binary marker before ending.
+     * @return bool|null - True for a required diff, false for a proven empty file change, null to keep the current state.
      */
-    private function indexNamesChangedContent(string $line): bool
+    private function indexNeedsContent(string $line, ?string $pendingContent): ?bool
     {
-        // Complete index lines carry `<old>..<new>` hex blob prefixes and an optional octal file mode.
-        if (preg_match('/^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]+)?$/', $line, $blobs) === 1) {
-            if (trim($blobs[1], '0') === '' || trim($blobs[2], '0') === '') {
-                // An all-zero ID marks the absent side. Only an empty blob on the other side needs no content marker.
-                $existingBlobId = trim($blobs[1], '0') === '' ? $blobs[2] : $blobs[1];
-
-                return !str_starts_with(hash('sha1', "blob 0\0"), $existingBlobId) && !str_starts_with(hash('sha256', "blob 0\0"), $existingBlobId);
-            }
-
-            return $blobs[1] !== $blobs[2];
+        if (!str_starts_with($line, 'index ')) {
+            return null;
+        }
+        // Git abbreviates both IDs to at least four digits, including the all-zero side.
+        if (preg_match('/^index ([0-9a-f]{4,})\.\.([0-9a-f]{4,})(?: [0-7]{6})?$/', $line, $blobs) !== 1) {
+            // An index cut off inside either ID or before the mode still needs a hunk or binary marker.
+            return $pendingContent !== null || preg_match('/^index [0-9a-f]*\.{0,2}[0-9a-f]* ?$/', $line) === 1 ? true : null;
+        }
+        // Only the absent side of an addition or deletion can be all zeroes.
+        if ($pendingContent === 'addition' && trim($blobs[1], '0') === '') {
+            $presentBlobId = $blobs[2];
+        } elseif ($pendingContent === 'deletion' && trim($blobs[2], '0') === '') {
+            $presentBlobId = $blobs[1];
+        } else {
+            return $pendingContent !== null || $blobs[1] !== $blobs[2] ? true : null;
         }
 
-        // Partial index lines truncated mid-range also fail closed until a content diff or binary marker finishes the section.
-        return preg_match('/^index [0-9a-f]*\.{0,2}[0-9a-f]* ?$/', $line) === 1;
+        return !str_starts_with(hash('sha1', "blob 0\0"), $presentBlobId) && !str_starts_with(hash('sha256', "blob 0\0"), $presentBlobId);
     }
 
     /**

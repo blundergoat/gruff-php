@@ -200,9 +200,12 @@ final class GitDiffProviderTest extends TestCase
                 self::assertSame([$paths[0] => []], $parsed['lines']);
             }
 
-            // Git also omits text headers when adding an empty source file.
+            // Git omits hunks for empty files. Only the addition leaves a file to scan.
+            // The two cases use the empty blob IDs for SHA-1 and SHA-256 repositories.
             $emptyFile = "diff --git a/package/Empty.php b/package/Empty.php\nnew file mode 100644\nindex 0000000..e69de29\n";
             self::assertSame(['Empty.php'], $provider->parseStdinPatch($package, $emptyFile)['files']);
+            $emptyDeletion = "diff --git a/package/Gone.php b/package/Gone.php\ndeleted file mode 100644\nindex 473a0f4..0000000\n";
+            self::assertSame([], $provider->parseStdinPatch($package, $emptyDeletion)['files']);
             $copy = "diff --git a/package/Original.php b/package/New copy.php\nsimilarity index 100%\ncopy from package/Original.php\ncopy to package/New copy.php\n";
             self::assertSame(['New copy.php'], $provider->parseStdinPatch($package, $copy)['files']);
 
@@ -1076,8 +1079,8 @@ PHP;
     }
 
     /**
-     * Verifies stdin patch validation refuses truncated edited renames, escaping paths, and unmapped mnemonic prefixes,
-     * while saved `+++ /dev/null` deletions select no surviving files.
+     * Rejects incomplete file sections, escaping paths and unmapped mnemonic prefixes on stdin.
+     * A complete deletion with `+++ /dev/null` leaves no file to scan.
      *
      * @return void - Asserts each invalid patch throws DiffException and deletion-only patches return no files.
      */
@@ -1105,6 +1108,14 @@ PHP;
                 $header . "Binary files a/Example.php\n",
                 $header . "old mode 100644\nnew mode invalid\n",
                 $header . "new file mode 100649\n",
+                $header . "new file mode 100644\n",
+                $header . "deleted file mode 100644\n",
+                $header . "new file mode 100644\nindex e69de29..0000000\n",
+                $header . "deleted file mode 100644\nindex 1234567..1234567\n",
+                $header . "new file mode 100644\nindex 0000000..e69\n",
+                $header . "deleted file mode 100644\nindex 473a0f4..0",
+                $header . "new file mode 100644\nindex 1234567..1234567\nindex 0000000..e69de29\n",
+                $header . "new file mode 100644\ndeleted file mode 100644\nindex 0000000..e69de29\n",
                 "diff --git a/only.php\nnew file mode 100644\nindex 0000000..e69de29\n",
                 "--- Example.php\n+++ Example.php\n@@ -1 +1 @@\n-a\n+b\nrename to other.php\n",
                 "diff --git a/New.php b/New.php\nnew file mode 100644\nindex 0000000..1234567\n",
