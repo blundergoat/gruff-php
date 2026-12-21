@@ -405,6 +405,34 @@ final class SourceDiscoveryTest extends TestCase
     }
 
     /**
+     * Verify diff discovery skips changed non-source symlinks and preserves POSIX backslash operands verbatim.
+     *
+     * @return void - Asserts a changed Markdown symlink succeeds while a missing backslash operand stays missing.
+     */
+    public function testDiffDiscoverySkipsNonSourceSymlinksAndPreservesPosixBackslashOperand(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('POSIX symlink and backslash semantics only.');
+        }
+
+        $root = $this->tempDir();
+        $this->writeFile($root, 'AGENTS.md', "# Guide\n");
+        $this->writeFile($root, 'assets/logo.bin', "bin\n");
+        $this->writeFile($root, 'src/a.php', "<?php\n");
+        self::assertTrue(symlink($root . '/AGENTS.md', $root . '/CLAUDE.md'));
+        self::assertTrue(symlink($root . '/assets/logo.bin', $root . '/logo-link.bin'));
+
+        $diffDiscovery = (new SourceDiscovery($root, ['CLAUDE.md', 'logo-link.bin', 'src/a.php']))
+            ->discover(['.'], configuredIgnorePatterns: ['CLAUDE.md']);
+        self::assertFalse($diffDiscovery->hasInputErrors());
+        self::assertSame(['src/a.php'], array_map(static fn($file): string => $file->displayPath, $diffDiscovery->files));
+
+        $backslashDiscovery = (new SourceDiscovery($root))->discover(['src\\a.php']);
+        self::assertSame([], $backslashDiscovery->files);
+        self::assertSame(['src\\a.php'], $backslashDiscovery->missingPaths);
+    }
+
+    /**
      * Resolve a source-discovery fixture root.
      *
      * @param string $name - Subdirectory name resolved under tests/Fixtures/Source.

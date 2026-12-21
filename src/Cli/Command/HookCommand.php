@@ -248,10 +248,12 @@ final class HookCommand extends Command
         $symbolRegion = $changedScope === DiffFindingFilter::SCOPE_SYMBOL ? $diff : null;
         $analysis = $this->analyse($projectRoot, $paths, $shouldIncludeIgnored, $config, $registry, $symbolRegion, $changedFiles);
         $sources = $analysis['sources'];
+        $hasFatalCurrent = $this->hasFatalCurrentDiagnostic($sources->diagnostics, $crossings);
+        // Preserve fatal current diagnostics instead of letting a base comparison replace them.
         // For a diff, compare only the files left after discovery and ignores.
         // Skip an empty selection because the base scan would interpret no operands as the whole project.
         $basePaths            = $changedFiles === null ? $paths : $sources->displayPaths();
-        $baseStableIdentities = $changedFiles !== null && $basePaths === []
+        $baseStableIdentities = $hasFatalCurrent || ($changedFiles !== null && $basePaths === [])
             ? null
             : $this->baseStableIdentities($input, $projectRoot, $basePaths, $shouldIncludeIgnored, $config, $commit);
         $hasNewOnlySource = $baseStableIdentities !== null || $this->stringOption($input, 'baseline') !== null;
@@ -304,10 +306,13 @@ final class HookCommand extends Command
      */
     private function exitGate(InputInterface $input): array|string
     {
+        $diffMode = (string)$this->diffMode($input);
+        // Reject explicit Git range syntax (`..` or trailing `^!`, `^@`, `^-`) under size-crossing comparisons.
+        $isRangeRef = preg_match('/\.\.|\^[!@-]$/', $diffMode) === 1;
         if ((bool)$input->getOption('report-size-crossings')
             && (count((array)$input->getOption('diff')) !== 1
                 || in_array($this->diffMode($input), [null, '-', 'staged', 'unstaged'], true)
-                || str_contains((string)$this->diffMode($input), '..')
+                || $isRangeRef
                 || $input->hasParameterOption(['--since', '--changed-ranges', '--baseline', '--fail-on-new'], true))) {
             return '--report-size-crossings requires only --diff working-tree or a commit ref.';
         }
@@ -786,7 +791,7 @@ final class HookCommand extends Command
     private function sizeCommit(string $projectRoot, string $ref): string
     {
         try {
-            $revision = Subprocess::run(['git', 'rev-parse', '--verify', '--end-of-options', $ref . '^{commit}'], $projectRoot);
+            $revision = Subprocess::run(['git', '-c', 'core.warnAmbiguousRefs=true', 'rev-parse', '--verify', '--end-of-options', $ref . '^{commit}'], $projectRoot);
         } catch (ProcessException $exception) {
             throw new DiffException('Unable to resolve the size comparison.', previous: $exception);
         }
@@ -818,8 +823,38 @@ final class HookCommand extends Command
             throw new DiffException('Unable to read the size comparison.');
         }
         $parsed = (new UnifiedDiffParser())->parse($process->getOutput());
+        foreach ($parsed['files'] as $file) {
+            // A drive prefix or literal backslash cannot be represented unambiguously across platforms in machine reports.
+            if (str_contains($file, '\\') || preg_match('/^[A-Za-z]:/', $file) === 1) {
+                throw new DiffException('A changed path has a drive prefix or literal backslash and cannot be represented in reports.');
+            }
+        }
 
         return new DiffResult(true, 'diff', $commit, $parsed['lines'], $parsed['files'], 'Compared with the requested commit.');
+    }
+
+    /**
+     * Inspects current-scan diagnostics for fatal failures and rejects deep-scan-truncated files during size comparisons.
+     *
+     * @param list<RunDiagnostic> $diagnostics - Diagnostics emitted while scanning the live working tree.
+     * @param bool                $crossings   - Whether `--report-size-crossings` requires complete structural size measurements.
+     *
+     * @return bool - True when any current diagnostic is fatal and must be preserved instead of running a base comparison.
+     * @throws DiffException - When `--report-size-crossings` hits a `bounded-deep-scan` file whose methods were not measured.
+     */
+    private function hasFatalCurrentDiagnostic(array $diagnostics, bool $crossings): bool
+    {
+        $hasFatal = false;
+        foreach ($diagnostics as $diagnostic) {
+            if ($diagnostic->isFatal) {
+                $hasFatal = true;
+            }
+            if ($crossings && $diagnostic->type === 'bounded-deep-scan') {
+                throw new DiffException('Unable to analyse current method sizes within the deep-scan budget.');
+            }
+        }
+
+        return $hasFatal;
     }
 
     /**
@@ -889,10 +924,10 @@ final class HookCommand extends Command
                 registry:             $registry,
             );
 
-            // A file that failed to parse may already have exceeded the limit. Its missing measurements cannot establish a crossing.
+            // A file that failed to parse or hit the deep-scan budget may already have exceeded the limit.
             if ($crossings) {
                 foreach ($analysis['sources']->diagnostics as $diagnostic) {
-                    if ($diagnostic->isFatal) {
+                    if ($diagnostic->isFatal || $diagnostic->type === 'bounded-deep-scan') {
                         throw new DiffException('Unable to analyse the prior method sizes.');
                     }
                 }

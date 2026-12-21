@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Tests\Console;
 
+use GruffPhp\Results\Diff\GitDiffProvider;
 use JsonException;
 use Symfony\Component\Process\Process;
 
@@ -167,6 +168,26 @@ final class NewFindingsGateCliTest extends CliTestCase
     }
 
     /**
+     * A branch and tag can name the same commit even when the repository suppresses ambiguity warnings.
+     *
+     * @return void - The hook refuses the ambiguous size base before reporting any findings.
+     * @throws JsonException - If the hook fails to return a machine report.
+     */
+    public function testHookRejectsAmbiguousSizeBaseWithWarningsDisabled(): void
+    {
+        $this->recordBase();
+        $this->git(['config', 'core.warnAmbiguousRefs', 'false']);
+        $this->git(['branch', 'collision']);
+        $this->git(['tag', 'collision']);
+        $process = $this->runGruff(['hook', 'src', '--no-config', '--diff', 'collision', '--report-size-crossings']);
+        self::assertSame(2, $process->getExitCode());
+        $report = $this->decodeJsonOutput($process);
+        self::assertSame([], $report['findings']);
+        self::assertIsArray($report['diagnostics']);
+        self::assertSame(['changed-region'], array_column($report['diagnostics'], 'type'));
+    }
+
+    /**
      * @return void - Gives the isolated fixture a HEAD for comparisons against later edits.
      */
     private function recordBase(): void
@@ -206,6 +227,55 @@ final class NewFindingsGateCliTest extends CliTestCase
             'src/Calc.php',
             "<?php\n\nnamespace Demo;\n\n/**\n * Calc fixture for the new-findings gate.\n */\nclass Calc\n{\n    /**\n     * Add one to the amount.\n     *\n     * @param int \$amount Amount to increment.\n     * @return int Incremented amount.\n     */\n    public function alpha(int \$amount): int\n    {\n        return \$amount + 1;\n    }\n{$beta}}\n",
         );
+    }
+
+    /**
+     * Verifies intermediate launch directories rebase stdin patches cleanly and GIT_CEILING_DIRECTORIES blocks parent .git fallback.
+     *
+     * @return void - Asserts package-relative rebasing and standalone resolution beneath a ceiling directory.
+     */
+    public function testIntermediateLaunchDirAndGitCeilingRespect(): void
+    {
+        $this->writeProjectFile('packages/app/composer.json', "{\"name\":\"demo/app\"}\n");
+        $this->writeProjectFile('packages/app/src/App.php', "<?php\n// v1\n");
+        $this->git(['init', '-q']);
+        $this->git(['add', '.']);
+        $this->writeProjectFile('packages/app/src/App.php', "<?php\n// v2\n");
+
+        $packages = $this->project . '/packages';
+        $app = $packages . '/app';
+        $diff = new Process(['git', 'diff', '--relative', '--src-prefix=a/', '--dst-prefix=b/', '-U0', '--', 'app/src/App.php'], $packages);
+        $diff->mustRun();
+
+        $provider = new GitDiffProvider();
+        $previousCwd = getcwd();
+        $previousCeiling = getenv('GIT_CEILING_DIRECTORIES');
+        $hadServerCeiling = array_key_exists('GIT_CEILING_DIRECTORIES', $_SERVER);
+        $previousServerCeiling = $_SERVER['GIT_CEILING_DIRECTORIES'] ?? null;
+        try {
+            self::assertTrue(chdir($packages));
+            self::assertSame(['src/App.php'], $provider->parseStdinPatch($app, $diff->getOutput())['files']);
+
+            $isolated = $this->project . '/sub/isolated';
+            mkdir($isolated, 0777, true);
+            $ceiling = realpath($this->project . '/sub');
+            self::assertIsString($ceiling);
+            putenv('GIT_CEILING_DIRECTORIES=' . $ceiling);
+            $_SERVER['GIT_CEILING_DIRECTORIES'] = $ceiling;
+            self::assertTrue(chdir($isolated));
+            $standalone = "diff --git a/Local.php b/Local.php\n--- a/Local.php\n+++ b/Local.php\n@@ -1 +1 @@\n-a\n+b\n";
+            self::assertSame(['Local.php'], $provider->parseStdinPatch($isolated, $standalone)['files']);
+        } finally {
+            putenv($previousCeiling === false ? 'GIT_CEILING_DIRECTORIES' : 'GIT_CEILING_DIRECTORIES=' . $previousCeiling);
+            if ($hadServerCeiling) {
+                $_SERVER['GIT_CEILING_DIRECTORIES'] = $previousServerCeiling;
+            } else {
+                unset($_SERVER['GIT_CEILING_DIRECTORIES']);
+            }
+            if (is_string($previousCwd)) {
+                chdir($previousCwd);
+            }
+        }
     }
 
     /**

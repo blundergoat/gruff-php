@@ -141,18 +141,71 @@ final readonly class UnifiedDiffParser
             'awaitingNewPath'  => false,
             'needsContentDiff' => false,
         ];
+        $expected = null;
         // Verify each file section before a hook or analysis command accepts the piped patch.
         foreach ($this->patchLines($diff, true) as [$line, $inHunk]) {
             // Body line counts have already been checked. Only headers can start the next file.
             if ($inHunk) {
                 continue;
             }
+            if ($state['hasGitHeader']) {
+                $expected = $this->nextMetadataHeader($line, $expected);
+            }
             $this->validateStdinHeaderLine($line, $state);
         }
         // A valid first change cannot make a truncated final section usable.
-        if (!$state['hasChange'] || $state['needsChange'] || $state['awaitingNewPath']) {
+        if ($expected !== null || !$state['hasChange'] || $state['needsChange'] || $state['awaitingNewPath']) {
             throw $this->invalidPatch();
         }
+    }
+
+    /**
+     * Git writes mode changes, renames and copies in adjacent pairs before any text hunks.
+     *
+     * @param string $line - Current Git header.
+     * @param string|null $expected - Required second prefix, or null outside a pair.
+     * @return string|null - Required prefix on the next line, or null when the pair is complete.
+     * @throws DiffException - If a pair is incomplete or mismatched.
+     */
+    private function nextMetadataHeader(string $line, ?string $expected): ?string
+    {
+        if ($expected !== null) {
+            if (!str_starts_with($line, $expected) || $line === $expected) {
+                throw $this->invalidPatch();
+            }
+            if ($expected === 'new mode ' && !$this->isValidGitMode(substr($line, strlen($expected)))) {
+                throw $this->invalidPatch();
+            }
+
+            return null;
+        }
+        foreach (['old mode ' => 'new mode ', 'rename from ' => 'rename to ', 'copy from ' => 'copy to '] as $first => $second) {
+            if (str_starts_with($line, $second) || $line === $first) {
+                throw $this->invalidPatch();
+            }
+            if (str_starts_with($line, $first)) {
+                if ($first === 'old mode ' && !$this->isValidGitMode(substr($line, strlen($first)))) {
+                    throw $this->invalidPatch();
+                }
+
+                return $second;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Reports whether a Git mode metadata value is a six-digit octal file mode.
+     *
+     * @param string $modeValue - Substring after `old mode `, `new mode `, `new file mode `, or `deleted file mode `.
+     *
+     * @return bool - True only for valid six-digit octal modes such as `100644` or `100755`.
+     */
+    private function isValidGitMode(string $modeValue): bool
+    {
+        // Git writes file permissions as exactly six octal digits (e.g. 100644, 100755, 120000).
+        return preg_match('/^[0-7]{6}$/D', $modeValue) === 1;
     }
 
     /**
@@ -220,8 +273,8 @@ final readonly class UnifiedDiffParser
             $this->validateStdinGitMetadataLine($line, $state);
             return;
         }
-        // A rename or copy outside a Git section would introduce an unvalidated destination.
-        if (preg_match('/^(?:rename|copy) (?:to|from) /', $line) === 1) {
+        // A rename, copy, or binary patch marker outside a Git section would bypass header validation.
+        if ($line === 'GIT binary patch' || preg_match('/^(?:rename|copy) (?:to|from) /', $line) === 1) {
             throw $this->invalidPatch();
         }
     }
@@ -253,6 +306,11 @@ final readonly class UnifiedDiffParser
             if (str_starts_with($line, $prefix)) {
                 $this->assertSafeStdinHeaderPath(substr($line, strlen($prefix)));
                 break;
+            }
+        }
+        foreach (['new file mode ', 'deleted file mode '] as $modePrefix) {
+            if (str_starts_with($line, $modePrefix) && !$this->isValidGitMode(substr($line, strlen($modePrefix)))) {
+                throw $this->invalidPatch();
             }
         }
         if ($this->isGitMetadataChange($line)) {
@@ -352,6 +410,11 @@ final readonly class UnifiedDiffParser
         if ($destinationSeparator !== false) {
             $this->assertSafeStdinHeaderPath(substr($tail, 0, $destinationSeparator), 'a/');
             $this->assertSafeStdinHeaderPath(substr($tail, $destinationSeparator + 1), 'b/');
+            return;
+        }
+        // A diff --git line with fewer than two valid paths is truncated.
+        if (count($tokens) < 2) {
+            throw $this->invalidPatch();
         }
     }
 
@@ -443,12 +506,12 @@ final readonly class UnifiedDiffParser
             array_pop($lines);
         }
         // The advertised line counts distinguish changed source from the next file header.
-        foreach ($lines as $line) {
+        for ($index = 0, $count = count($lines); $index < $count; $index++) {
+            $line = $lines[$index];
             // Git’s end-of-file marker describes the preceding line and consumes no source line.
             if ($line === '\\ No newline at end of file') {
                 continue;
             }
-            $prefix = $line[0] ?? '';
             // Until both sides are complete, the next record belongs to this hunk.
             if (max($oldLinesRemaining, $newLinesRemaining) > 0) {
                 // A valid body line keeps its source position even when it resembles a patch header.
@@ -462,18 +525,17 @@ final readonly class UnifiedDiffParser
                 }
                 $oldLinesRemaining = $newLinesRemaining = 0;
             }
-            // The optional counts default to one on either side of an @@ header.
-            if (preg_match('/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/', $line, $counts, PREG_UNMATCHED_AS_NULL) === 1) {
-                $oldLinesRemaining = (int) ($counts[1] ?? 1);
-                $newLinesRemaining = (int) ($counts[2] ?? 1);
-                $afterHunk         = true;
-            } else {
-                $extraBody = $afterHunk && in_array($prefix, [' ', '+', '-'], true) && !str_starts_with($line, '--- ') && $line !== '-- ';
-                // A stray body line or malformed hunk header would shift the locations reported for this patch.
-                if ($strict && ($extraBody || str_starts_with($line, '@@'))) {
-                    throw $this->invalidPatch();
-                }
-                $afterHunk = false;
+            // File headers and email signatures can follow a hunk even though both start with a minus.
+            $extraBody = $afterHunk && in_array($line[0] ?? '', [' ', '+', '-'], true) && !str_starts_with($line, '--- ') && $line !== '-- ';
+            if ($strict && $extraBody) {
+                throw $this->invalidPatch();
+            }
+            $afterHunk = str_starts_with($line, '@@');
+            if ($afterHunk) {
+                [$oldLinesRemaining, $newLinesRemaining] = $this->hunkCounts($line, $strict);
+            }
+            if ($strict && $line === 'GIT binary patch') {
+                $index = $this->binaryPatchEnd($lines, $index + 1);
             }
             yield [$line, false];
         }
@@ -481,6 +543,33 @@ final readonly class UnifiedDiffParser
         if ($strict && max($oldLinesRemaining, $newLinesRemaining) > 0) {
             throw $this->invalidPatch();
         }
+    }
+
+    /**
+     * Read both sides of a hunk. A line number of zero can only describe an empty side.
+     *
+     * @param string $line - Header beginning with @@.
+     * @param bool $strict - Reject malformed headers on stdin.
+     * @return array{int, int} - Old and new line counts.
+     * @throws DiffException - When a supplied range is malformed or starts before line one.
+     */
+    private function hunkCounts(string $line, bool $strict): array
+    {
+        // Each range contains a start position and an optional count that defaults to one.
+        if (preg_match('/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/', $line, $counts, PREG_UNMATCHED_AS_NULL) !== 1) {
+            if ($strict) {
+                throw $this->invalidPatch();
+            }
+
+            return [0, 0];
+        }
+        $old = (int) ($counts[2] ?? 1);
+        $new = (int) ($counts[4] ?? 1);
+        if ($strict && (((int) $counts[1] === 0 && $old > 0) || ((int) $counts[3] === 0 && $new > 0))) {
+            throw $this->invalidPatch();
+        }
+
+        return [$old, $new];
     }
 
     /**
@@ -507,6 +596,73 @@ final readonly class UnifiedDiffParser
     private function invalidPatch(): DiffException
     {
         return new DiffException('Stdin did not contain a unified diff. Pipe the output of git diff, or nothing when there is no change.');
+    }
+
+    /**
+     * Git may include a reverse block immediately after the forward block.
+     *
+     * @param array<int, string> $lines - Patch records without line terminators.
+     * @param int $start - First record after the binary marker.
+     * @return int - Last record of the binary patch.
+     * @throws DiffException - When either block is incomplete.
+     */
+    private function binaryPatchEnd(array $lines, int $start): int
+    {
+        $end = $this->binaryBlockEnd($lines, $start);
+        // Both block types can appear in either direction, at most once each (forward + optional reverse).
+        if (preg_match('/^(?:literal|delta) /', $lines[$end + 1] ?? '') === 1) {
+            $end = $this->binaryBlockEnd($lines, $end + 1);
+        }
+        if (preg_match('/^(?:literal|delta) /', $lines[$end + 1] ?? '') === 1) {
+            throw $this->invalidPatch();
+        }
+
+        return $end;
+    }
+
+    /**
+     * Validate a binary block without applying it to the working tree.
+     *
+     * @param array<int, string> $lines - Patch records without line terminators.
+     * @param int $start - Index of the literal or delta header.
+     * @return int - Index of the terminating blank line.
+     * @throws DiffException - If the block lacks a length, encoded data or terminator.
+     */
+    private function binaryBlockEnd(array $lines, int $start): int
+    {
+        // Git declares the uncompressed byte count before the encoded rows.
+        if (preg_match('/^(?:literal|delta) [0-9]+$/D', $lines[$start] ?? '') !== 1) {
+            throw $this->invalidPatch();
+        }
+        $end = $start + 1;
+        // Each row has a length letter whose encoded group count must match its declared byte length.
+        while ($this->isValidBinaryRow($lines[$end] ?? '')) {
+            $end++;
+        }
+        if ($end === $start + 1 || ($lines[$end] ?? null) !== '') {
+            throw $this->invalidPatch();
+        }
+
+        return $end;
+    }
+
+    /**
+     * Reports whether a Git base85 binary row has the exact character length required by its leading byte-count marker.
+     *
+     * @param string $encodedLine - One encoded line inside a `GIT binary patch` block.
+     *
+     * @return bool - True when the row matches Git's base85 framing and exact length formula.
+     */
+    private function isValidBinaryRow(string $encodedLine): bool
+    {
+        // A Git base85 line starts with a byte-count letter followed by one or more five-character printable groups.
+        if (preg_match('/^[A-Za-z](?:[!-~]{5})+$/D', $encodedLine) !== 1) {
+            return false;
+        }
+        $markerCode = ord($encodedLine[0]);
+        $bytes = $markerCode <= 90 ? $markerCode - 64 : $markerCode - 96 + 26;
+
+        return strlen($encodedLine) === 1 + (intdiv($bytes + 3, 4) * 5);
     }
 
     /**
@@ -554,7 +710,8 @@ final readonly class UnifiedDiffParser
      */
     private function isBinaryMarker(string $line): bool
     {
-        return str_starts_with($line, 'Binary files ') || $line === 'GIT binary patch';
+        return $line === 'GIT binary patch'
+            || (str_starts_with($line, 'Binary files ') && str_contains($line, ' and ') && str_ends_with($line, ' differ'));
     }
 
     /**

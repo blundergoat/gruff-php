@@ -195,6 +195,7 @@ final readonly class SourceDiscovery
             $type = $this->sourceType($absolutePath);
 
             if ($type !== null) {
+                $this->rejectChangedSymlink($absolutePath);
                 $this->requirePortablePath($absolutePath, $displayPath);
                 $files[$this->canonicalPath($absolutePath)] = new SourceFile(
                     $this->canonicalPath($absolutePath),
@@ -216,6 +217,7 @@ final readonly class SourceDiscovery
 
                 if ($type !== null) {
                     $displayPath = $this->displayPath($canonicalPath);
+                    $this->rejectChangedSymlink($file->getPathname());
                     $this->requirePortablePath($file->getPathname(), $displayPath);
                     $files[$canonicalPath] = new SourceFile($canonicalPath, $displayPath, $type);
                 }
@@ -249,7 +251,11 @@ final readonly class SourceDiscovery
                 if (!$isDir && !$this->isInDiffScope($path, $displayPath)) {
                     return false;
                 }
-                $decision    = $this->ignoreResolver->decide($displayPath, $path, $configuredIgnorePatterns, $shouldIncludeIgnored, false, $isDir);
+                $ignorePath  = is_link($path) ? $this->linkAwareDisplayPath($path) : $displayPath;
+                $decision    = $this->ignoreResolver->decide($ignorePath, $path, $configuredIgnorePatterns, $shouldIncludeIgnored, false, $isDir);
+                if (!$decision->ignored && $ignorePath !== $displayPath) {
+                    $decision = $this->ignoreResolver->decide($displayPath, $path, $configuredIgnorePatterns, $shouldIncludeIgnored, false, $isDir);
+                }
 
 
                 if (!$decision->ignored) {
@@ -340,12 +346,9 @@ final readonly class SourceDiscovery
      */
     private function absolutePath(string $path): string
     {
-        // On POSIX a backslash or leading space can be part of a real name. Preserve it before any separator conversion.
+        // On POSIX a backslash or leading space is a literal filename character; never rewrite it to a slash separator.
         if (DIRECTORY_SEPARATOR === '/' && (str_contains($path, '\\') || trim($path) !== $path)) {
-            $native = str_starts_with($path, '/') ? $path : $this->projectRoot . '/' . $path;
-            if (trim($path) !== $path || file_exists($native)) {
-                return $native;
-            }
+            return str_starts_with($path, '/') ? $path : $this->projectRoot . '/' . $path;
         }
 
         return PathHelper::resolveAgainst($this->projectRoot, $path);
@@ -690,15 +693,26 @@ final readonly class SourceDiscovery
             return;
         }
         $relativeDisplayPath = $this->displayPath($absolutePath);
+        $ignorePath          = is_link($absolutePath) ? $displayPath : $relativeDisplayPath;
 
         $decision = $this->ignoreResolver->decide(
-            $relativeDisplayPath,
+            $ignorePath,
             $absolutePath,
             $configuredIgnorePatterns,
             false,
             $isExplicitFile,
             false,
         );
+        if (!$decision->ignored && $ignorePath !== $relativeDisplayPath) {
+            $decision = $this->ignoreResolver->decide(
+                $relativeDisplayPath,
+                $absolutePath,
+                $configuredIgnorePatterns,
+                false,
+                $isExplicitFile,
+                false,
+            );
+        }
         // Omit unsupported files such as jquery.min.js from the list of minified files skipped by the scan.
         if ($decision->ignored && $decision->pattern === PathIgnoreResolver::MINIFIED_FILE_PATTERN && $this->sourceType($absolutePath) === null) {
             return;
@@ -732,19 +746,34 @@ final readonly class SourceDiscovery
             return;
         }
 
+        $this->rejectChangedSymlink($absolutePath);
         $this->requirePortablePath($displayPath, $relativeDisplayPath);
         $canonicalPath         = $this->canonicalPath($absolutePath);
         $files[$canonicalPath] = new SourceFile($canonicalPath, $relativeDisplayPath, $type);
     }
 
     /**
-     * Limit path checks to the diff. A changed symbolic link cannot stand in for the file it points to.
+     * Refuses a changed symbolic link once ignore rules and source-type filters confirm it is an analysable file.
+     *
+     * @param string $path - Native file path selected for analysis.
+     *
+     * @return void - Passes regular files and non-diff scans without error.
+     * @throws DomainException - When following a changed link would substitute another file.
+     */
+    private function rejectChangedSymlink(string $path): void
+    {
+        if ($this->changed !== null && is_link($path)) {
+            throw new DomainException('A changed symbolic link cannot be analysed as its target.');
+        }
+    }
+
+    /**
+     * Limit path checks to the diff. Changed symbolic links remain eligible until ignore and source-type checks decide whether they are analysable.
      *
      * @param string $path - Native file being considered.
      * @param string $display - Git name or resolved project-relative path.
      *
      * @return bool - True when the diff allows the file or no diff filter applies. Ignore rules still apply.
-     * @throws DomainException - When following a changed link would substitute another file.
      */
     private function isInDiffScope(string $path, string $display): bool
     {
@@ -752,16 +781,24 @@ final readonly class SourceDiscovery
             return true;
         }
         if (is_link($path)) {
-            $name = $this->displayPath(dirname($path));
-            $name = ($name === '.' ? '' : $name . '/') . basename($path);
-            if (isset($this->changed[$name])) {
-                throw new DomainException('A changed symbolic link cannot be analysed as its target.');
-            }
-
-            return false;
+            return isset($this->changed[$this->linkAwareDisplayPath($path)]);
         }
 
         return isset($this->changed[$display]);
+    }
+
+    /**
+     * Computes the root-relative path of a symbolic link itself rather than its resolved target.
+     *
+     * @param string $path - Native filesystem path to a symbolic link.
+     *
+     * @return string - Project-relative link path preserving the link's own basename.
+     */
+    private function linkAwareDisplayPath(string $path): string
+    {
+        $parent = $this->displayPath(dirname($path));
+
+        return ($parent === '.' ? '' : $parent . '/') . basename($path);
     }
 
     /**

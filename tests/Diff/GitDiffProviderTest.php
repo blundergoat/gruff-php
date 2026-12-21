@@ -32,26 +32,36 @@ final class GitDiffProviderTest extends TestCase
     /**
      * @param string $function - Disabled PHP function needed by the Git path lookup.
      *
-     * @return void - Checks that plain and empty patches still work and a Git patch cannot silently use the wrong directory.
+     * @return void - Checks empty, plain, launch-relative and repository-relative patches without Git.
      */
-    private function assertOnlyRepositoryPathsRequireGit(string $function): void
+    private function assertStdinWithoutSubprocess(string $function): void
     {
         $probe = <<<'PHP'
             require 'vendor/autoload.php';
+            chdir($argv[1]);
             $provider = new GruffPhp\Results\Diff\GitDiffProvider();
             $patch = "--- a/app.php\n+++ b/app.php\n@@ -1 +1 @@\n-old\n+new\n";
             echo count($provider->parseStdinPatch(getcwd(), '')['files']), "\n";
             echo implode(',', $provider->parseStdinPatch(getcwd(), $patch)['files']), "\n";
-            try {
-                $provider->parseStdinPatch(getcwd(), "diff --git a/app.php b/app.php\n" . $patch);
-            } catch (GruffPhp\Results\Diff\DiffException $exception) {
-                echo $exception->getMessage();
-            }
+            $id = hash('sha1', "blob 3\0new");
+            $gitPatch = "diff --git a/app.php b/app.php\nindex 1111111..$id 100644\n" . $patch;
+            echo implode(',', $provider->parseStdinPatch(getcwd(), $gitPatch)['files']), "\n";
+            $rootPatch = str_replace('app.php', 'pkg/app.php', $gitPatch);
+            echo implode(',', $provider->parseStdinPatch(getcwd(), $rootPatch)['files']), "\n";
             PHP;
-        $process = new Process([PHP_BINARY, '-d', 'disable_functions=' . $function, '-r', $probe], dirname(__DIR__, 2));
-        $process->mustRun();
-        self::assertStringStartsWith("0\napp.php\n", $process->getOutput());
-        self::assertStringContainsString($function, $process->getOutput());
+        $root = $this->tempDir();
+        try {
+            mkdir($root . '/.git');
+            file_put_contents($root . '/.git/HEAD', "ref: refs/heads/main\n");
+            mkdir($root . '/pkg');
+            file_put_contents($root . '/app.php', 'root');
+            file_put_contents($root . '/pkg/app.php', 'new');
+            $process = new Process([PHP_BINARY, '-d', 'disable_functions=' . $function, '-r', $probe, $root . '/pkg'], dirname(__DIR__, 2));
+            $process->mustRun();
+            self::assertSame("0\napp.php\napp.php\napp.php\n", $process->getOutput());
+        } finally {
+            $this->removeDir($root);
+        }
     }
 
     /**
@@ -102,18 +112,19 @@ final class GitDiffProviderTest extends TestCase
      * Use Git's repository-relative stdin paths when scanning a nested package that has a same-named file at the repository root.
      * A `git diff --relative` patch, whose paths start at the directory Git ran in, selects the same package file.
      *
-     * @param string|null $function - Null exercises real Git paths. A disabled function limits parsing to patches that need no Git lookup.
+     * @param string|null $function - Null exercises Git. A disabled function exercises filesystem resolution.
      *
-     * @return void - Checks the selected package file and line, or the refusal to guess a repository path.
+     * @return void - Checks the selected package file and line.
      */
     #[TestWith([null])]
+    #[TestWith(['proc_open'])]
     #[TestWith(['proc_close'])]
     #[TestWith(['stream_select'])]
     #[TestWith(['stream_set_blocking'])]
     public function testStdinPatchUsesSelectedPackagePaths(?string $function): void
     {
         if ($function !== null) {
-            $this->assertOnlyRepositoryPathsRequireGit($function);
+            $this->assertStdinWithoutSubprocess($function);
 
             return;
         }
@@ -1054,6 +1065,13 @@ PHP;
         $parsed = $provider->parseStdinPatch($package, $crlfPatch);
         self::assertSame(['src/Twin.php'], $parsed['files']);
         self::assertSame([2], array_column($parsed['lines']['src/Twin.php'], 'startLine'));
+        // The saved patch must still select the package file after it leaves the index.
+        $this->runGit($package, 'rm', '--cached', '-f', 'src/Twin.php');
+        self::assertSame(['src/Twin.php'], $selected($crlfPatch));
+        // Under text=auto, a bare-CR file (w/-text) at root must not match the LF patch blob.
+        file_put_contents($repository . '/.gitattributes', "*.php text=auto\n");
+        file_put_contents($repository . '/src/Twin.php', "<?php\r// package only\r");
+        self::assertSame(['src/Twin.php'], $provider->parseStdinPatch($package, $crlfPatch)['files']);
         $this->assertStdinPatchHardeningRegressions();
     }
 
@@ -1069,7 +1087,25 @@ PHP;
 
         try {
             $provider = new GitDiffProvider();
+            $header = "diff --git a/Example.php b/Example.php\n";
+            $binary = $header . "GIT binary patch\nliteral 3\nKcmZQzVg>*J3IGNG\n";
+            self::assertSame(['Example.php'], $provider->parseStdinPatch($tempDir, $binary . "\n")['files']);
             $invalidPatches = [
+                $header . "new mode 100755\n",
+                $header . "rename to Example.php\n",
+                $header . "copy from other.php\nrename to Example.php\n",
+                "--- Example.php\n+++ Example.php\n@@ -0 +1 @@\n-a\n+b\n",
+                "--- Example.php\n+++ Example.php\n@@ -1 +0 @@\n-a\n+b\n",
+                $header . "GIT binary patch\n",
+                $binary,
+                $binary . "\ndelta 3\n",
+                $header . "GIT binary patch\nliteral 3\nKcmZQzVg>*J\n\n",
+                $binary . "\ndelta 3\nKcmZQzVg>*J3IGNG\n\ndelta 3\nKcmZQzVg>*J3IGNG\n\n",
+                "GIT binary patch\nliteral 3\nKcmZQzVg>*J3IGNG\n\n",
+                $header . "Binary files a/Example.php\n",
+                $header . "old mode 100644\nnew mode invalid\n",
+                $header . "new file mode 100649\n",
+                "diff --git a/only.php\nnew file mode 100644\nindex 0000000..e69de29\n",
                 "--- Example.php\n+++ Example.php\n@@ -1 +1 @@\n-a\n+b\nrename to other.php\n",
                 "diff --git a/New.php b/New.php\nnew file mode 100644\nindex 0000000..1234567\n",
                 "diff --git a/Old.php b/Old.php\ndeleted file mode 100644\nindex 1234567..0000000\n",

@@ -26,7 +26,9 @@ Notable user-facing changes to `gruff-php` are listed here.
 - PHPDoc checks no longer ask callers to document exceptions that a matching local catch handles.
 - Tests can read a public property through reflection without a warning when its class and visibility are clear in the same file.
 - `analyse` and `hook` recognise `./` paths in piped patches and skip unrelated files. An empty patch still reports missing operands. JSON analysis reports retain the reasons for configured exclusions.
-- Piped Git diffs in nested packages recognise edits in CRLF checkouts when the repository stores LF.
+- Piped Git diffs in nested packages recognise edits in CRLF checkouts when the repository stores LF, stream blob checks, respect `GIT_CEILING_DIRECTORIES`, rebase paths from intermediate subdirectories, and reject malformed modes and binary blocks.
+- Diff scans now skip changed non-source symlinks and keep literal POSIX backslash operands distinct from slash-separated paths.
+- `hook --report-size-crossings` now preserves fatal current diagnostics, rejects `^!`, `^@`, and `^-` range shorthands as `usage-error`, and fails closed when `bounded-deep-scan` skips structural analysis.
 
 ## 0.7.0 - 2026-12-12
 
