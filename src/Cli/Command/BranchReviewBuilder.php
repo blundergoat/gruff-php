@@ -215,6 +215,10 @@ final readonly class BranchReviewBuilder
                 $config->ignoredPathPatterns(),
                 $config->deepScanBudget(),
             );
+            // Discovery returns no files after a path error. Comparing with that would report every old finding as new.
+            if ($baseSources->discovery->pathError !== null) {
+                throw new RuntimeException('Unable to scan the comparison base. ' . $baseSources->discovery->pathError);
+            }
             $baseRegistry            = RuleRegistry::defaults();
             $baseProjectContextUnits = $shouldLoadProjectContext
                 ? $this->baseProjectContextUnits($baseRoot, $options, $config)

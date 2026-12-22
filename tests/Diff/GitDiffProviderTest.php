@@ -157,9 +157,9 @@ final class GitDiffProviderTest extends TestCase
 
     /**
      * Permission changes, binary edits, empty additions and copies still select files without text hunks.
-     * Removing the package prefix can reveal a drive prefix even in the name of a non-source file.
+     * Removing the package prefix can reveal a drive prefix. Source discovery decides whether that name matters.
      *
-     * @return void - Checks complete paths with spaces and Git quoting, and rejection of a drive prefix after rebasing.
+     * @return void - Checks complete paths with spaces and Git quoting, and keeps a drive prefix after rebasing.
      */
     public function testMetadataOnlyPatchesSelectChangedFiles(): void
     {
@@ -209,9 +209,7 @@ final class GitDiffProviderTest extends TestCase
             $copy = "diff --git a/package/Original.php b/package/New copy.php\nsimilarity index 100%\ncopy from package/Original.php\ncopy to package/New copy.php\n";
             self::assertSame(['New copy.php'], $provider->parseStdinPatch($package, $copy)['files']);
 
-            $this->expectException(DiffException::class);
-            $this->expectExceptionMessage('drive prefix');
-            $provider->parseStdinPatch($package, str_replace('Empty.php', 'a:b.bin', $emptyFile));
+            self::assertSame(['a:b.bin'], $provider->parseStdinPatch($package, str_replace('Empty.php', 'a:b.bin', $emptyFile))['files']);
         } finally {
             $this->removeDir($tempDir);
         }
@@ -416,9 +414,9 @@ final class GitDiffProviderTest extends TestCase
     }
 
     /**
-     * Working tree mode includes untracked files unless Git ignores them. Their names must fit the report even for non-source files.
+     * Working tree mode includes untracked files unless Git ignores them. Source discovery decides whether an unusual name matters.
      *
-     * @return void - Checks empty ranges for the new file, exclusion of the ignored file and rejection of drive prefixes on POSIX.
+     * @return void - Checks empty ranges for the new file, exclusion of the ignored file and a drive prefix kept on POSIX.
      */
     public function testGitDiffProviderWorkingTreeIncludesUntrackedFiles(): void
     {
@@ -439,9 +437,7 @@ final class GitDiffProviderTest extends TestCase
 
             if (DIRECTORY_SEPARATOR === '/') {
                 file_put_contents($tempDir . '/a:b.bin', '');
-                $this->expectException(DiffException::class);
-                $this->expectExceptionMessage('drive prefix');
-                (new GitDiffProvider())->changedLines($tempDir, 'working-tree');
+                self::assertContains('a:b.bin', (new GitDiffProvider())->changedLines($tempDir, 'working-tree')->changedFiles);
             }
         } finally {
             $this->removeDir($tempDir);

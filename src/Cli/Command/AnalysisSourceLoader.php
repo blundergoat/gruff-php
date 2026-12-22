@@ -108,11 +108,11 @@ final readonly class AnalysisSourceLoader
     }
 
     /**
-     * Report missing inputs and names that cannot be represented as portable paths.
+     * Report missing inputs, names that cannot be represented as portable paths, and links left out of the scan.
      *
-     * @param SourceDiscoveryResult $sourceDiscoveryResult - Discovery result with any path error and missing operands.
+     * @param SourceDiscoveryResult $sourceDiscoveryResult - Discovery result with any path error, missing operands and skipped links.
      *
-     * @return list<RunDiagnostic> - Report path error first, then missing inputs in discovery order. Empty if neither was reported.
+     * @return list<RunDiagnostic> - Report path error first, then missing inputs, then a nonfatal note for each skipped link.
      */
     private function inputDiagnostics(SourceDiscoveryResult $sourceDiscoveryResult): array
     {
@@ -126,6 +126,19 @@ final readonly class AnalysisSourceLoader
                 type:    'missing-path',
                 message: 'Input path does not exist.',
                 path:    $missingPath,
+            );
+        }
+
+        $skipReason = $this->changedFiles === null
+            ? 'Skipped a symbolic link that leads outside the project.'
+            : 'Skipped a changed symbolic link; its target is checked only if that file is in the project and changed too.';
+        foreach ($sourceDiscoveryResult->skippedLinks as $skippedLink) {
+            // The other files were still checked, so the note names the link without invalidating the run.
+            $diagnostics[] = new RunDiagnostic(
+                type:     'skipped-symlink',
+                message:  $skipReason,
+                filePath: $skippedLink,
+                isFatal:  false,
             );
         }
 

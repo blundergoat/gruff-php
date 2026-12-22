@@ -79,7 +79,6 @@ final readonly class GitDiffProvider
      * @param string $projectPrefix - Slash-terminated selected package prefix inside the repository, or empty at repo root.
      *
      * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} - Surviving destinations inside the selected package.
-     * @throws DiffException - When a rebased path cannot be represented portably in reports.
      */
     private function projectRepoPaths(array $parsed, string $originPrefix, string $projectPrefix): array
     {
@@ -90,7 +89,6 @@ final readonly class GitDiffProvider
             // A similarly named file at the repository root or in a sibling package cannot select a local finding.
             if (str_starts_with($repoPath, $projectPrefix)) {
                 $relative = substr($repoPath, strlen($projectPrefix));
-                $this->requireReportPath($relative);
                 $files[] = $relative;
                 $lines[$relative] = $parsed['lines'][$path];
             }
@@ -484,22 +482,6 @@ final readonly class GitDiffProvider
     }
 
     /**
-     * Checks every changed filename that will appear in the report, including files the analyser cannot parse.
-     *
-     * @param string $file - Git name after rebasing to the scan root, including any untracked non-source file.
-     *
-     * @return void - Accepts paths that can be included in the report's list of changes.
-     * @throws DiffException - When the name is ambiguous across platforms.
-     */
-    private function requireReportPath(string $file): void
-    {
-        // A colon in a nested name can become a drive prefix after stripping a package directory.
-        if (str_contains($file, '\\') || preg_match('/^[A-Za-z]:/', $file) === 1) {
-            throw new DiffException('A changed path has a drive prefix or literal backslash and cannot be represented in reports.');
-        }
-    }
-
-    /**
      * Runs the selected Git comparison and parses its changed paths and line ranges.
      * Working-tree mode also includes untracked, non-ignored files.
      *
@@ -561,10 +543,6 @@ final readonly class GitDiffProvider
             }
             sort($parsed['files'], SORT_STRING);
             ksort($parsed['lines'], SORT_STRING);
-        }
-
-        foreach ($parsed['files'] as $file) {
-            $this->requireReportPath($file);
         }
 
         // Local modes (staged/unstaged/working-tree) have no ref to name, so base stays null;

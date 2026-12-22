@@ -20,6 +20,7 @@ final readonly class SourceDiscoveryResult
      * @param list<string>      $ignoredPaths - Ignored display paths, retained as a plain-string compatibility surface.
      * @param list<IgnoredPath> $ignoredPathDetails - Ignored paths enriched with why they were ignored and which pattern matched.
      * @param string|null $pathError - Reason a source path prevented discovery, if any.
+     * @param list<string> $skippedLinks - Symbolic links the scan left out, sorted by project-relative name.
      */
     public function __construct(
         public array $files,
@@ -27,6 +28,7 @@ final readonly class SourceDiscoveryResult
         public array $ignoredPaths,
         public array $ignoredPathDetails = [],
         public ?string $pathError = null,
+        public array $skippedLinks = [],
     ) {
     }
 

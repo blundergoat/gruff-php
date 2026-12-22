@@ -9,6 +9,7 @@ use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Engine\Analysis\SensitiveExclusionSummary;
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Config\AnalysisConfig;
+use GruffPhp\Engine\Source\SourceDiscovery;
 use GruffPhp\Results\Baseline\BaselineApplication;
 use GruffPhp\Results\Baseline\BaselineReport;
 use GruffPhp\Results\Baseline\BaselineStore;
@@ -44,6 +45,7 @@ use GruffPhp\Results\Scoring\ScoreCalculator;
 use GruffPhp\Results\Scoring\ScoreReport;
 use GruffPhp\Results\Trend\TrendRecorder;
 use GruffPhp\Results\Trend\TrendReport;
+use GruffPhp\Support\PathHelper;
 use GruffPhp\Support\Subprocess;
 use JsonException;
 use RuntimeException;
@@ -295,6 +297,11 @@ final class AnalyseCommand extends Command
         $registry = $setup->registry;
         $diagnostics   = [];
         $reviewDiff    = $this->buildDiffResult($projectRoot, $options->changeScope->diffVs, $diagnostics);
+        // The current scan and the base scan both take these names as operands, so prepare the list once for both.
+        if ($reviewDiff !== null && $options->changeScope->isChangedOnly) {
+            $operands   = (new SourceDiscovery($projectRoot))->operandsFromDiff($reviewDiff->changedFiles, $config->ignoredPathPatterns());
+            $reviewDiff = $reviewDiff->withChangedFiles($operands);
+        }
         $diff          = $this->buildChangedDiffResult($projectRoot, $options, $diagnostics);
         $skipDiscovery = $reviewDiff === null || $diff === null
             // Discovery can start Git. Skip it so the mutation stage can explain why PHP blocked Infection.
@@ -906,8 +913,13 @@ final class AnalyseCommand extends Command
             return null;
         }
 
+        // A link to an outside folder can replace a tracked folder, so old names can still resolve through it.
+        $paths = array_values(array_filter(
+            $reviewDiff->changedFiles,
+            static fn(string $file): bool => !PathHelper::leadsToExternalFolder(PathHelper::resolveAgainst($setup->projectRoot, $file), $setup->projectRoot),
+        ));
 
-        return $reviewDiff->changedFiles;
+        return $paths === [] ? null : $paths;
     }
 
     /**

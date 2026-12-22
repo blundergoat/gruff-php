@@ -659,7 +659,8 @@ final readonly class AnalysisReport
     {
         $payload = [
             'changedFileCount' => count($diff->changedFiles),
-            'changedFiles' => $this->machinePaths($diff->changedFiles),
+            // The diff can include an excluded file whose name has no portable form. Count it, but leave the name out.
+            'changedFiles' => $this->machineInputs(array_values(array_filter($diff->changedFiles, static fn(string $file): bool => !str_contains($file, '\\')))),
             'enabled' => true,
             'message' => $diff->message,
             'mode' => $diff->mode,
@@ -760,10 +761,10 @@ final readonly class AnalysisReport
     }
 
     /**
-     * Publishes the requested inputs that have a project-relative form and leaves out the rest.
+     * Publishes the requested inputs or changed files that have a project-relative form and leaves out the rest.
      * Outside-root inputs are omitted so startup-failure reports remain serializable without exposing host paths.
      *
-     * @param list<string> $paths - Requested paths as the caller passed them.
+     * @param list<string> $paths - Requested paths as the caller passed them, or changed files from a diff.
      *
      * @return list<string> - Unique project-relative POSIX paths in first-seen order. Omits paths the report cannot represent.
      */

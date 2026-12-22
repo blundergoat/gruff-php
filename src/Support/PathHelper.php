@@ -134,6 +134,19 @@ final class PathHelper
     }
 
     /**
+     * Reports whether an existing path below the root goes through a link to a folder outside it. Folder scans do not follow such a link.
+     *
+     * @param string $path - Absolute path written below the root.
+     * @param string $root - Root directory to compare against.
+     *
+     * @return bool - True for such a link and for anything behind it. A link to an outside file does not count.
+     */
+    public static function leadsToExternalFolder(string $path, string $root): bool
+    {
+        return file_exists($path) && self::relativeToRoot(is_dir($path) ? $path : dirname($path), $root) === null;
+    }
+
+    /**
      * Normalizes separators and whitespace, then removes leading "./" segments and trailing slashes for comparison.
      *
      * @param string $path - Path to normalize for matching.

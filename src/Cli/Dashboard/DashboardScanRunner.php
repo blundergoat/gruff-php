@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Cli\Dashboard;
 
+use GruffPhp\Cli\Command\AnalyseCommandSetupBuilder;
 use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Engine\Source\SourceDiscovery;
@@ -148,19 +149,31 @@ final class DashboardScanRunner
 
     /**
      * Fingerprints discovered files, the active config, and the baseline before reusing a dashboard report.
+     * Reads them from the project that `analyse` will scan, which differs from the selected root for outside paths and subfolders.
      *
-     * @param         string                $scanRoot - Selected project root for relative paths.
+     * @param         string                $scanRoot - Selected project root, where the `analyse` subprocess starts.
      * @param         list<string>          $paths    - Selected scan targets. An empty list uses default discovery.
      * @param         array<string, string> $state    - Submitted form state for config and baseline choices.
      * @phpstan-param ScanFormState         $state    - Normalized dashboard form values.
      *
-     * @return string - Content hash used to decide whether the dashboard can reuse a report.
+     * @return string|null - Content hash used to decide whether the dashboard can reuse a report, or null when the files cannot be listed.
      */
-    private function scanInputFingerprint(string $scanRoot, array $paths, array $state): string
+    private function scanInputFingerprint(string $scanRoot, array $paths, array $state): ?string
     {
-        $discovery = (new SourceDiscovery($scanRoot))->discover($paths);
+        $projectRoot = AnalyseCommandSetupBuilder::projectRootFromTargets($scanRoot, $paths);
+        // Paths without a shared root make the subprocess report an error, so there is no file list to compare.
+        if ($projectRoot === null) {
+            return null;
+        }
+
+        $discovery = (new SourceDiscovery($projectRoot))->discover(AnalyseCommandSetupBuilder::targetsForRoot($scanRoot, $projectRoot, $paths));
+        // One unusable name empties the file list, even when the project config excludes that file and the scan succeeds.
+        if ($discovery->pathError !== null) {
+            return null;
+        }
+
         // Source discovery is a superset of the configured scan. It also captures Git and built-in ignore changes.
-        $fingerprintInputs = [$scanRoot, $state['deepScanBudget'], serialize($discovery->missingPaths), serialize($discovery->ignoredPathDetails)];
+        $fingerprintInputs = [$projectRoot, $state['deepScanBudget'], serialize($discovery->missingPaths), serialize($discovery->ignoredPathDetails), serialize($discovery->skippedLinks)];
         // Watch every discoverable file so a browser refresh can see edits in the same scope as analysis.
         foreach ($discovery->files as $file) {
             $fingerprintInputs[] = $this->fileFingerprint($file->absolutePath);
@@ -168,9 +181,11 @@ final class DashboardScanRunner
 
         // A scan requested with --no-config cannot change when a config file is edited.
         if ($state['noConfig'] !== '1') {
-            $loader = new ConfigLoader($scanRoot);
+            $loader = new ConfigLoader($projectRoot);
             // Leaving the default .gruff-php.yaml form value untouched defers to auto-discovery, so edits to legacy .gruff.yaml invalidate the cache.
-            $explicitConfig = $state['config'] !== '' && $state['config'] !== ConfigLoader::DEFAULT_CONFIG_FILE ? $state['config'] : null;
+            $explicitConfig = $state['config'] !== '' && $state['config'] !== ConfigLoader::DEFAULT_CONFIG_FILE
+                ? PathHelper::resolveAgainst($scanRoot, $state['config'])
+                : null;
             try {
                 $configPath = $loader->resolveConfigPath($explicitConfig);
                 // Include the selected config so the next dashboard refresh sees a setting change.
@@ -185,7 +200,9 @@ final class DashboardScanRunner
 
         // Check either the requested baseline or the default one so accepted findings refresh correctly.
         if ($state['noBaseline'] !== '1') {
-            $baseline            = PathHelper::resolveAgainst($scanRoot, $state['baseline'] === '' ? 'gruff-baseline.json' : $state['baseline']);
+            $baseline            = $state['baseline'] === ''
+                ? PathHelper::resolveAgainst($projectRoot, 'gruff-baseline.json')
+                : PathHelper::resolveAgainst($scanRoot, $state['baseline']);
             $fingerprintInputs[] = is_file($baseline) ? $this->fileFingerprint($baseline) : 'missing:' . $baseline;
         }
 

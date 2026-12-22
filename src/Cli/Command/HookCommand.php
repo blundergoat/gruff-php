@@ -823,12 +823,6 @@ final class HookCommand extends Command
             throw new DiffException('Unable to read the size comparison.');
         }
         $parsed = (new UnifiedDiffParser())->parse($process->getOutput());
-        foreach ($parsed['files'] as $file) {
-            // A drive prefix or literal backslash cannot be represented unambiguously across platforms in machine reports.
-            if (str_contains($file, '\\') || preg_match('/^[A-Za-z]:/', $file) === 1) {
-                throw new DiffException('A changed path has a drive prefix or literal backslash and cannot be represented in reports.');
-            }
-        }
 
         return new DiffResult(true, 'diff', $commit, $parsed['lines'], $parsed['files'], 'Compared with the requested commit.');
     }

@@ -104,6 +104,120 @@ final class DashboardScanRunnerTest extends TestCase
     }
 
     /**
+     * A new link that leaves the project adds a note to the report, so the dashboard must scan again.
+     *
+     * @return void - Asserts cache reuse before the link exists and a new scan afterward.
+     */
+    public function testNewLinkOutsideTheProjectInvalidatesFullScanCache(): void
+    {
+        if (DIRECTORY_SEPARATOR !== '/') {
+            self::markTestSkipped('The fixture uses POSIX file links.');
+        }
+        $project = $this->projectDir();
+        $runner  = $this->runner($this->fakeGruffBinary('counter'));
+        $context = $this->context($project);
+
+        $runner->scanHtml($context, ['paths' => 'src']);
+        $runner->scanHtml($context, ['paths' => 'src']);
+        self::assertSame('1', trim((string)file_get_contents($project . '/scan-count.txt')));
+
+        self::assertTrue(symlink(__FILE__, $project . '/src/Outside.php'));
+        $runner->scanHtml($context, ['paths' => 'src']);
+        self::assertSame('2', trim((string)file_get_contents($project . '/scan-count.txt')));
+    }
+
+    /**
+     * The scan can belong to another project than the selected folder. That project's files, config and baseline decide the report.
+     *
+     * @param string $target - How the request reaches the scanned project: an outside path, a link to an outside file, or a subfolder.
+     *
+     * @return void - Asserts one new scan after each edit in the scanned project and cache reuse while nothing changes.
+     */
+    #[TestWith(['outside path'])]
+    #[TestWith(['outside link'])]
+    #[TestWith(['subfolder'])]
+    public function testFullScanCacheFollowsTheProjectBeingScanned(string $target): void
+    {
+        if ($target === 'outside link' && DIRECTORY_SEPARATOR !== '/') {
+            self::markTestSkipped('The fixture uses POSIX file links.');
+        }
+        $scanned = $this->projectDir();
+        file_put_contents($scanned . '/composer.json', "{}\n");
+        $selected = $target === 'subfolder' ? $scanned . '/src' : $this->projectDir();
+        if ($target === 'outside link') {
+            self::assertTrue(symlink($scanned . '/src/Example.php', $selected . '/src/Link.php'));
+        }
+        $query   = ['paths' => ['outside path' => $scanned . '/src', 'outside link' => 'src/Link.php', 'subfolder' => '.'][$target]];
+        $runner  = $this->runner($this->fakeGruffBinary('counter'));
+        $context = $this->context($selected);
+        $changes = [
+            'src/Example.php' => "<?php\nfinal class Renamed {}\n",
+            '.gruff-php.yaml' => "schemaVersion: gruff-php.config.v0.1\nrules: {}\n",
+            'gruff-baseline.json' => "{\"schemaVersion\":\"gruff.baseline.v2\",\"groups\":[]}\n",
+        ];
+
+        $runner->scanHtml($context, $query);
+        $scans = 1;
+        foreach ($changes as $file => $contents) {
+            self::assertStringContainsString('scan ' . $scans, $runner->scanHtml($context, $query), 'Unchanged before editing ' . $file);
+            file_put_contents($scanned . '/' . $file, $contents);
+            $scans++;
+            self::assertStringContainsString('scan ' . $scans, $runner->scanHtml($context, $query), 'Edited ' . $file);
+        }
+    }
+
+    /**
+     * Config and baseline paths typed in the form start at the selected subfolder, although the scan uses the project above it.
+     *
+     * @return void - Asserts a new scan after each typed file changes and after the subfolder becomes a project of its own.
+     */
+    public function testSubfolderScanFollowsTypedFilesAndItsOwnProjectMarker(): void
+    {
+        $project = $this->projectDir();
+        file_put_contents($project . '/composer.json', "{}\n");
+        file_put_contents($project . '/src/custom.yaml', "schemaVersion: gruff-php.config.v0.1\n");
+        $query   = ['paths' => 'Example.php', 'config' => 'custom.yaml', 'baseline' => 'accepted.json'];
+        $runner  = $this->runner($this->fakeGruffBinary('counter'));
+        $context = $this->context($project . '/src');
+        $changes = [
+            'custom.yaml' => "schemaVersion: gruff-php.config.v0.1\nrules: {}\n",
+            'accepted.json' => "{\"schemaVersion\":\"gruff.baseline.v2\",\"groups\":[]}\n",
+            'composer.json' => "{}\n",
+        ];
+
+        $runner->scanHtml($context, $query);
+        $scans = 1;
+        foreach ($changes as $file => $contents) {
+            file_put_contents($project . '/src/' . $file, $contents);
+            $scans++;
+            self::assertStringContainsString('scan ' . $scans, $runner->scanHtml($context, $query), 'Edited ' . $file);
+        }
+    }
+
+    /**
+     * An excluded file with an unusable name hides the other files from the cache check, so the dashboard must scan every time.
+     *
+     * @return void - Asserts that an edit to another file starts a new scan.
+     */
+    public function testExcludedNonportableNameDoesNotKeepAnOldReport(): void
+    {
+        if (DIRECTORY_SEPARATOR !== '/') {
+            self::markTestSkipped('The fixture uses a literal POSIX backslash.');
+        }
+        $project = $this->projectDir();
+        $runner  = $this->runner($this->fakeGruffBinary('counter'));
+        $context = $this->context($project);
+        file_put_contents($project . '/.gruff-php.yaml', "schemaVersion: gruff-php.config.v0.1\npaths:\n  ignore:\n    - src/odd/**\n");
+        self::assertTrue(mkdir($project . '/src/odd'));
+        file_put_contents($project . '/src/odd/a\\b.php', "<?php\n");
+
+        $runner->scanHtml($context, ['paths' => 'src']);
+        file_put_contents($project . '/src/Example.php', "<?php\nfinal class Renamed {}\n");
+
+        self::assertStringContainsString('scan 2', $runner->scanHtml($context, ['paths' => 'src']));
+    }
+
+    /**
      * Verify diff and include-ignored scans bypass the dashboard cache.
      *
      * @return void - Asserts that the two diff requests and two include-ignored requests invoke the stub four times.

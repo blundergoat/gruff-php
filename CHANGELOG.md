@@ -11,7 +11,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Changed
 
-- **BREAKING:** A source path with a drive prefix or a literal backslash on POSIX can collide with another file in a report. Scans now exit with code `2` and a `report-path` diagnostic. Rename the file or exclude it from the scan.
+- **BREAKING:** A source path with a drive prefix or a literal backslash on POSIX can collide with another file in a report. Scans now exit with code `2` and a `report-path` diagnostic. Rename the file or exclude it from the scan. A patch from stdin is refused if a path written in it has a drive prefix or a backslash, even if that file is excluded. `--diff-base` exits with code `2` and a `review-mode-error` if the base revision has such a file, unless it is excluded.
 - When a scan produces no score, JSON consumers can read `score.evaluatedFiles` and `score.scoredPillars`. These fields replace the old `score.coverage` object on unscored runs.
 - `--profile security` now enables security and sensitive-data rules disabled in project settings. CLI exclusions still apply. An empty profile selection exits with code `2`.
 - `gruff-php init` leaves `.github/**` available for text checks on workflow YAML and other supported files. `init --force` preserves existing `paths.ignore` entries.
@@ -21,13 +21,17 @@ Notable user-facing changes to `gruff-php` are listed here.
 - JSON reports now keep Windows input, config and baseline paths inside the project and show them relative to the project root.
 - Diff scans now check source files that Git marks as binary. If a file contains a NUL byte, `analyse` and `hook` report it and exit with code `2`.
 - On restricted PHP installations, Git comparisons, reports, dashboard scans and Infection now name the missing PHP function instead of crashing.
+- The dashboard now rescans when the config or baseline of a parent or outside project changes, instead of showing the old report.
 - Repeated whole-project JSON scans no longer count Gruff's own cache files as skipped inputs.
 - The private constant and opt-in private method checks now recognise uses in direct trait consumers in other scanned files.
 - PHPDoc checks no longer ask callers to document exceptions that a matching local catch handles.
 - Tests can read a public property through reflection without a warning when its class and visibility are clear in the same file.
 - `analyse` and `hook` recognise `./` paths in piped patches and skip unrelated files. An empty patch still reports missing operands. JSON analysis reports retain the reasons for configured exclusions.
 - Piped Git diffs in nested packages recognise edits in CRLF checkouts when the repository stores LF, stream blob checks, respect `GIT_CEILING_DIRECTORIES`, rebase paths from intermediate subdirectories, and reject malformed modes and binary blocks.
-- Diff scans now skip changed non-source symlinks and keep literal POSIX backslash operands distinct from slash-separated paths.
+- Scans now skip symlinks to files outside the project, unless you name one. In 0.7.0, a finding in such a file crashed `analyse --format=json`.
+- `--diff` and `--since` scans now skip changed symlinks and check the other changed files. If you name a symlink whose target changed, they check the target.
+- Each skipped link that Gruff would otherwise read gets a nonfatal `skipped-symlink` diagnostic. `hook --fail-on-diagnostics` exits with code `1` on it.
+- Diff scans now keep literal POSIX backslash operands distinct from slash-separated paths.
 - `hook --report-size-crossings` now preserves fatal current diagnostics, rejects `^!`, `^@`, and `^-` range shorthands as `usage-error`, and fails closed when `bounded-deep-scan` skips structural analysis.
 
 ## 0.7.0 - 2026-12-12

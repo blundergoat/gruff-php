@@ -298,7 +298,7 @@ final readonly class AnalysisFindingSupport
         foreach ($requested as $path) {
             $absolute = PathHelper::resolveAgainst($baseRoot, $path);
             // Present in the base, so it can anchor the before/after comparison; a path new in this branch is skipped.
-            if (file_exists($absolute)) {
+            if (file_exists($absolute) && !PathHelper::leadsToExternalFolder($absolute, $baseRoot)) {
                 $existing[] = PathHelper::relativeToRoot($absolute, $baseRoot) ?? $path;
             }
         }
