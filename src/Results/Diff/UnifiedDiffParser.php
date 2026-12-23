@@ -19,6 +19,8 @@ final readonly class UnifiedDiffParser
 {
     // With --no-prefix Git repeats the literal path, including unquoted spaces and any leading a/ or b/ directory.
     private const PREFIXLESS_SAME_PATH = '~^diff --git (.+) \1$~D';
+    // `git diff -R` swaps `a/` and `b/`, or the letters that diff.mnemonicPrefix writes.
+    private const REVERSED_PREFIXES = '~^diff --git "?(?:b/.* "?a|w/.* "?[ico]|i/.* "?c|2/.* "?1)/~';
 
     /**
      * Collects changed paths and new-side ranges from unified diff text.
@@ -142,7 +144,7 @@ final readonly class UnifiedDiffParser
             'awaitingNewPath'  => false,
             'pendingContent'   => null,
         ];
-        $expected = null;
+        $expected = $reversedHeader = null;
         // Verify each file section before a hook or analysis command accepts the piped patch.
         foreach ($this->patchLines($diff, true) as [$line, $inHunk]) {
             // Body line counts have already been checked. Only headers can start the next file.
@@ -153,11 +155,52 @@ final readonly class UnifiedDiffParser
                 $expected = $this->nextMetadataHeader($line, $expected);
             }
             $this->validateStdinHeaderLine($line, $state);
+            $reversedHeader = $this->pendingReversedHeader($line, $reversedHeader);
+        }
+        if ($reversedHeader !== null) {
+            throw $this->reversedPatch();
         }
         // A valid first change cannot make a truncated final section usable.
         if ($expected !== null || !$state['hasChange'] || $state['needsChange'] || $state['awaitingNewPath']) {
             throw $this->invalidPatch();
         }
+    }
+
+    /**
+     * Holds a header with reversed prefixes until its section proves a real move, such as one from `b/` to `a/`.
+     * Only a real move repeats the full destination in `rename to` or `copy to`. Git never writes its own prefixes there.
+     *
+     * @param string $line - Current header or metadata line.
+     * @param string|null $pending - Header still waiting for that proof, or null.
+     * @return string|null - Header still waiting after this line, or null.
+     * @throws DiffException - When a text diff or the next file starts before the proof.
+     */
+    private function pendingReversedHeader(string $line, ?string $pending): ?string
+    {
+        $startsFile = str_starts_with($line, 'diff --git ');
+        if ($pending !== null && ($startsFile || str_starts_with($line, '--- '))) {
+            throw $this->reversedPatch();
+        }
+        if ($startsFile) {
+            // With --no-prefix an edit repeats one path, and a folder such as `b/my a/` can look like two prefixes.
+            $isReversed = preg_match(self::REVERSED_PREFIXES, $line) === 1 && preg_match(self::PREFIXLESS_SAME_PATH, $line) !== 1;
+
+            return $isReversed ? $line : null;
+        }
+        // Captures the destination of a rename or copy, exactly as Git wrote it.
+        $isMove = preg_match('/^(?:rename|copy) to (.+)$/D', $line, $move) === 1 && str_ends_with((string) $pending, ' ' . $move[1]);
+
+        return $isMove ? null : $pending;
+    }
+
+    /**
+     * Explains why a reversed patch cannot be checked and how to pipe a usable one.
+     *
+     * @return DiffException - Error for a patch that `git diff -R` wrote.
+     */
+    private function reversedPatch(): DiffException
+    {
+        return new DiffException('Stdin patch is reversed; pipe git diff --src-prefix=a/ --dst-prefix=b/ without -R, or swap the two revisions.');
     }
 
     /**

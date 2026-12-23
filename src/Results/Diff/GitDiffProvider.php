@@ -427,15 +427,8 @@ final readonly class GitDiffProvider
         if ($diskId === '' || !is_readable($path)) {
             return false;
         }
-        $contents = file_get_contents($path);
-        if ($contents === false || !str_contains($contents, "\r\n") || str_contains($contents, "\0")) {
-            return false;
-        }
-        $text = str_replace("\r\n", "\n", $contents);
-        // Rebuild the Git blob header with the normalized byte count. The full disk ID tells us which hash format Git uses.
-        $normalizedBlobId = hash(strlen($diskId) === 64 ? 'sha256' : 'sha1', 'blob ' . strlen($text) . "\0" . $text);
-
-        if (!str_starts_with($normalizedBlobId, $expected)) {
+        // The raw bytes already failed to match, so a match here can only come from the LF spelling of a text file.
+        if (!$this->streamMatchesBlobId($path, $expected)) {
             return false;
         }
 

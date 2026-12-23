@@ -30,11 +30,11 @@ use Symfony\Component\Process\Process;
 final class GitDiffProviderTest extends TestCase
 {
     /**
-     * @param string $function - Disabled PHP function needed by the Git path lookup.
+     * @param string $function - Disabled PHP function needed by the Git path lookup, or an empty string to leave Git available.
      *
-     * @return void - Checks empty, plain, launch-relative and repository-relative patches without Git.
+     * @return void - Checks empty, plain, launch-relative and repository-relative patches in a 32 MB process beside a 40 MB file of the same name.
      */
-    private function assertStdinWithoutSubprocess(string $function): void
+    private function assertStdinWithinMemoryLimit(string $function): void
     {
         $probe = <<<'PHP'
             require 'vendor/autoload.php';
@@ -51,12 +51,14 @@ final class GitDiffProviderTest extends TestCase
             PHP;
         $root = $this->tempDir();
         try {
-            mkdir($root . '/.git');
+            // Git accepts a repository that has only these two directories and a HEAD file.
+            mkdir($root . '/.git/objects', recursive: true);
+            mkdir($root . '/.git/refs');
             file_put_contents($root . '/.git/HEAD', "ref: refs/heads/main\n");
             mkdir($root . '/pkg');
-            file_put_contents($root . '/app.php', 'root');
+            file_put_contents($root . '/app.php', str_repeat("\0", 40 * 1024 * 1024));
             file_put_contents($root . '/pkg/app.php', 'new');
-            $process = new Process([PHP_BINARY, '-d', 'disable_functions=' . $function, '-r', $probe, $root . '/pkg'], dirname(__DIR__, 2));
+            $process = new Process([PHP_BINARY, '-d', 'memory_limit=32M', '-d', 'disable_functions=' . $function, '-r', $probe, $root . '/pkg'], dirname(__DIR__, 2));
             $process->mustRun();
             self::assertSame("0\napp.php\napp.php\napp.php\n", $process->getOutput());
         } finally {
@@ -112,11 +114,12 @@ final class GitDiffProviderTest extends TestCase
      * Use Git's repository-relative stdin paths when scanning a nested package that has a same-named file at the repository root.
      * A `git diff --relative` patch, whose paths start at the directory Git ran in, selects the same package file.
      *
-     * @param string|null $function - Null exercises Git. A disabled function exercises filesystem resolution.
+     * @param string|null $function - Null exercises Git. A disabled function exercises filesystem resolution. An empty string tests Git under a memory limit.
      *
      * @return void - Checks the selected package file and line.
      */
     #[TestWith([null])]
+    #[TestWith([''])]
     #[TestWith(['proc_open'])]
     #[TestWith(['proc_close'])]
     #[TestWith(['stream_select'])]
@@ -124,7 +127,7 @@ final class GitDiffProviderTest extends TestCase
     public function testStdinPatchUsesSelectedPackagePaths(?string $function): void
     {
         if ($function !== null) {
-            $this->assertStdinWithoutSubprocess($function);
+            $this->assertStdinWithinMemoryLimit($function);
 
             return;
         }
@@ -1121,8 +1124,12 @@ PHP;
                 "diff --git a/../outside.php b/../outside.php\n--- a/../outside.php\n+++ b/../outside.php\n@@ -1 +1 @@\n-a\n+b\n",
                 "diff --git a/my file.php b/../escape.php\n--- a/my file.php\n+++ b/../escape.php\n@@ -1 +1 @@\n-a\n+b\n",
                 "--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n",
-                "diff --git i/app.php w/app.php\n--- i/app.php\n+++ w/app.php\n@@ -1 +1 @@\n-a\n+b\n",
+                "diff --git i/new.php c/new.php\ndeleted file mode 100644\n--- i/new.php\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n",
+                "diff --git b/my new.php a/my old.php\nsimilarity index 100%\nrename from my new.php\nrename to my old.php\n",
             ];
+            foreach ([['i', 'w'], ['b', 'a'], ['w', 'i'], ['w', 'c'], ['w', 'o'], ['i', 'c'], ['2', '1']] as [$old, $new]) {
+                $invalidPatches[] = "diff --git $old/app.php $new/app.php\n--- $old/app.php\n+++ $new/app.php\n@@ -1 +1 @@\n-a\n+b\n";
+            }
             foreach ($invalidPatches as $patch) {
                 $threw = false;
                 try {
@@ -1136,6 +1143,10 @@ PHP;
             // The second ` b/` belongs to the destination name. Splitting there would mistake the last component for a drive path.
             $rename = "diff --git a/Old.php b/docs b/C:note.php\nsimilarity index 100%\nrename from Old.php\nrename to docs b/C:note.php\n";
             self::assertSame(['docs b/C:note.php'], $provider->parseStdinPatch($tempDir, $rename)['files']);
+
+            // Real folders can share Git's reversed prefix letters. The move metadata names both in full.
+            $move = "diff --git b/my old.php a/my new.php\nsimilarity index 100%\nrename from b/my old.php\nrename to a/my new.php\n";
+            self::assertSame(['a/my new.php'], $provider->parseStdinPatch($tempDir, $move)['files']);
 
             // Valid space-bearing filenames containing a standalone dot segment remain accepted.
             $spacedDotPatch = "diff --git a/my . file.php b/my . file.php\n--- a/my . file.php\n+++ b/my . file.php\n@@ -1 +1 @@\n-<?php\n+<?php\n";

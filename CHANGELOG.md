@@ -28,6 +28,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 - Tests can read a public property through reflection without a warning when its class and visibility are clear in the same file.
 - `analyse` and `hook` recognise `./` paths in piped patches and skip unrelated files. An empty patch still reports missing operands. JSON analysis reports retain the reasons for configured exclusions.
 - Piped Git diffs in nested packages recognise edits in CRLF checkouts when the repository stores LF, stream blob checks, respect `GIT_CEILING_DIRECTORIES`, rebase paths from intermediate subdirectories, and reject malformed modes and binary blocks.
+- `analyse --diff -` and `hook --diff -` now exit with code `2` for a reversed Git patch (`git diff -R`). Its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
 - Scans now skip symlinks to files outside the project, unless you name one. In 0.7.0, a finding in such a file crashed `analyse --format=json`.
 - `--diff` and `--since` scans now skip changed symlinks and check the other changed files. If you name a symlink whose target changed, they check the target.
 - Each skipped link that Gruff would otherwise read gets a nonfatal `skipped-symlink` diagnostic. `hook --fail-on-diagnostics` exits with code `1` on it.
