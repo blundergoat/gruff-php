@@ -89,8 +89,8 @@ final readonly class UnifiedDiffParser
             if ($destinationsOnly && str_starts_with($line, 'rename from ')) {
                 continue;
             }
-            // An unchanged file can enter the project through a move or copy without a text hunk.
-            if ($this->hasConsumedRenameOrCopyHeader($line, $changedFiles, $changedLines)) {
+            // An unchanged file can enter the project through a move or copy without a text hunk. Outside a Git section these words are prose.
+            if ($gitHeader !== '' && $this->hasConsumedRenameOrCopyHeader($line, $changedFiles, $changedLines)) {
                 continue;
             }
 
@@ -319,8 +319,10 @@ final readonly class UnifiedDiffParser
             $this->validateStdinGitMetadataLine($line, $state);
             return;
         }
+        $hasFile = $state['needsChange'] || $state['hasChange'];
         // A rename, copy, or binary patch marker outside a Git section would bypass header validation.
-        if ($line === 'GIT binary patch' || preg_match('/^(?:rename|copy) (?:to|from) /', $line) === 1) {
+        // Before the first file, a commit message can still say "rename from the old layout".
+        if ($line === 'GIT binary patch' || ($hasFile && preg_match('/^(?:rename|copy) (?:to|from) /', $line) === 1)) {
             throw $this->invalidPatch();
         }
     }

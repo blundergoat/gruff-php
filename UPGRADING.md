@@ -7,12 +7,25 @@ Every break below is the one this port's own `CHANGELOG.md` records; nothing her
 
 After upgrading `gruff-php` with Composer, save a copy of `.gruff-php.yaml` and run `vendor/bin/gruff-php init --force` from the project root. The command keeps ignored paths and resets rule settings to the shipped defaults. Review the config diff and reapply any rule overrides you still need before committing it.
 
-## What is stable across `0.5.x`
+## What is stable within a minor line, such as `0.8.x`
 
 - Rule identifiers. A released `ruleId` keeps its meaning; it is not renamed or repurposed inside a line.
 - The configuration file's name and its documented keys.
 - Exit codes for the documented severity gate.
 - The analysis envelope's schema version, which changes only on a minor line.
+
+## What changes in `0.8.0`
+
+Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON schema names stay the same.
+
+- **BREAKING: some file names stop a scan.** A source path with a drive prefix such as `C:`, or a literal backslash on Linux or macOS, exits with code `2` and a `report-path` diagnostic. Rename the file or exclude it with `paths.ignore`. `CHANGELOG.md` lists the stricter rules for patches and `--diff-base`.
+- **A reversed patch exits with code `2`.** `--diff -` refuses the output of `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
+- **Skipped symlinks are reported.** Scans skip a symlink to a file outside the project unless you name it, and add a `skipped-symlink` diagnostic. The scan still passes, but `hook --fail-on-diagnostics` exits with code `1`.
+- **A source file with a NUL byte fails a diff scan.** Diff scans now read files that Git marks as binary, and exit with code `2` for one that contains a NUL byte.
+- **`score.coverage` is gone from unscored JSON reports.** Read `score.evaluatedFiles` and `score.scoredPillars` instead.
+- **`--profile security` runs every security and sensitive-data rule.** This includes the ones your config disables. To leave one out, use `--exclude-rule`.
+
+Upgrade with `composer require --dev blundergoat/gruff-php:^0.8`.
 
 ## What changes in `0.6.0`
 

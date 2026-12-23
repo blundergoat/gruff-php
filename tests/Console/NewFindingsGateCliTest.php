@@ -165,6 +165,14 @@ final class NewFindingsGateCliTest extends CliTestCase
             self::assertCount(1, $report['findings']);
             self::assertSame(['Calc::boundary()'], array_column($report['findings'], 'symbol'));
         }
+
+        // Exceeding the scan budget prevents a size comparison, but the user first needs to hear that a file is unreadable.
+        $this->writeProjectFile('src/Nul.php', "<?php\n\0\n");
+        $process = $this->runGruff(['hook', 'src', '--no-config', '--diff', 'working-tree', '--report-size-crossings', '--deep-scan-budget=1:1']);
+        self::assertSame(2, $process->getExitCode());
+        $report = $this->decodeJsonOutput($process);
+        self::assertIsArray($report['diagnostics']);
+        self::assertContains('parse-error', array_column($report['diagnostics'], 'type'));
     }
 
     /**

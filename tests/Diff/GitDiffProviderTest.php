@@ -243,9 +243,10 @@ final class GitDiffProviderTest extends TestCase
     {
         $parser = new UnifiedDiffParser();
         $header = "--- a/Example.php\n+++ b/Example.php\n";
-        $patch = $header . "@@ -1,2 +1,2 @@\n\n-old\n+new\n";
+        // Git format-patch puts the commit message first, and its prose can look like a move.
+        $patch = "Subject: [PATCH] layout\n\nrename from the old layout\nrename to Example.php\n\n" . $header . "@@ -1,2 +1,2 @@\n\n-old\n+new\n";
         $parser->assertStdinPatch($patch . "-- \n2.40.0\n");
-        self::assertSame(2, $parser->parse($patch)['lines']['Example.php'][0]->startLine);
+        self::assertSame(['Example.php' => 2], array_map(static fn(array $ranges): int => $ranges[0]->startLine ?? 0, $parser->parse($patch)['lines']));
         // A completed first change must not hide a trailing incomplete hunk or file header.
         $metadataAfterFilePair = "diff --git a/Example.php b/Example.php\n" . $header . "new mode 100755\n";
         $incompleteSections = [

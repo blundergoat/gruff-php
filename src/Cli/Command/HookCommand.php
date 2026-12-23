@@ -838,17 +838,16 @@ final class HookCommand extends Command
      */
     private function hasFatalCurrentDiagnostic(array $diagnostics, bool $crossings): bool
     {
-        $hasFatal = false;
         foreach ($diagnostics as $diagnostic) {
             if ($diagnostic->isFatal) {
-                $hasFatal = true;
-            }
-            if ($crossings && $diagnostic->type === 'bounded-deep-scan') {
-                throw new DiffException('Unable to analyse current method sizes within the deep-scan budget.');
+                return true;
             }
         }
+        if ($crossings && in_array('bounded-deep-scan', array_column($diagnostics, 'type'), true)) {
+            throw new DiffException('Unable to analyse current method sizes within the deep-scan budget.');
+        }
 
-        return $hasFatal;
+        return false;
     }
 
     /**
