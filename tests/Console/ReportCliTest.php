@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Console;
 
 use JsonException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
@@ -21,6 +22,33 @@ final class ReportCliTest extends CliTestCase
      * @var list<string> - Synthetic fixture fragments checked for absence in HTML and JSON output.
      */
     private const SENSITIVE_SNIPPETS = ['MIIBVgIBADANBgkqhkiG', 's3cr3tValue', 'Tok3nXyZ9'];
+
+    /**
+     * @param string $function - Disabled process function in the report command.
+     *
+     * @return void - Checks that a failed launch explains the restriction and leaves the last saved report intact.
+     */
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    public function testRestrictedPhpPreservesSavedReport(string $function): void
+    {
+        $project = $this->createBaselineProject();
+        try {
+            file_put_contents($project . '/report.json', 'previous report');
+            $process = new Process([
+                PHP_BINARY, '-d', 'disable_functions=' . $function, self::PROJECT_ROOT . '/bin/gruff-php',
+                'report', 'src', '--format=json', '--no-config', '--output=report.json',
+            ], $project);
+            $process->run();
+
+            self::assertSame(2, $process->getExitCode(), $process->getErrorOutput());
+            self::assertStringContainsString($function, $process->getErrorOutput());
+            self::assertSame('previous report', file_get_contents($project . '/report.json'));
+        } finally {
+            $this->removeDir($project);
+        }
+    }
 
     /**
      * Verify report command outputs static HTML report.

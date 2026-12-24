@@ -205,13 +205,13 @@ final readonly class BaselineStore
     }
 
     /**
-     * Protects an existing default-named baseline unless it is valid v3 or overwrite is forced.
+     * Protects an existing default-named baseline unless it is a valid v3 file from this tool or overwrite is forced.
      *
      * @param string $outputPath  - Destination the user asked to generate, relative to the project root or absolute.
      * @param bool   $shouldForce - True when the user passed --force and means to overwrite the older file.
      *
      * @return void - Returns when this guard permits generation at the requested destination.
-     * @throws BaselineException - When an unforced default-named file cannot be read as v3.
+     * @throws BaselineException - When an unforced default-named file cannot be read as v3 or was written by another Gruff tool.
      */
     public function requireOverwritableDefaultPath(string $outputPath, bool $shouldForce): void
     {
@@ -234,7 +234,18 @@ final readonly class BaselineStore
 
         // Validate the entire current-format file before allowing callers to overwrite it without --force.
         if ($schema === self::SCHEMA_VERSION) {
-            $this->read($outputPath);
+            $writer = $this->read($outputPath)->toolLanguage;
+
+            // Every port uses the same default name, so this file can hold the reviews of another tool in the project.
+            if ($writer !== BaselineIdentity::TOOL_LANGUAGE) {
+                throw new BaselineException(sprintf(
+                    'Baseline %s was written by %s and this run is %s; generating over it would discard those reviews. Choose a new output path or use --force to overwrite it.',
+                    $outputPath,
+                    $writer,
+                    BaselineIdentity::TOOL_LANGUAGE,
+                ));
+            }
+
             return;
         }
 

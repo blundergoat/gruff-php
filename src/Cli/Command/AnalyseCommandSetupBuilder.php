@@ -10,6 +10,7 @@ use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Engine\Config\RuleSelection;
+use GruffPhp\Engine\Config\RuleSettings;
 use GruffPhp\Cli\Application;
 use GruffPhp\Output\Reporter\FailThreshold;
 use GruffPhp\Output\Reporter\FailThresholds;
@@ -440,14 +441,15 @@ final readonly class AnalyseCommandSetupBuilder
             return $validated;
         }
         $options = $validated;
-
         $registry = RuleRegistry::defaults();
-        // Both checks use the same registry. Report the first invalid selector before offering to create config.
+        // Report invalid selectors before offering to create config.
         $selectorError = $this->ruleFilterError($registry, $options) ?? $this->profileIncludeRuleError($registry, $options);
-        // Report an invalid rule selection before starting discovery or mutation testing.
-        if ($selectorError !== null) {
+        $message = $selectorError ?? self::emptyProfileError($registry, $options->profileScorePillars(), $options->includeRules, $options->excludeRules);
+        if ($message !== null) {
+            $type = $selectorError === null ? 'config-error' : 'usage-error';
+
             return AnalyseCommandSetupResult::reportError(
-                $this->usageReport($options, $formatResult, $failThreshold->value, $selectorError),
+                $this->usageReport($options, $formatResult, $failThreshold->value, $message, $type),
                 $formatResult,
             );
         }
@@ -586,7 +588,7 @@ final readonly class AnalyseCommandSetupBuilder
         $profileRuleSelection = $options->profileRuleSelection();
         // --profile security narrows execution to its own pillars, overriding the config's rule selection.
         if ($profileRuleSelection !== null) {
-            $configResult = $configResult->withRuleSelection($profileRuleSelection);
+            $configResult = $this->applyProfile($configResult, $profileRuleSelection, $registry);
         }
         // Explicit includes replace the selection with those ids; without includes, CLI excludes extend the existing exclusions.
         if ($options->includeRules !== [] || $options->excludeRules !== []) {
@@ -605,6 +607,32 @@ final readonly class AnalyseCommandSetupBuilder
             configPath:     $this->effectiveConfigPath($options, $configLoader),
             registry:       $registry,
         ));
+    }
+
+    /**
+     * Enable profile rules before applying CLI filters, preserving thresholds and scoring options.
+     *
+     * @param AnalysisConfig $config - Loaded project settings.
+     * @param RuleSelection $selection - Pillars selected by the profile.
+     * @param RuleRegistry $registry - Definitions used to match rules to pillars.
+     *
+     * @return AnalysisConfig - Effective profile configuration before CLI exclusions.
+     */
+    private function applyProfile(AnalysisConfig $config, RuleSelection $selection, RuleRegistry $registry): AnalysisConfig
+    {
+        foreach ($config->rules() as $id => $settings) {
+            if (!$settings->enabled && $selection->allows($registry->get($id)->definition())) {
+                $config = $config->withRuleSettings($id, new RuleSettings(
+                    true,
+                    $settings->thresholds,
+                    $settings->options,
+                    $settings->severityThreshold,
+                    $settings->excludeFromScore,
+                ));
+            }
+        }
+
+        return $config->withRuleSelection($selection);
     }
 
     /**
@@ -672,7 +700,7 @@ final readonly class AnalyseCommandSetupBuilder
     ): ?string {
         $profilePillarNames = [];
 
-        // Seed the score with the pillars that belong to the selected profile.
+        // Keep the pillar names in profile order in both parts of the error message.
         foreach ($profileScorePillars as $profileScorePillar) {
             $profilePillarNames[] = $profileScorePillar->value;
         }
@@ -680,10 +708,9 @@ final readonly class AnalyseCommandSetupBuilder
         $profilePillarIds    = implode('/', $profilePillarNames);
 
 
-        // An explicit rule can add a pillar outside the profile's default score.
+        // Reject rules whose findings would have no effect on the profile score.
         foreach ($includeRuleIds as $ruleId) {
             $pillar = $registry->get($ruleId)->definition()->pillar;
-            // An unscored pillar would emit findings the grade ignores; tell the user both ways out.
             if (!in_array($pillar, $profileScorePillars, true)) {
                 return sprintf(
                     '--include-rule %s selects a %s rule, but --profile %s executes and scores only %s rules. Drop --profile %s or include only %s rule ids.',
@@ -698,6 +725,32 @@ final readonly class AnalyseCommandSetupBuilder
         }
 
         return null;
+    }
+
+    /**
+     * Check whether the CLI exclusions remove every eligible rule before offering to create a config file.
+     *
+     * @param RuleRegistry $registry - Rule catalogue used to validate the CLI selectors.
+     * @param list<\GruffPhp\Results\Finding\Pillar>|null $pillars - Profile pillars, or null when config controls execution.
+     * @param list<string> $includes - Validated rule IDs inside the profile.
+     * @param list<string> $excludes - Rule IDs to remove from the selection.
+     *
+     * @return string|null - Error if exclusions empty the profile, or null if this check allows the selection.
+     */
+    public static function emptyProfileError(RuleRegistry $registry, ?array $pillars, array $includes, array $excludes): ?string
+    {
+        if ($pillars === null || $excludes === []) {
+            return null;
+        }
+        // Explicit includes narrow the starting set to those IDs. Otherwise every rule in the profile is eligible.
+        $selection = new RuleSelection(pillars: $includes === [] ? array_column($pillars, 'value') : [], rules: $includes, excludeRules: $excludes);
+        foreach ($registry->all() as $rule) {
+            if ($selection->allows($rule->definition())) {
+                return null;
+            }
+        }
+
+        return 'Execution selectors leave no rules enabled for --profile security.';
     }
 
     /**

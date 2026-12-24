@@ -12,8 +12,7 @@ use GruffPhp\Results\Finding\Finding;
 /**
  * Selects current findings for the JSON returned by `gruff-php hook`.
  *
- * Uses the caller's changed scope to decide whether a finding is inside the edits under review.
- * Findings already present in the Git comparison are omitted from this result.
+ * The hook drops matches from the Git comparison, then checks which remaining findings fall inside the requested scope.
  */
 final readonly class HookFindingFilter
 {
@@ -60,7 +59,8 @@ final readonly class HookFindingFilter
         foreach ($findings as $finding) {
             $findingObjectId = spl_object_id($finding);
             $scope           = HookFindingScope::classify($finding);
-            // A finding already in the chosen Git comparison should not count as a newly introduced issue.
+            // The hook's match key includes limitBand and ignores the exact line count.
+            // A method that grows into the upper band already survives this filter once, even without --report-size-crossings.
             if (isset($baseStableIdentities[$identities[$findingObjectId] ?? HookFindingIdentity::forFinding($finding, $scope)])) {
                 continue;
             }

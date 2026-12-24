@@ -72,6 +72,26 @@ final readonly class DiffResult
     }
 
     /**
+     * Returns a copy of this result that covers a different set of files.
+     *
+     * @param list<string> $changedFiles - Display paths to keep in scope.
+     *
+     * @return self - The same diff metadata and line ranges with the new file list.
+     */
+    public function withChangedFiles(array $changedFiles): self
+    {
+        return new self(
+            active:          $this->active,
+            mode:            $this->mode,
+            base:            $this->base,
+            changedLines:    $this->changedLines,
+            changedFiles:    $changedFiles,
+            message:         $this->message,
+            suppressedCount: $this->suppressedCount,
+        );
+    }
+
+    /**
      * Looks up changed-line ranges for one display path without testing changed-file membership.
      *
      * @param string $filePath - Display path to look up, exactly as it appears in reports.

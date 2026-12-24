@@ -29,6 +29,7 @@ use LogicException;
  * @phpstan-type MachinePathDetail array{path: string, reason: string, source: string, pattern?: string}
  * @phpstan-type MachineReportContext array{
  *     ignoredPathDetails: list<IgnoredPath>,
+ *     scanned?: list<string>,
  *     shouldIncludeIgnored: bool,
  *     projectRoot: string,
  *     unfilteredFindings: list<Finding>|null,
@@ -215,6 +216,8 @@ final readonly class AnalysisReport
         $details         = array_map(fn(IgnoredPath $ignoredPath): array => $this->machinePathDetail($ignoredPath), $this->machineContext['ignoredPathDetails']);
         $ignoredPaths    = array_map(static fn(array $detail): string => $detail['path'], $details);
         $summaryFindings = $this->machineContext['unfilteredFindings'] ?? $this->findings;
+        $scanned         = $this->machinePaths($this->machineContext['scanned'] ?? []);
+        sort($scanned, SORT_STRING);
         $report = [
             'schemaVersion' => self::SCHEMA_VERSION,
             'tool' => [
@@ -241,6 +244,7 @@ final readonly class AnalysisReport
             'paths' => [
                 'analysedFiles' => $this->filesParsed,
                 'details' => $details,
+                'extensions' => ['php' => ['paths' => ['scanned' => $scanned]]],
                 'ignoredPaths' => $ignoredPaths,
                 'missingPaths' => $this->machineInputs($this->missingPaths),
             ],
@@ -581,10 +585,8 @@ final readonly class AnalysisReport
                 'ruleAttribution' => [],
                 'pillars' => [],
                 'topOffenders' => [],
-                'coverage' => [
-                    'contributingPillars' => [],
-                    'caveat' => 'No score was produced for this run.',
-                ],
+                'evaluatedFiles' => 0,
+                'scoredPillars' => [],
             ];
         }
 
@@ -657,7 +659,8 @@ final readonly class AnalysisReport
     {
         $payload = [
             'changedFileCount' => count($diff->changedFiles),
-            'changedFiles' => $this->machinePaths($diff->changedFiles),
+            // The diff can include an excluded file whose name has no portable form. Count it, but leave the name out.
+            'changedFiles' => $this->machineInputs(array_values(array_filter($diff->changedFiles, static fn(string $file): bool => !str_contains($file, '\\')))),
             'enabled' => true,
             'message' => $diff->message,
             'mode' => $diff->mode,
@@ -758,12 +761,12 @@ final readonly class AnalysisReport
     }
 
     /**
-     * Publishes the requested inputs that have a project-relative form and leaves out the rest.
+     * Publishes the requested inputs or changed files that have a project-relative form and leaves out the rest.
      * Outside-root inputs are omitted so startup-failure reports remain serializable without exposing host paths.
      *
-     * @param list<string> $paths - Requested paths as the caller passed them.
+     * @param list<string> $paths - Requested paths as the caller passed them, or changed files from a diff.
      *
-     * @return list<string> - Unique project-relative POSIX paths in first-seen order, without any that lie outside the root.
+     * @return list<string> - Unique project-relative POSIX paths in first-seen order. Omits paths the report cannot represent.
      */
     private function machineInputs(array $paths): array
     {
@@ -801,18 +804,34 @@ final readonly class AnalysisReport
     }
 
     /**
-     * Attempts to express one native path relative to the canonical run root.
+     * Preserves project-relative filenames from discovery and resolves other inputs against the run root.
      *
      * @param string $path - Native absolute or root-relative path to normalize.
      *
-     * @return string|null - Project-relative POSIX path, or null when the path lies outside the root.
+     * @return string|null - Project-relative POSIX path, or null for an external path, a drive-relative name or an ambiguous backslash.
      */
     private function machineRelativePath(string $path): ?string
     {
+        // A real POSIX backslash cannot be published as the separator of a different input.
+        if (DIRECTORY_SEPARATOR === '/' && str_contains($path, '\\')) {
+            $native = str_starts_with($path, '/') ? $path : $this->machineContext['projectRoot'] . '/' . $path;
+            if (file_exists($native)) {
+                return null;
+            }
+        }
+        // Check for / or C:/ before normalization. Trimming a relative path like " /Job.php" would turn it into an absolute path.
+        if ($path !== '' && !str_contains($path, '\\') && preg_match('~^(?:[A-Za-z]:)?/~', $path) !== 1
+            && !str_contains($path, '//') && !str_ends_with($path, '/') && !array_intersect(explode('/', $path), ['.', '..'])) {
+            // A drive-relative name such as C:file.php cannot be resolved against the project root.
+            return preg_match('/^[A-Za-z]:/', $path) === 1 ? null : $path;
+        }
         $root     = PathHelper::canonical($this->machineContext['projectRoot']);
         $absolute = PathHelper::resolveAgainst($root, $path);
 
-        return PathHelper::relativeToRoot($absolute, $root);
+        $relative = PathHelper::relativeToRoot($absolute, $root);
+
+        // Drop drive-prefixed operands from refused runs, including POSIX names like a:b.php.
+        return $relative !== null && preg_match('/^[A-Za-z]:/', $relative) === 1 ? null : $relative;
     }
 
     /**

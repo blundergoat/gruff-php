@@ -14,9 +14,8 @@ use Symfony\Component\Console\Input\StringInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 
 /**
- * Verifies analyse and report reject an unknown --include-rule before offering config initialization.
- * A consenting input stream makes an early prompt visible through prompt text or config creation.
- * Checks the usage-error exit code, the unknown-rule message, no prompt text, and no generated config.
+ * Checks that analyse and report reject unknown rule IDs and empty profiles before offering to create config.
+ * The input stream answers yes, so an early prompt could write a file even though the command cannot run.
  */
 final class RuleFilterPromptOrderTest extends TestCase
 {
@@ -43,6 +42,27 @@ final class RuleFilterPromptOrderTest extends TestCase
     public function testReportRejectsUnknownRuleFilterBeforeInitPrompt(): void
     {
         $this->assertRejectsUnknownRuleFilterBeforeInitPrompt('report');
+    }
+
+    /**
+     * Excluding the only included security rule leaves the profile empty even though the rule ID is valid.
+     *
+     * @return void - A selector conflict prevents either command from offering to write a config.
+     */
+    public function testEmptyProfilePrecedesInitPrompt(): void
+    {
+        foreach (['analyse', 'report'] as $name) {
+            $this->withTemporaryProject(function (string $project) use ($name): void {
+                $command = (new Application())->find($name);
+                $input = $this->interactiveInput('--profile security --include-rule security.silent-catch --exclude-rule security.silent-catch');
+                $output = new BufferedOutput();
+                self::assertSame(Command::INVALID, $command->run($input, $output));
+                $rendered = $output->fetch();
+                self::assertStringContainsString('leave no rules enabled', $rendered);
+                self::assertStringNotContainsString(MissingConfigPrompt::PROMPT_TEXT, $rendered);
+                self::assertFileDoesNotExist($project . '/' . ConfigLoader::DEFAULT_CONFIG_FILE);
+            });
+        }
     }
 
     /**

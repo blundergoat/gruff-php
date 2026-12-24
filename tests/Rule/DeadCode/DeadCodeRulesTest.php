@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Rule\DeadCode;
 
 use GruffPhp\Engine\Config\ConfigLoader;
+use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Rules\DeadCode\UnusedPrivateConstantRule;
 use GruffPhp\Rules\DeadCode\UnusedPrivateMethodRule;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Engine\Source\SourceFile;
+use PhpParser\ParserFactory;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -20,6 +22,144 @@ use PHPUnit\Framework\TestCase;
  */
 final class DeadCodeRulesTest extends TestCase
 {
+    /**
+     * Sales and Stock both declare Totals. Reads and calls in Order should clear warnings only for Sales.
+     *
+     * @return void - Checks that the same warnings remain in both scan orders and that omitting the consumer restores the warnings.
+     */
+    public function testTraitMembersRequireAResolvedConsumerInTheScannedFiles(): void
+    {
+        $traitsPath   = tempnam(sys_get_temp_dir(), 'gruff-traits-');
+        $consumerPath = tempnam(sys_get_temp_dir(), 'gruff-consumer-');
+        self::assertIsString($traitsPath);
+        self::assertIsString($consumerPath);
+
+        try {
+            file_put_contents($traitsPath, <<<'PHP'
+                <?php
+                namespace Sales;
+                trait Totals {
+                    private const LIMIT = 5;
+                    private function total(): int { return 1; }
+                    private function discount(): int { return 0; }
+                }
+                namespace Stock;
+                trait Totals {
+                    private const LIMIT = 10;
+                    private function total(): int { return 2; }
+                }
+                PHP);
+            file_put_contents($consumerPath, <<<'PHP'
+                <?php
+                namespace Checkout;
+                use Sales\Totals as OrderTotals;
+                class Order {
+                    use OrderTotals;
+                    public function amount(): int { return min(self::LIMIT, $this->TOTAL()) - $this->discount(); }
+                    private function discount(): int { return 3; }
+                }
+                class Warehouse {
+                    use \Stock\Totals;
+                    public function amount(Order $order): int { return $order->total() + Other::LIMIT; }
+                }
+                PHP);
+            $traits   = $this->parser->parse(new SourceFile($traitsPath, 'Totals.php', SourceFile::TYPE_PHP));
+            $order    = $this->parser->parse(new SourceFile($consumerPath, 'Order.php', SourceFile::TYPE_PHP));
+            $registry = RuleRegistry::defaults();
+            $root     = __DIR__ . '/../../..';
+            $config   = (new ConfigLoader($root))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', $registry);
+            $context  = new RuleContext($root, $config);
+
+            foreach ([[$traits, $order], [$order, $traits], [$traits]] as $units) {
+                $findings = array_filter($registry->analyse($units, $context), static fn ($finding) =>
+                    in_array($finding->ruleId, [UnusedPrivateConstantRule::ID, UnusedPrivateMethodRule::ID], true));
+                // Order overrides discount(). Warehouse calls a method on Order and reads a constant from Other, leaving Stock's members unused.
+                $expected = ['Totals::discount()', 'Totals::LIMIT', 'Totals::total()'];
+                if (count($units) === 1) {
+                    $expected = ['Totals::LIMIT', 'Totals::total()', ...$expected];
+                }
+                self::assertSame($expected, array_column($findings, 'symbol'));
+            }
+        } finally {
+            unlink($traitsPath);
+            unlink($consumerPath);
+        }
+    }
+
+    /**
+     * Computed lookups must leave known reads such as `$this::STEP` intact across files.
+     * The numeric method name becomes an integer array key and must not hide the remaining trait references.
+     *
+     * @return void - Only the trait members with no matching literal read or call remain in the report.
+     */
+    public function testComputedLookupsPreserveKnownTraitReferences(): void
+    {
+        $trait = <<<'PHP'
+            <?php
+            trait Totals {
+                private const MIN = 1;
+                private const MAX = 100;
+                private const STEP = 2;
+                private const UNUSED = 0;
+                private function total(): int { return 5; }
+                private static function roundTotal(int $value): int { return $value; }
+                private function unused(): void {}
+            }
+            PHP;
+        $consumer = <<<'PHP'
+            <?php
+            class Order {
+                use Totals;
+                private function hook(): void {}
+                public function amount(string $method, string $name): int {
+                    if ($method !== '') { $this->{$method}(); }
+                    $this->{'123'}();
+                    $min = constant('self::MIN') + $this::STEP;
+                    $limit = constant($name);
+                    $max = constant('self::MAX');
+                    $round = [__CLASS__, 'roundTotal'];
+                    return $round(max($min, min($limit, $max, $this->total())));
+                }
+            }
+            PHP;
+
+        $units = [];
+        foreach (['Totals.php' => $trait, 'Order.php' => $consumer] as $path => $source) {
+            $units[] = $this->parser->parse(new SourceFile('data://text/plain;base64,' . base64_encode($source), $path));
+        }
+        $registry = RuleRegistry::defaults();
+        $root     = __DIR__ . '/../../..';
+        $config   = (new ConfigLoader($root))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', $registry);
+        $findings = array_filter($registry->analyse($units, new RuleContext($root, $config)), static fn ($finding) =>
+            in_array($finding->ruleId, [UnusedPrivateConstantRule::ID, UnusedPrivateMethodRule::ID], true));
+
+        self::assertSame(['Totals::UNUSED', 'Totals::unused()'], array_column($findings, 'symbol'));
+    }
+
+    /**
+     * Inline parsers can supply class nodes before the name resolver has assigned a qualified name.
+     *
+     * @return void - A foreign call leaves the local method unused even when the owner has no resolved name.
+     */
+    public function testPrivateCallsWithoutNameResolution(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            class Order {
+                private function total(): int { return 1; }
+                public function compare(Invoice $other): int { return $other->total(); }
+            }
+            PHP;
+        $parser     = (new ParserFactory())->createForNewestSupportedVersion();
+        $statements = array_values($parser->parse($source) ?? []);
+        $unit       = new AnalysisUnit(new SourceFile(__FILE__, 'Order.php'), $source, $statements, array_values($parser->getTokens()), []);
+        $root       = __DIR__ . '/../../..';
+        $config     = (new ConfigLoader($root))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', RuleRegistry::defaults());
+        $findings   = (new UnusedPrivateMethodRule())->analyse($unit, new RuleContext($root, $config));
+
+        self::assertSame(['Order::total()'], array_column($findings, 'symbol'));
+    }
+
     /**
      * Checks that private constants read through same-file traits, including an aliased trait that uses another trait, count as used.
      * A class using a trait from another file gets no unused-constant findings, even with that file in the same scan.
@@ -76,13 +216,13 @@ trait ExternalLimits
     public function minimum(): int { return self::LIMIT; }
 }
 PHP);
-            $owner = $this->parser->parse(new SourceFile($ownerPath, 'Page.php', SourceFile::TYPE_PHP));
-            $trait = $this->parser->parse(new SourceFile($traitPath, 'ReadLimits.php', SourceFile::TYPE_PHP));
+            $owner    = $this->parser->parse(new SourceFile($ownerPath, 'Page.php', SourceFile::TYPE_PHP));
+            $trait    = $this->parser->parse(new SourceFile($traitPath, 'ReadLimits.php', SourceFile::TYPE_PHP));
             $registry = RuleRegistry::defaults();
-            $config = \GruffPhp\Engine\Config\AnalysisConfig::fromRegistry($registry);
-            $context = new RuleContext(__DIR__ . '/../../..', $config);
+            $config   = \GruffPhp\Engine\Config\AnalysisConfig::fromRegistry($registry);
+            $context  = new RuleContext(__DIR__ . '/../../..', $config);
 
-            $findings = $registry->analyse([$owner, $trait], $context);
+            $findings  = $registry->analyse([$owner, $trait], $context);
             $constants = array_values(array_filter($findings, static fn($finding) => $finding->ruleId === UnusedPrivateConstantRule::ID));
             self::assertSame(['Page::UNUSED'], array_column($constants, 'symbol'));
         } finally {
@@ -127,8 +267,8 @@ PHP);
      */
     public function testPrivateCallsThroughTypedPeers(): void
     {
-        $unit = $this->parseFixture('typed-private-peers.php.fixture');
-        $config = (new ConfigLoader(__DIR__ . '/../../..'))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', RuleRegistry::defaults());
+        $unit     = $this->parseFixture('typed-private-peers.php.fixture');
+        $config   = (new ConfigLoader(__DIR__ . '/../../..'))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', RuleRegistry::defaults());
         $findings = (new UnusedPrivateMethodRule())->analyse($unit, new RuleContext(__DIR__ . '/../../..', $config));
 
         self::assertSame(
@@ -419,9 +559,9 @@ PHP));
 
         try {
             file_put_contents($path, $source);
-            $unit = $this->parser->parse(new SourceFile($path, 'Constants.php', SourceFile::TYPE_PHP));
+            $unit     = $this->parser->parse(new SourceFile($path, 'Constants.php', SourceFile::TYPE_PHP));
             $registry = RuleRegistry::defaults();
-            $context = new RuleContext(__DIR__ . '/../../..', \GruffPhp\Engine\Config\AnalysisConfig::fromRegistry($registry));
+            $context  = new RuleContext(__DIR__ . '/../../..', \GruffPhp\Engine\Config\AnalysisConfig::fromRegistry($registry));
             $findings = array_filter($registry->analyse([$unit], $context), static fn($finding) => $finding->ruleId === UnusedPrivateConstantRule::ID);
 
             return array_values(array_map(static fn($finding): string => (string) $finding->symbol, $findings));
@@ -434,7 +574,7 @@ PHP));
      * Analyse dead-code fixtures and return findings for assertions.
      *
      * @param string $fixture - Fixture filename under tests/Fixtures/DeadCode.
-     * @param string $ruleId - Rule ID whose findings are retained after configured registry analysis.
+     * @param string $ruleId  - Rule ID whose findings are retained after configured registry analysis.
      *
      * @return list<\GruffPhp\Results\Finding\Finding> - Reindexed findings for the selected rule; empty when none are reported.
      */

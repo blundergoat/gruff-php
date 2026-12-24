@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace GruffPhp\Results\Diff;
 
+use GruffPhp\Support\Subprocess;
+use Symfony\Component\Process\Exception\ExceptionInterface;
 use Symfony\Component\Process\Process;
 
 /**
@@ -16,52 +18,49 @@ use Symfony\Component\Process\Process;
 final readonly class GitDiffProvider
 {
     /**
-     * Read a piped patch and select only the paths that belong to this scan.
-     *
-     * A Git diff names its files from the repository root, or from the directory Git ran in when made with `git diff --relative` or with
-     * Git's `diff.relative` setting. The patch text does not say which, so the files on disk decide.
+     * The parser needs plain hunk headers and predictable a/ and b/ prefixes even when Git uses colours or mnemonic prefixes.
+     */
+    public const PATCH_OPTIONS = ['--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--unified=0', '--no-ext-diff', '--find-renames'];
+
+    /**
+     * Selects the changed paths and line ranges in the scanned package.
+     * A plain patch uses package-relative paths. Git patches can use repository-relative paths or paths relative to the launch directory.
      *
      * @param string $projectRoot - Package selected for analysis, which may sit below the Git repository root.
      * @param string $patch - A Git diff, or a plain unified patch with package-relative paths. Empty selects no files.
      *
      * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} Changed paths and ranges relative to the selected package.
-     * @throws DiffException When the patch contains an incomplete file or hunk.
+     * @throws DiffException When the patch is malformed, a rebased path is ambiguous or a running Git query fails.
      */
     public function parseStdinPatch(string $projectRoot, string $patch): array
     {
         $parser = new UnifiedDiffParser();
         $parser->assertStdinPatch($patch);
-        $parsed = $parser->parse($patch);
+        // Keep only surviving destination files so a saved `+++ /dev/null` deletion patch never selects an existing file on disk.
+        $parsed = $parser->parse($patch, destinationsOnly: true);
         // Plain unified patches use package-relative paths. An empty patch needs no Git lookup.
         if ($parsed['files'] === [] || preg_match('/^diff --git /m', $patch) !== 1) {
             return $parsed;
         }
 
-        $gitPrefix = new Process(['git', 'rev-parse', '--show-prefix'], $projectRoot);
-        $gitPrefix->run();
+        $prefix = $this->repositoryPrefix($projectRoot);
         // Outside a checkout, the paths already describe the scan directory.
-        if (!$gitPrefix->isSuccessful()) {
+        if ($prefix === null) {
             return $parsed;
         }
 
-        $prefix = rtrim($gitPrefix->getOutput(), "\r\n");
-        $files = [];
-        $lines = [];
-        $launchPrefix = $this->launchDirectoryPrefix($projectRoot);
-        // Read as repository-relative, a `git diff --relative` patch names no file in the project, and the scan would pass with nothing checked.
-        if ($launchPrefix !== null && $prefix . $launchPrefix !== '' && $this->patchNamesFilesBelow(
-            $projectRoot . str_repeat('/..', substr_count($prefix, '/')),
-            $prefix . $launchPrefix,
+        $repositoryRoot = $projectRoot . str_repeat('/..', substr_count($prefix, '/'));
+        $launchPrefix = $this->launchDirectoryPrefix($repositoryRoot);
+        $candidatePrefix = ($launchPrefix !== null && $launchPrefix !== '') ? $launchPrefix : $prefix;
+        $allPatchFiles = $parser->parse($patch)['files'];
+        // Treating a relative patch as repository-relative can select the wrong file or leave the package with nothing to scan.
+        if ($candidatePrefix !== '' && $this->patchNamesFilesBelow(
+            $repositoryRoot,
+            $candidatePrefix,
             $patch,
-            $parsed['files'],
+            $allPatchFiles,
         )) {
-            // Git ran in the launch directory, so adding that directory's project-relative name gives the file to scan.
-            foreach ($parsed['files'] as $path) {
-                $files[] = $launchPrefix . $path;
-                $lines[$launchPrefix . $path] = $parsed['lines'][$path];
-            }
-
-            return ['files' => $files, 'lines' => $lines];
+            return $this->projectRepoPaths($parsed, $candidatePrefix, $prefix);
         }
 
         // At the repository root, the paths already describe the scan directory.
@@ -69,11 +68,27 @@ final readonly class GitDiffProvider
             return $parsed;
         }
 
-        // Git can include changes from elsewhere in the repository when the user runs git diff inside a nested package.
+        return $this->projectRepoPaths($parsed, '', $prefix);
+    }
+
+    /**
+     * Rebases repository-relative or launch-directory-relative patch paths into the selected package.
+     *
+     * @param array{files: list<string>, lines: array<string, list<ChangedLineRange>>} $parsed - Parsed patch destinations and line ranges.
+     * @param string $originPrefix - Slash-terminated directory inside the repository that `$parsed` paths are relative to, or empty for repo root.
+     * @param string $projectPrefix - Slash-terminated selected package prefix inside the repository, or empty at repo root.
+     *
+     * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} - Surviving destinations inside the selected package.
+     */
+    private function projectRepoPaths(array $parsed, string $originPrefix, string $projectPrefix): array
+    {
+        $files = [];
+        $lines = [];
         foreach ($parsed['files'] as $path) {
+            $repoPath = $originPrefix . $path;
             // A similarly named file at the repository root or in a sibling package cannot select a local finding.
-            if (str_starts_with($path, $prefix)) {
-                $relative = substr($path, strlen($prefix));
+            if (str_starts_with($repoPath, $projectPrefix)) {
+                $relative = substr($repoPath, strlen($projectPrefix));
                 $files[] = $relative;
                 $lines[$relative] = $parsed['lines'][$path];
             }
@@ -83,11 +98,51 @@ final readonly class GitDiffProvider
     }
 
     /**
+     * A piped patch can still name repository paths when PHP cannot launch Git.
+     *
+     * @param string $projectRoot - Package selected for analysis.
+     * @return string|null - Package prefix within the checkout, or null outside one.
+     * @throws DiffException - If a Git query fails to complete.
+     */
+    private function repositoryPrefix(string $projectRoot): ?string
+    {
+        if (Subprocess::unavailableReason() === null) {
+            $prefix = $this->runGit(['git', 'rev-parse', '--show-prefix'], $projectRoot);
+            if ($prefix->isSuccessful()) {
+                return rtrim($prefix->getOutput(), "\r\n");
+            }
+            // Only walk .git when the git binary could not launch (exit 127), never after Git itself refused (e.g. exit 128 ceiling/safe.directory).
+            if ($prefix->getExitCode() !== 127) {
+                return null;
+            }
+        }
+
+        $prefix = '';
+        $directory = realpath($projectRoot);
+        while ($directory !== false) {
+            // Linked worktrees have a .git file starting with `gitdir:`. Ordinary repositories have a .git/HEAD file.
+            $dotGit = $directory . '/.git';
+            $isWorktreeFile = is_file($dotGit) && !is_link($dotGit) && is_readable($dotGit)
+                && str_starts_with((string) file_get_contents($dotGit, false, null, 0, 7), 'gitdir:');
+            if ($isWorktreeFile || is_file($dotGit . '/HEAD')) {
+                return $prefix;
+            }
+            if ($directory === dirname($directory)) {
+                break;
+            }
+            $prefix = basename($directory) . '/' . $prefix;
+            $directory = dirname($directory);
+        }
+
+        return null;
+    }
+
+    /**
      * Name the directory the command was launched in, relative to the selected project.
      *
      * @param string $projectRoot - Package selected for analysis.
      *
-     * @return string|null - Path ending in a slash, or an empty string at the project root. Null when the directory is outside the project or unreadable.
+     * @return string|null - Slash-terminated prefix, empty string at the project root, or null when outside or unreadable.
      */
     private function launchDirectoryPrefix(string $projectRoot): ?string
     {
@@ -113,11 +168,9 @@ final readonly class GitDiffProvider
     }
 
     /**
-     * Decide whether a Git diff names its files from the launch directory instead of the repository root.
-     *
-     * For each file it edits or adds, the patch records the ID of that file's new content. The patch describes the directory in which
-     * more of those files hold their recorded content, on disk or staged. When none does in either directory, the directory that holds
-     * more of the destinations decides. A tie keeps Git's default, the repository root.
+     * Infers whether Git used paths relative to the launch directory, as with `git diff --relative`.
+     * Prefer the directory with more matching content IDs on disk or in the index. If neither has a match, count existing destinations.
+     * Ties favour the repository root.
      *
      * @param string $repositoryRoot - Root of the Git repository holding the project.
      * @param string $launchPath - Launch directory relative to the repository root, ending in a slash.
@@ -128,7 +181,7 @@ final readonly class GitDiffProvider
      */
     private function patchNamesFilesBelow(string $repositoryRoot, string $launchPath, string $patch, array $paths): bool
     {
-        $isBelowLaunchDirectory = static fn(string $path): bool => is_file($repositoryRoot . '/' . $launchPath . $path);
+        $isBelowLaunchDirectory = fn(string $path): bool => $this->isCandidate($repositoryRoot, $launchPath . $path);
         // A repository-relative path rarely exists below the launch directory, so the usual default diff stops here without asking Git.
         $presentBelow = count(array_filter($paths, $isBelowLaunchDirectory));
         if ($presentBelow === 0) {
@@ -136,17 +189,35 @@ final readonly class GitDiffProvider
         }
 
         $contentIds = $this->newContentIds($patch);
-        $below = $this->matchingPatchFilesIn($repositoryRoot, $launchPath, $contentIds);
-        $atRoot = $this->matchingPatchFilesIn($repositoryRoot, '', $contentIds);
-        // Content is the stronger evidence. The same count above zero in both directories is a real tie.
-        if ($below > 0 || $atRoot > 0) {
-            return $below > $atRoot;
+        // Even one content match outweighs filenames alone. Equal positive counts keep the repository root.
+        $launchMatches = $this->matchingPatchFilesIn($repositoryRoot, $launchPath, $contentIds);
+        $rootMatches   = $this->matchingPatchFilesIn($repositoryRoot, '', $contentIds);
+        if ($launchMatches > 0 || $rootMatches > 0) {
+            return $launchMatches > $rootMatches;
         }
 
         // A rename's old name or a deletion may coincidentally exist in the other directory.
         $destinations = (new UnifiedDiffParser())->parse($patch, destinationsOnly: true)['files'];
         return count(array_filter($destinations, $isBelowLaunchDirectory))
-            > count(array_filter($destinations, static fn(string $path): bool => is_file($repositoryRoot . '/' . $path)));
+            > count(array_filter($destinations, fn(string $path): bool => $this->isCandidate($repositoryRoot, $path)));
+    }
+
+    /**
+     * Only regular files inside the worktree can help identify the patch origin. Following a link could match a different file.
+     *
+     * @param string $root - Worktree root, which can contain parent directory segments.
+     * @param string $file - Patch path relative to this root.
+     *
+     * @return bool - Whether this is a regular worktree file whose bytes can identify the patch.
+     */
+    private function isCandidate(string $root, string $file): bool
+    {
+        $directory = realpath($root);
+        $path = $root . '/' . $file;
+        $resolved = realpath($path);
+
+        return $directory !== false && $resolved !== false && !is_link($path) && is_file($resolved)
+            && str_starts_with($resolved, rtrim($directory, '/\\') . DIRECTORY_SEPARATOR);
     }
 
     /**
@@ -162,16 +233,15 @@ final readonly class GitDiffProvider
         $contentIds = [];
         // Each `diff --git` line opens one file's section, and a hunk line never starts with that text.
         foreach (preg_split('/^(?=diff --git )/m', $patch) ?: [] as $section) {
-            // Text before the first section, and a section without an `index` line, records no content.
-            if (!str_starts_with($section, 'diff --git ') || preg_match('/^index [0-9a-f]+\.\.([0-9a-f]+)/m', $section, $index) !== 1) {
+            // Text before the first section, a section without an `index` line, or a deletion (all-zero new blob) records no new content.
+            if (!str_starts_with($section, 'diff --git ')
+                || preg_match('/^index [0-9a-f]+\.\.([0-9a-f]+)/m', $section, $index) !== 1
+                || trim($index[1], '0') === '') {
                 continue;
             }
-            // Only the path whose lines the section changes holds that content; a deleted file and a move's old name do not.
-            foreach ($parser->parse($section)['lines'] as $path => $ranges) {
-                // A path without changed lines gives nothing to compare.
-                if ($ranges !== []) {
-                    $contentIds[(string) $path] = $index[1];
-                }
+            // Pair every surviving destination (including -U3 delete-only edits whose context hunks carry no added lines) with its new blob ID.
+            foreach ($parser->parse($section, destinationsOnly: true)['files'] as $path) {
+                $contentIds[$path] = $index[1];
             }
         }
 
@@ -195,7 +265,7 @@ final readonly class GitDiffProvider
         foreach ($contentIds as $path => $contentId) {
             $file = $directory . $path;
             // Git reads one path per line and unquotes a line that starts with a quote, so those names cannot be sent.
-            if (!str_contains($file, "\n") && !str_starts_with($file, '"') && is_file($repositoryRoot . '/' . $file)) {
+            if (!str_contains($file, "\n") && !str_starts_with($file, '"') && $this->isCandidate($repositoryRoot, $file)) {
                 $expected[] = [$file, $contentId];
             }
         }
@@ -205,19 +275,183 @@ final readonly class GitDiffProvider
         }
 
         $files = array_column($expected, 0);
-        $onDisk = $this->gitAnswers($repositoryRoot, ['hash-object', '--stdin-paths'], $files);
+        $onDisk = $this->gitAnswers($repositoryRoot, ['hash-object', '--no-filters', '--stdin-paths'], $files);
         // A staged patch records content that Git's index still holds after the file is edited again, so ask for the staged copy too.
         $stagedNames = array_map(static fn(string $file): string => ':0:' . $file, $files);
         $staged = $this->gitAnswers($repositoryRoot, ['cat-file', '--batch-check=%(objectname)'], $stagedNames);
+        if ($onDisk === [] && $staged === []) {
+            return $this->matchingFilesOnDisk($repositoryRoot, $expected);
+        }
         $matching = 0;
-        foreach ($expected as $position => [, $contentId]) {
+        foreach ($expected as $position => [$file, $contentId]) {
             // The patch may abbreviate an ID, so compare only as many characters as it recorded.
-            if (str_starts_with($onDisk[$position] ?? '', $contentId) || str_starts_with($staged[$position] ?? '', $contentId)) {
+            $diskId = $onDisk[$position] ?? '';
+            if (str_starts_with($diskId, $contentId) || str_starts_with($staged[$position] ?? '', $contentId)
+                || $this->matchesNormalizedText($repositoryRoot, $file, $diskId, $contentId)) {
                 $matching++;
             }
         }
 
         return $matching;
+    }
+
+    /**
+     * Compare worktree bytes when Git cannot supply object IDs for a piped patch.
+     *
+     * @param string $root - Repository root.
+     * @param list<array{string, string}> $expected - Candidate paths paired with destination object IDs.
+     * @return int - Number of matching files.
+     */
+    private function matchingFilesOnDisk(string $root, array $expected): int
+    {
+        $matching = 0;
+        foreach ($expected as [$file, $contentId]) {
+            $path = $root . '/' . $file;
+            if (!is_file($path) || is_link($path) || !is_readable($path)) {
+                continue;
+            }
+            if ($this->streamMatchesBlobId($path, $contentId)) {
+                $matching++;
+            }
+        }
+
+        return $matching;
+    }
+
+    /**
+     * Streams a regular file in bounded chunks to compare raw and LF-normalized Git blob hashes without loading large files into memory.
+     *
+     * @param string $path      - Regular worktree file path.
+     * @param string $contentId - Expected abbreviated or full SHA-1/SHA-256 Git blob ID.
+     *
+     * @return bool - True when raw bytes (or LF-normalized non-binary CRLF bytes) match `$contentId`.
+     */
+    private function streamMatchesBlobId(string $path, string $contentId): bool
+    {
+        $size = filesize($path);
+        $handle = $size === false ? false : fopen($path, 'rb');
+        if ($size === false || $handle === false) {
+            return false;
+        }
+        $sha1 = hash_init('sha1');
+        $sha256 = hash_init('sha256');
+        $header = 'blob ' . $size . "\0";
+        hash_update($sha1, $header);
+        hash_update($sha256, $header);
+        $crlfCount = 0;
+        $hasNul = false;
+        $prevEndsCr = false;
+        while (!feof($handle)) {
+            $chunk = fread($handle, 65536);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            hash_update($sha1, $chunk);
+            hash_update($sha256, $chunk);
+            if (!$hasNul && str_contains($chunk, "\0")) {
+                $hasNul = true;
+            }
+            if ($prevEndsCr && $chunk[0] === "\n") {
+                $crlfCount++;
+            }
+            $crlfCount += substr_count($chunk, "\r\n");
+            $prevEndsCr = str_ends_with($chunk, "\r");
+        }
+        if (str_starts_with(hash_final($sha1), $contentId) || str_starts_with(hash_final($sha256), $contentId)) {
+            fclose($handle);
+            return true;
+        }
+        if ($hasNul || $crlfCount === 0 || !rewind($handle)) {
+            fclose($handle);
+            return false;
+        }
+        return $this->streamMatchesNormalizedBlob($handle, $size - $crlfCount, $contentId);
+    }
+
+    /**
+     * Re-reads an open non-binary CRLF file handle in bounded chunks, hashing with CRLF normalized to LF.
+     *
+     * @param resource $handle         - Open binary stream positioned at offset 0; closed before returning.
+     * @param int      $normalizedSize - Byte length after removing the CR from each CRLF sequence.
+     * @param string   $contentId      - Expected abbreviated or full SHA-1/SHA-256 Git blob ID.
+     *
+     * @return bool - True when the normalized SHA-1 or SHA-256 blob hash starts with `$contentId`.
+     */
+    private function streamMatchesNormalizedBlob($handle, int $normalizedSize, string $contentId): bool
+    {
+        $sha1 = hash_init('sha1');
+        $sha256 = hash_init('sha256');
+        $header = 'blob ' . $normalizedSize . "\0";
+        hash_update($sha1, $header);
+        hash_update($sha256, $header);
+        $carryCr = false;
+        while (!feof($handle)) {
+            $chunk = fread($handle, 65536);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            if ($carryCr) {
+                $chunk = "\r" . $chunk;
+                $carryCr = false;
+            }
+            if (str_ends_with($chunk, "\r")) {
+                $carryCr = true;
+                $chunk = substr($chunk, 0, -1);
+            }
+            $normalized = str_replace("\r\n", "\n", $chunk);
+            hash_update($sha1, $normalized);
+            hash_update($sha256, $normalized);
+        }
+        if ($carryCr) {
+            hash_update($sha1, "\r");
+            hash_update($sha256, "\r");
+        }
+        fclose($handle);
+
+        return str_starts_with(hash_final($sha1), $contentId) || str_starts_with(hash_final($sha256), $contentId);
+    }
+
+    /**
+     * Git can record LF in a patch for a file checked out with CRLF. Compare that spelling without running clean filters.
+     *
+     * @param string $root - Worktree root for reading Git's line ending settings.
+     * @param string $file - Relative path whose raw bytes and staged version both failed to match.
+     * @param string $diskId - Full object ID from Git, identifying the repository's object format.
+     * @param string $expected - Possibly abbreviated destination ID in the patch.
+     *
+     * @return bool - Whether normalizing CRLF alone accounts for the mismatch.
+     */
+    private function matchesNormalizedText(string $root, string $file, string $diskId, string $expected): bool
+    {
+        $path = $root . '/' . $file;
+        if ($diskId === '' || !is_readable($path)) {
+            return false;
+        }
+        // The raw bytes already failed to match, so a match here can only come from the LF spelling of a text file.
+        if (!$this->streamMatchesBlobId($path, $expected)) {
+            return false;
+        }
+
+        // A file marked -text or classified by Git as non-text (e.g. w/-text under text=auto) keeps its CRLF bytes intact.
+        $lineEndings = $this->runGit(['git', '--literal-pathspecs', 'ls-files', '--cached', '--others', '--eol', '-z', '--', $file], $root);
+        $attributes = explode("\t", $lineEndings->getOutput(), 2)[0];
+        if ($attributes === '' || (!str_contains($attributes, 'w/crlf') && !str_contains($attributes, 'w/mixed'))
+            || str_contains($attributes, 'attr/-text')) {
+            return false;
+        }
+        $hasTextAttr = str_contains($attributes, 'attr/text') || str_contains($attributes, 'attr/eol=lf') || str_contains($attributes, 'attr/eol=crlf');
+        $automatic = !$hasTextAttr || str_contains($attributes, 'attr/text=auto');
+        // Unlike forced text/eol, text=auto and core.autocrlf leave existing CRLF in the index alone.
+        if ($automatic && preg_match('/^i\/(?:crlf|mixed)\b/', $attributes) === 1) {
+            return false;
+        }
+        if ($hasTextAttr) {
+            return true;
+        }
+
+        $autoCrlfConfig = $this->runGit(['git', 'config', '--get', 'core.autocrlf'], $root);
+
+        return in_array(strtolower(trim($autoCrlfConfig->getOutput())), ['true', 'input', 'yes', 'on', '1'], true);
     }
 
     /**
@@ -227,13 +461,15 @@ final readonly class GitDiffProvider
      * @param list<string> $arguments - Git subcommand and its options.
      * @param list<string> $questions - Lines to send, each without a newline.
      *
-     * @return list<string> - Answers in the order the lines were sent. Empty when Git fails, as it does for an unreadable file.
+     * @return list<string> - Answers in input order. Disabled subprocesses or a nonzero Git exit give no answers.
+     * @throws DiffException - When PHP cannot run the query to completion.
      */
     private function gitAnswers(string $repositoryRoot, array $arguments, array $questions): array
     {
-        $process = new Process(['git', ...$arguments], $repositoryRoot);
-        $process->setInput(implode("\n", $questions) . "\n");
-        $process->run();
+        if (Subprocess::unavailableReason() !== null) {
+            return [];
+        }
+        $process = $this->runGit(['git', ...$arguments], $repositoryRoot, implode("\n", $questions) . "\n");
 
         return $process->isSuccessful() ? (preg_split('/\r?\n/', trim($process->getOutput())) ?: []) : [];
     }
@@ -252,8 +488,7 @@ final readonly class GitDiffProvider
     {
         $this->ensureGitWorkTree($projectRoot);
         $command = $this->diffCommand($mode);
-        $process = new Process($command, $projectRoot);
-        $process->run();
+        $process = $this->runGit($command, $projectRoot);
 
         // If Git rejects the comparison or cannot run it, surface stderr so the user sees the reason;
         // when Git is silent, use a mode-specific fallback.
@@ -328,8 +563,7 @@ final readonly class GitDiffProvider
      */
     private function appendUntrackedFiles(string $projectRoot, array &$changedFiles, array &$changedLines): void
     {
-        $process = new Process(['git', 'ls-files', '--others', '--exclude-standard', '-z'], $projectRoot);
-        $process->run();
+        $process = $this->runGit(['git', 'ls-files', '--others', '--exclude-standard', '-z'], $projectRoot);
 
         // If Git cannot enumerate untracked files, stop rather than return a scope that silently omits new files.
         if (!$process->isSuccessful()) {
@@ -358,11 +592,11 @@ final readonly class GitDiffProvider
      * @param string $projectRoot - Working directory for the repository comparison.
      * @param list<string> $arguments - Git subcommand and options that request NUL-terminated paths.
      * @return list<string> Paths relative to the selected project. An empty list means Git found no matching changes.
+     * @throws DiffException - When Git cannot list the paths needed for the staged comparison.
      */
     private function gitPathList(string $projectRoot, array $arguments): array
     {
-        $process = new Process(['git', ...$arguments], $projectRoot);
-        $process->run();
+        $process = $this->runGit(['git', ...$arguments], $projectRoot);
         // A failed Git command cannot establish a clean staged diff. Return its diagnostic to the CLI.
         if (!$process->isSuccessful()) {
             throw new DiffException(trim($process->getErrorOutput()) ?: 'Unable to list paths for staged diff mode.');
@@ -373,21 +607,39 @@ final readonly class GitDiffProvider
     }
 
     /**
-     * Guards diff mode behind a real git checkout, so running gruff-php analyse --diff outside a
-     * repository fails fast with a clear message instead of a confusing empty or half-broken diff.
+     * Refuses the comparison if Git cannot confirm that the selected directory belongs to a working tree.
      *
-     * @param string $projectRoot - Directory the git probe runs in; must be inside the working tree to inspect.
+     * @param string $projectRoot - Directory to check before asking Git for changes.
      *
      * @return void - Returns normally only when Git reports that the directory is inside a working tree.
+     * @throws DiffException - When the directory is outside a checkout or PHP cannot run Git.
      */
     private function ensureGitWorkTree(string $projectRoot): void
     {
-        $process = new Process(['git', 'rev-parse', '--is-inside-work-tree'], $projectRoot);
-        $process->run();
+        $process = $this->runGit(['git', 'rev-parse', '--is-inside-work-tree'], $projectRoot);
 
 
         if (!$process->isSuccessful() || trim($process->getOutput()) !== 'true') {
             throw new DiffException('Diff mode requires a git working tree.');
+        }
+    }
+
+    /**
+     * A process failure leaves the scope unknown. Both analyse and hook must refuse the comparison, even for a path lookup.
+     *
+     * @param list<string> $command     - Git executable and arguments.
+     * @param string       $projectRoot - Directory Git resolves paths against.
+     * @param string|null  $input       - Batch queries for Git, or null when no input is needed.
+     *
+     * @return Process - Git's response, including ordinary nonzero exits such as a directory outside a checkout.
+     * @throws DiffException - When PHP cannot run the Git command to completion.
+     */
+    private function runGit(array $command, string $projectRoot, ?string $input = null): Process
+    {
+        try {
+            return Subprocess::run($command, $projectRoot, $input);
+        } catch (ExceptionInterface $exception) {
+            throw new DiffException('Git comparison failed. ' . $exception->getMessage(), previous: $exception);
         }
     }
 
@@ -404,10 +656,10 @@ final readonly class GitDiffProvider
         // --unified=0 reports the exact changed-line ranges; --find-renames lets the parser
         // recognise moved paths and retain both path names.
         return match ($mode) {
-            'staged' => ['git', 'diff', '--cached', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'unstaged' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', '--'],
-            'working-tree' => ['git', 'diff', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', 'HEAD', '--'],
-            default => ['git', 'diff', '--merge-base', '--relative', '--unified=0', '--no-ext-diff', '--find-renames', $this->validatedRef($mode), '--'],
+            'staged' => ['git', 'diff', '--cached', ...self::PATCH_OPTIONS, '--'],
+            'unstaged' => ['git', 'diff', ...self::PATCH_OPTIONS, '--'],
+            'working-tree' => ['git', 'diff', ...self::PATCH_OPTIONS, 'HEAD', '--'],
+            default => ['git', 'diff', '--merge-base', ...self::PATCH_OPTIONS, $this->validatedRef($mode), '--'],
         };
     }
 

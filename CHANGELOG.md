@@ -2,6 +2,43 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
+## 0.8.0 - 2026-12-24
+
+### Added
+
+- `hook --report-size-crossings` checks the Git base and reports each method crossing once.
+- JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.php.paths.scanned`.
+
+### Changed
+
+- **BREAKING:** A source path with a drive prefix or a literal backslash on POSIX can collide with another file in a report. Scans now exit with code `2` and a `report-path` diagnostic. Rename the file or exclude it from the scan. A patch from stdin is refused if a path written in it has a drive prefix or a backslash, even if that file is excluded. `--diff-base` exits with code `2` and a `review-mode-error` if the base revision has such a file, unless it is excluded.
+- **BREAKING:** `analyse --generate-baseline` now exits with code `2` with `--diff`, `--since`, `--changed-ranges` or `--changed-only` and leaves the file unchanged. It used to replace the whole baseline with only the findings in the changed code. Save from a run without those options.
+- When a scan produces no score, JSON consumers can read `score.evaluatedFiles` and `score.scoredPillars`. These fields replace the old `score.coverage` object on unscored runs.
+- `--profile security` now enables security and sensitive-data rules disabled in project settings. CLI exclusions still apply. An empty profile selection exits with code `2`.
+- `gruff-php init` leaves `.github/**` available for text checks on workflow YAML and other supported files. `init --force` preserves existing `paths.ignore` entries.
+
+### Fixed
+
+- JSON reports now keep Windows input, config and baseline paths inside the project and show them relative to the project root.
+- Diff scans now check source files that Git marks as binary. If a file contains a NUL byte, `analyse` and `hook` report it and exit with code `2`.
+- On restricted PHP installations, Git comparisons, reports, dashboard scans and Infection now name the missing PHP function instead of crashing.
+- The dashboard now rescans when the config or baseline of a parent or outside project changes, instead of showing the old report.
+- Repeated whole-project JSON scans no longer count Gruff's own cache files as skipped inputs.
+- The private constant and opt-in private method checks now recognise uses in direct trait consumers in other scanned files.
+- PHPDoc checks no longer ask callers to document exceptions that a matching local catch handles.
+- Tests can read a public property through reflection without a warning when its class and visibility are clear in the same file.
+- `analyse` and `hook` recognise `./` paths in piped patches and skip unrelated files. An empty patch still reports missing operands. JSON analysis reports retain the reasons for configured exclusions.
+- Piped Git diffs in nested packages recognise edits in CRLF checkouts when the repository stores LF, stream blob checks, respect `GIT_CEILING_DIRECTORIES`, rebase paths from intermediate subdirectories, and reject malformed modes and binary blocks. They also accept `git format-patch` output whose commit message contains a line such as `rename from the old layout`.
+- `analyse --diff -` and `hook --diff -` now exit with code `2` for a reversed Git patch (`git diff -R`). Its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
+- `analyse --diff -` and `hook --diff -` now exit with code `2` if the patch names an added or deleted file without its content, as `git diff -D` does for deletions. Pipe the patch without `-D`. Empty files still pass.
+- `analyse --diff -` and `hook --diff -` now exit with code `2` for a patch made with Git's `diff.mnemonicPrefix` setting. It used to pass without reporting anything. Pipe `git diff --src-prefix=a/ --dst-prefix=b/` instead.
+- `analyse --generate-baseline` no longer replaces a `gruff-baseline.json` written by another Gruff tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
+- Scans now skip symlinks to files outside the project, unless you name one. In 0.7.0, a finding in such a file crashed `analyse --format=json`.
+- `--diff` and `--since` scans now skip changed symlinks and check the other changed files. If you name a symlink whose target changed, they check the target.
+- Each skipped link that Gruff would otherwise read gets a nonfatal `skipped-symlink` diagnostic. `hook --fail-on-diagnostics` exits with code `1` on it.
+- Diff scans now keep literal POSIX backslash operands distinct from slash-separated paths.
+- `hook --report-size-crossings` now preserves fatal current diagnostics, rejects `^!`, `^@`, and `^-` range shorthands as `usage-error`, and fails closed when `bounded-deep-scan` skips structural analysis.
+
 ## 0.7.0 - 2026-12-12
 
 ### Added

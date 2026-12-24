@@ -22,16 +22,11 @@ use PhpParser\Node\Stmt\Enum_;
 use PhpParser\Node\Stmt\Trait_;
 
 /**
- * Reports a private class constant that nothing in its own class, trait or enum reads, so the user can delete dead declarations.
+ * Reports private constants with no known reads in a class, trait or enum.
+ * Within a file, the rule follows nested trait imports. A computed constant name or unresolved import can hide a read, so it skips that declaration.
  *
- * Runs once per analysed file. A read counts when it sits in the declaring body or in a trait that body uses, declared in the same file.
- * Used traits are followed through their own trait uses.
- * A trait's constant also counts as read when a same-file class that uses the trait reads it.
- * A literal lookup such as `constant('self::MAX')` counts as a read, and so does a fetch through a variable such as `$other::MAX`,
- * because the variable may hold this class. A nested class is its own scope: its reads never count for the class around it.
- *
- * A computed name, as in `self::{$name}` or `constant($name)`, or a used trait that is missing from the file or declared twice,
- * leaves the class unreported. A trait declared twice may pull in any other trait, so the file's traits go unreported with it.
+ * A consumer in another scanned file can clear a trait warning with a read such as `self::LIMIT` or `$this::LIMIT`.
+ * A read like `$other::LIMIT` can prevent a local warning, but the variable alone cannot establish a cross-file reference.
  */
 final class UnusedPrivateConstantRule implements RuleInterface
 {
@@ -59,25 +54,16 @@ final class UnusedPrivateConstantRule implements RuleInterface
     }
 
     /**
-     * Reports each private constant that no read reaches in its own class, trait or enum, or in the same-file traits it uses.
+     * Checks local reads and records references to imported constants for the scan.
      *
      * @param AnalysisUnit $analysisUnit - Parsed file containing the declarations and reads.
-     * @param RuleContext $ruleContext - Unused because the rule has no options.
+     * @param RuleContext  $ruleContext  - Shares trait uses when the scan covers multiple files.
      *
-     * @return list<Finding> - One finding per unread private constant; a class with a dynamic fetch or unresolved trait reports none.
+     * @return list<Finding> - One finding per unread constant in a resolved scope. Trait findings stay provisional with a shared collector.
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
-        // Index this file's traits by lowercase name; a name declared twice maps to null, so classes using it go unreported.
-        $traits = [];
-        foreach (NodeIndex::nodesOf($analysisUnit, Trait_::class) as $trait) {
-            $name = $trait->namespacedName ?? $trait->name;
-            if ($name !== null) {
-                $key = $name->toLowerString();
-                $traits[$key] = array_key_exists($key, $traits) ? null : $trait;
-            }
-        }
-
+        $traits     = $this->fileTraits($analysisUnit);
         $classLikes = [];
         // Keep the declarations that can own private constants or use traits.
         foreach (NodeIndex::nodesOfAny($analysisUnit, [Class_::class, Trait_::class, Enum_::class]) as $node) {
@@ -87,9 +73,15 @@ final class UnusedPrivateConstantRule implements RuleInterface
         }
 
         $definition = $this->definition();
-        $findings = [];
+        $findings   = [];
         $knownReads = [];
+        $traitUsage = $ruleContext->traitUsage ?? new TraitMemberUsage();
         foreach ($classLikes as $classLike) {
+            // A class can read an imported constant even when it declares no private constants of its own.
+            if ($classLike->getTraitUses() !== []) {
+                $usage = $this->constantUsage($classLike, $this->ownClassName($classLike), requireKnownOwner: true);
+                $traitUsage->references($classLike, $usage['referencedNames'], methods: false);
+            }
             $privateConstants = $this->privateConstants($classLike);
             if ($privateConstants === []) {
                 continue;
@@ -99,23 +91,41 @@ final class UnusedPrivateConstantRule implements RuleInterface
             // PHP copies a trait's private constants into each class that uses it, so reads in those classes count too.
             if ($reads !== null && $classLike instanceof Trait_) {
                 $consumerReads = $this->consumerReads($classLike, $classLikes, $traits, $knownReads);
-                $reads = $consumerReads === null ? null : $reads + $consumerReads;
+                $reads         = $consumerReads === null ? null : $reads + $consumerReads;
             }
 
-            // Null means a computed name or an unresolved trait could reach any constant, so the declaration reports nothing.
+            // An empty set means no reads. Null means a computed name or unresolved trait makes deletion advice unreliable.
             if ($reads !== null) {
-                array_push($findings, ...$this->findingsForUnusedConstants($analysisUnit, $definition, $classLike, $privateConstants, $reads));
+                array_push($findings, ...$this->findingsForUnusedConstants($analysisUnit, $definition, $classLike, $privateConstants, $reads, $traitUsage));
             }
         }
 
-        return $findings;
+        return $ruleContext->traitUsage === null ? TraitMemberUsage::resolve($findings, $traitUsage->facts()) : $findings;
+    }
+
+    /**
+     * @param AnalysisUnit $analysisUnit - File containing the declarations under inspection.
+     * @return array<string, Trait_|null> - Qualified names mapped to local traits. Null marks a duplicate that cannot resolve a read.
+     */
+    private function fileTraits(AnalysisUnit $analysisUnit): array
+    {
+        $traits = [];
+        foreach (NodeIndex::nodesOf($analysisUnit, Trait_::class) as $trait) {
+            $name = $trait->namespacedName ?? $trait->name;
+            if ($name !== null) {
+                $key          = $name->toLowerString();
+                $traits[$key] = array_key_exists($key, $traits) ? null : $trait;
+            }
+        }
+
+        return $traits;
     }
 
     /**
      * Collects the constant names read in a declaration's own body and in the same-file traits it uses.
      *
-     * @param Class_|Trait_|Enum_ $classLike - Declaration whose scope is read.
-     * @param array<string, Trait_|null> $traits - Traits declared in the file; null marks a name declared twice.
+     * @param Class_|Trait_|Enum_                  $classLike  - Declaration whose scope is read.
+     * @param array<string, Trait_|null>           $traits     - Traits declared in the file; null marks a name declared twice.
      * @param array<int, array<string, true>|null> $knownReads - Results already worked out in this file, by declaration; filled in here.
      *
      * @return array<string, true>|null - Names read in scope. Null when a computed name or an unresolved trait makes the reads unreliable.
@@ -129,8 +139,8 @@ final class UnusedPrivateConstantRule implements RuleInterface
         }
 
         $ownClassName = $this->ownClassName($classLike);
-        $usage = $this->constantUsage($classLike, $ownClassName);
-        // Reads in used traits count too; a used trait that is missing, duplicated or holds a computed name leaves the class unreported.
+        $usage        = $this->constantUsage($classLike, $ownClassName);
+        // A computed name in the declaration already rules out a warning, so there is no need to inspect its traits.
         $traitReads = $usage['hasDynamicReference'] ? null : $this->traitReads($this->usedTraits($classLike), $traits, $ownClassName);
 
         return $knownReads[$declaration] = $traitReads === null ? null : $usage['referencedNames'] + $traitReads;
@@ -139,9 +149,9 @@ final class UnusedPrivateConstantRule implements RuleInterface
     /**
      * Collects the constant names read by the same-file classes, traits and enums that use a trait.
      *
-     * @param Trait_ $trait - Trait whose private constants are being checked.
-     * @param list<Class_|Trait_|Enum_> $classLikes - Every class, trait and enum declared in the file.
-     * @param array<string, Trait_|null> $traits - Traits declared in the file; null marks a name declared twice.
+     * @param Trait_                               $trait      - Trait whose private constants are being checked.
+     * @param list<Class_|Trait_|Enum_>            $classLikes - Every class, trait and enum declared in the file.
+     * @param array<string, Trait_|null>           $traits     - Traits declared in the file; null marks a name declared twice.
      * @param array<int, array<string, true>|null> $knownReads - Results already worked out in this file, by declaration; filled in here.
      *
      * @return array<string, true>|null - Names read by users of the trait; empty when the file has none. Null when a user's reads are unreliable.
@@ -149,7 +159,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
     private function consumerReads(Trait_ $trait, array $classLikes, array $traits, array &$knownReads): ?array
     {
         $traitName = strtolower((string) $this->ownClassName($trait));
-        $reads = [];
+        $reads     = [];
         foreach ($classLikes as $classLike) {
             $usesTrait = $classLike === $trait ? false : $this->usesTrait($classLike, $traitName, $traits);
             // The trait's own reads are already counted, and another declaration matters only when it uses the trait.
@@ -158,7 +168,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
             }
 
             $scopeReads = $usesTrait === null ? null : $this->scopeReads($classLike, $traits, $knownReads);
-            // A user with a computed name or an unresolved trait, or a possible user, could read any of the trait's constants.
+            // If we cannot determine whether or how this declaration uses the trait, any of its constants could be read.
             if ($scopeReads === null) {
                 return null;
             }
@@ -172,16 +182,16 @@ final class UnusedPrivateConstantRule implements RuleInterface
     /**
      * Reports whether a declaration uses a trait directly or through other same-file traits.
      *
-     * @param Class_|Trait_|Enum_ $classLike - Declaration whose trait uses are followed.
-     * @param string $traitName - Lowercase qualified name of the trait to look for.
-     * @param array<string, Trait_|null> $traits - Traits declared in the file; null marks a name declared twice.
+     * @param Class_|Trait_|Enum_        $classLike - Declaration whose trait uses are followed.
+     * @param string                     $traitName - Lowercase qualified name of the trait to look for.
+     * @param array<string, Trait_|null> $traits    - Traits declared in the file; null marks a name declared twice.
      *
      * @return bool|null - True when the trait is among the declaration's trait uses or theirs. Null when a trait declared twice hides the answer.
      */
     private function usesTrait(Class_|Trait_|Enum_ $classLike, string $traitName, array $traits): ?bool
     {
-        $pending = $this->usedTraits($classLike);
-        $visited = [];
+        $pending  = $this->usedTraits($classLike);
+        $visited  = [];
         $isHidden = false;
         while ($pending !== []) {
             $name = array_pop($pending);
@@ -194,7 +204,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
             }
 
             $visited[$name] = true;
-            $used = $traits[$name] ?? null;
+            $used           = $traits[$name] ?? null;
             // A trait declared twice could use the trait through either declaration, so the walk cannot rule it out.
             $isHidden = $isHidden || ($used === null && array_key_exists($name, $traits));
             // A trait declared in another file cannot be followed further.
@@ -209,16 +219,16 @@ final class UnusedPrivateConstantRule implements RuleInterface
     /**
      * Collects the constant names read inside the used traits, following traits that use further traits.
      *
-     * @param list<string> $pending - Lowercase qualified names of the traits the class uses directly.
-     * @param array<string, Trait_|null> $traits - Traits declared in the file; null marks a name declared twice.
+     * @param list<string>               $pending   - Lowercase qualified names of the traits the class uses directly.
+     * @param array<string, Trait_|null> $traits    - Traits declared in the file. Null marks a name declared twice.
+     * @param string|null                $ownerName - Class whose constants the trait can read, or null for an anonymous class.
      *
-     * @param string|null $ownerName - Class whose private constants are visible from the trait.
      * @return array<string, true>|null - Empty for no own-class reads. Null when a trait cannot be resolved or a constant name is computed.
      */
     private function traitReads(array $pending, array $traits, ?string $ownerName): ?array
     {
         $visited = [];
-        $reads = [];
+        $reads   = [];
         while ($pending !== []) {
             $name = array_pop($pending);
             // Read each trait once, which also stops a cycle of traits using each other from looping forever.
@@ -226,7 +236,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
                 continue;
             }
             $visited[$name] = true;
-            $trait = $traits[$name] ?? null;
+            $trait          = $traits[$name] ?? null;
             // A trait declared in another file, or twice in this one, cannot be read here, so the class stays unreported.
             if ($trait === null) {
                 return null;
@@ -294,24 +304,27 @@ final class UnusedPrivateConstantRule implements RuleInterface
     /**
      * Collects own-class constant names read in scope, by fetch or `constant()` lookup, and whether a dynamic name blocks precise findings.
      *
-     * @param Class_|Trait_|Enum_ $classLike - Declaration whose constant fetches are checked.
-     * @param string|null $ownClassName - Name for explicit own-class fetches, or null when summarizing an imported trait.
+     * @param Class_|Trait_|Enum_ $classLike         - Declaration whose constant fetches are checked.
+     * @param string|null         $ownClassName      - Name for explicit own-class fetches, or null for an anonymous class.
+     * @param bool                $requireKnownOwner - For cross-file matches, accept named owners and `$this` but skip other variables.
      *
      * @return array{referencedNames: array<string, true>, hasDynamicReference: bool} - Own-class names; true when a dynamic name blocks findings.
      */
-    private function constantUsage(Class_|Trait_|Enum_ $classLike, ?string $ownClassName): array
+    private function constantUsage(Class_|Trait_|Enum_ $classLike, ?string $ownClassName, bool $requireKnownOwner = false): array
     {
-        $referencedNames      = [];
-        $hasDynamicReference  = false;
-        $calls                = [];
+        $referencedNames     = [];
+        $hasDynamicReference = false;
         foreach ($this->ownScopeLookups($classLike->stmts) as $node) {
-            // Function calls are read together below, once the fetches are known.
             if ($node instanceof Expr\FuncCall) {
-                $calls[] = $node;
+                // A computed lookup blocks local warnings, but other calls can still prove a read in an imported trait.
+                if (!$this->recordConstantCall($node, $ownClassName, $referencedNames)) {
+                    $hasDynamicReference = true;
+                }
                 continue;
             }
             // Only a fetch that can target this same class counts as an in-scope read.
-            if (!$this->refersToOwnClass($node->class, $ownClassName)) {
+            $isThis = $node->class instanceof Expr\Variable && $node->class->name === 'this';
+            if (($requireKnownOwner && !$isThis && !$node->class instanceof Node\Name) || !$this->refersToOwnClass($node->class, $ownClassName)) {
                 continue;
             }
 
@@ -325,12 +338,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
             $referencedNames[$name] = true;
         }
 
-        $callReads = $this->constantCallReads($calls, $ownClassName);
-
-        return [
-            'referencedNames' => $referencedNames + ($callReads ?? []),
-            'hasDynamicReference' => $hasDynamicReference || $callReads === null,
-        ];
+        return ['referencedNames' => $referencedNames, 'hasDynamicReference' => $hasDynamicReference];
     }
 
     /**
@@ -368,40 +376,36 @@ final class UnusedPrivateConstantRule implements RuleInterface
     }
 
     /**
-     * Collects own-class constant names read through PHP's `constant()` function, which can read private constants inside their class.
+     * Records a literal lookup such as `constant('self::MAX')` without losing reads on either side of a computed lookup.
      *
-     * @param list<Expr\FuncCall> $calls - Function calls made in the declaration's own scope.
-     * @param string|null $ownClassName - Name for explicit own-class lookups, or null for an anonymous class.
+     * @param Expr\FuncCall       $call            - Function call in the declaration's own scope.
+     * @param string|null         $ownClassName    - Name for explicit own-class lookups, or null for an anonymous class.
+     * @param array<string, true> $referencedNames - Names read by the current declaration.
      *
-     * @return array<string, true>|null - Names read by literal lookups such as `constant('self::MAX')`. Null when a lookup name is computed.
+     * @return bool - False only when a call to `constant()` could read an unknown name.
      */
-    private function constantCallReads(array $calls, ?string $ownClassName): ?array
+    private function recordConstantCall(Expr\FuncCall $call, ?string $ownClassName, array &$referencedNames): bool
     {
-        $reads = [];
-        foreach ($calls as $call) {
-            // An import can rename the function or put another one under its name, so prefer the name the parser resolved.
-            $function = $call->name instanceof Node\Name ? $call->name->getAttribute('resolvedName', $call->name) : null;
-            // No other function reads a constant by name.
-            if (!$function instanceof Node\Name || $function->toLowerString() !== 'constant') {
-                continue;
-            }
-
-            $lookup = $call->isFirstClassCallable() ? null : ($call->getArgs()[0]->value ?? null);
-            // A computed name such as `self::class . '::' . $name` could read any private constant.
-            if (!$lookup instanceof Node\Scalar\String_) {
-                return null;
-            }
-
-            $parts = explode('::', $lookup->value, 2);
-            $class = strtolower(ltrim($parts[0], '\\'));
-            $isOwnClass = $class === 'self' || $class === 'static' || ($ownClassName !== null && $class === strtolower($ownClassName));
-            // A literal without `::` names a global constant, and another class's constant is not a read here.
-            if (isset($parts[1]) && $isOwnClass) {
-                $reads[$parts[1]] = true;
-            }
+        // An import can rename the function or put another one under its name, so prefer the name the parser resolved.
+        $function = $call->name instanceof Node\Name ? $call->name->getAttribute('resolvedName', $call->name) : null;
+        if (!$function instanceof Node\Name || $function->toLowerString() !== 'constant') {
+            return true;
         }
 
-        return $reads;
+        $lookup = $call->isFirstClassCallable() ? null : ($call->getArgs()[0]->value ?? null);
+        if (!$lookup instanceof Node\Scalar\String_) {
+            return false;
+        }
+
+        $parts      = explode('::', $lookup->value, 2);
+        $class      = strtolower(ltrim($parts[0], '\\'));
+        $isOwnClass = $class === 'self' || $class === 'static' || ($ownClassName !== null && $class === strtolower($ownClassName));
+        // Only a qualified lookup on this class can read one of its private constants.
+        if (isset($parts[1]) && $isOwnClass) {
+            $referencedNames[$parts[1]] = true;
+        }
+
+        return true;
     }
 
     /**
@@ -409,7 +413,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
      *
      * @param Expr\ClassConstFetch $node - Candidate fetch already known to target the current class-like.
      *
-     * @return string|null - Literal name including class, or null when computed at runtime.
+     * @return string|null - Identifier after `::`, including the keyword `class`, or null for a computed name.
      */
     private function constantName(Expr\ClassConstFetch $node): ?string
     {
@@ -424,11 +428,12 @@ final class UnusedPrivateConstantRule implements RuleInterface
     /**
      * Builds one finding per declared private constant whose name never appears among the reads.
      *
-     * @param AnalysisUnit                $analysisUnit - Supplies the display path stamped on each finding.
-     * @param RuleDefinition              $definition - Supplies the rule id, severity, pillar, and tier copied into every finding.
-     * @param Class_|Trait_|Enum_         $classLike - Owner whose name prefixes each reported symbol.
-     * @param array<string, Node\Const_>  $privateConstants - Private constants declared directly on the class-like.
-     * @param array<string, true>         $referencedNames - Literal private-constant names read in scope.
+     * @param AnalysisUnit               $analysisUnit     - Supplies the display path stamped on each finding.
+     * @param RuleDefinition             $definition       - Supplies the rule id, severity, pillar, and tier copied into every finding.
+     * @param Class_|Trait_|Enum_        $classLike        - Owner whose name prefixes each reported symbol.
+     * @param array<string, Node\Const_> $privateConstants - Private constants declared directly on the class-like.
+     * @param array<string, true>        $referencedNames  - Literal private-constant names read in scope.
+     * @param TraitMemberUsage           $traitUsage       - Pending trait findings for the scanned files.
      *
      * @return list<Finding> - Findings for unread private constants.
      */
@@ -438,6 +443,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
         Class_|Trait_|Enum_ $classLike,
         array               $privateConstants,
         array               $referencedNames,
+        TraitMemberUsage    $traitUsage,
     ): array {
         $findings  = [];
         $className = $this->resolveClassName($classLike);
@@ -449,8 +455,8 @@ final class UnusedPrivateConstantRule implements RuleInterface
                 continue;
             }
 
-            $symbol     = sprintf('%s::%s', $className, $name);
-            $findings[] = new Finding(
+            $symbol  = sprintf('%s::%s', $className, $name);
+            $finding = new Finding(
                 ruleId:      $definition->id,
                 message:     sprintf('Private constant %s is never read.', $symbol),
                 filePath:    $analysisUnit->file->displayPath,
@@ -463,17 +469,21 @@ final class UnusedPrivateConstantRule implements RuleInterface
                 symbol:      $symbol,
                 remediation: 'Remove the unused private constant.',
             );
+            $findings[] = $finding;
+            if ($classLike instanceof Trait_) {
+                $traitUsage->candidate($classLike, $name, $finding);
+            }
         }
 
         return $findings;
     }
 
     /**
-     * Returns the class-like's declared short name, or null for an anonymous class.
+     * Uses the resolved name so a consumer in another namespace can identify the same declaration.
      *
-     * @param Class_|Trait_|Enum_ $node - Class-like declaration whose short name is used for self-reference checks.
+     * @param Class_|Trait_|Enum_ $node - Class-like declaration to check for self-references.
      *
-     * @return string|null - declared short name, or null for anonymous classes and malformed input.
+     * @return string|null - Qualified name when resolved, short name otherwise, or null for an unnamed declaration.
      */
     private function ownClassName(Class_|Trait_|Enum_ $node): ?string
     {
@@ -501,7 +511,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
     /**
      * Reports whether a constant-fetch target can point back at the enclosing class-like scope.
      *
-     * @param Node        $class - Class reference from a constant fetch.
+     * @param Node        $class        - Class reference from a constant fetch.
      * @param string|null $ownClassName - Enclosing class-like name to compare against, or null when there is none.
      *
      * @return bool - true for self::/static::, the enclosing class name, or a variable or other expression; false for another named class.

@@ -7,18 +7,24 @@ namespace GruffPhp\Results\Diff;
 /**
  * Parses unified diff text into changed paths and new-side line ranges for diff-scoped analysis.
  *
- * Text headers, renames, copies, empty additions and permission-only changes register paths. Added lines and deletion anchors supply ranges.
- * Whole-file deletions keep the old path with an empty range list.
+ * Text headers, binary edits, renames, copies, empty additions and permission changes register paths.
+ * Added lines and deletion anchors supply ranges.
+ * Whole-file deletions keep the old path with no ranges unless the caller requests destinations only.
  *
  * With `--diff=-`, incomplete hunks and unfinished file sections are refused before they can select the wrong lines.
  *
- * The resulting scope describes patch locations rather than when findings were introduced.
+ * A finding inside the selected lines may predate the change.
  */
 final readonly class UnifiedDiffParser
 {
+    // With --no-prefix Git repeats the literal path, including unquoted spaces and any leading a/ or b/ directory.
+    private const PREFIXLESS_SAME_PATH = '~^diff --git (.+) \1$~D';
+    // `git diff -R` swaps `a/` and `b/`, or the letters that diff.mnemonicPrefix writes.
+    private const REVERSED_PREFIXES = '~^diff --git "?(?:b/.* "?a|w/.* "?[ico]|i/.* "?c|2/.* "?1)/~';
+
     /**
      * Collects changed paths and new-side ranges from unified diff text.
-     * Additions and delete-only hunk anchors contribute ranges; whole-file deletions keep an empty range list.
+     * A hunk that only removes lines still has an anchor in the surviving file. A deleted file has no new lines to anchor.
      *
      * @param string $diff - Unified diff text; file and rename headers can register paths without hunks.
      * @param bool $destinationsOnly - Omit removed paths when matching the patch to files still on disk.
@@ -42,15 +48,18 @@ final readonly class UnifiedDiffParser
                 $this->consumeHunkBodyLine($line, $currentFile, $currentNewLine, $changedLines);
                 continue;
             }
-            // A permission-only change or empty new file has no +++ header. Git's file header identifies the destination.
+            // Git can omit the +++ header. Keep the section header until we know whether a destination survives.
             if (str_starts_with($line, 'diff --git ')) {
                 $gitHeader = $line;
                 continue;
             }
-            // Both names match for a chmod or addition. Matching them together preserves spaces and directory names containing " b/".
-            if ((str_starts_with($line, 'new mode ') || str_starts_with($line, 'new file mode '))
-                && preg_match('~^diff --git ("?)a/(.+)\1 \1b/\2\1$~D', $gitHeader, $path) === 1) {
-                $this->appendChangedFile($this->normaliseHeaderPath($path[1] . $path[2] . $path[1]), $changedFiles, $changedLines);
+            if (str_starts_with($line, 'deleted file mode ')) {
+                $gitHeader = '';
+                continue;
+            }
+            $destination = $this->metadataDestination($gitHeader, $line);
+            if ($destination !== null) {
+                $this->appendChangedFile($destination, $changedFiles, $changedLines);
                 continue;
             }
             // A `--- ` line opens a file's diff; note its old path in case the new side turns out to be a deletion.
@@ -80,8 +89,8 @@ final readonly class UnifiedDiffParser
             if ($destinationsOnly && str_starts_with($line, 'rename from ')) {
                 continue;
             }
-            // An unchanged file can enter the project through a move or copy without a text hunk.
-            if ($this->hasConsumedRenameOrCopyHeader($line, $changedFiles, $changedLines)) {
+            // An unchanged file can enter the project through a move or copy without a text hunk. Outside a Git section these words are prose.
+            if ($gitHeader !== '' && $this->hasConsumedRenameOrCopyHeader($line, $changedFiles, $changedLines)) {
                 continue;
             }
 
@@ -95,8 +104,6 @@ final readonly class UnifiedDiffParser
             )) {
                 continue;
             }
-
-
         }
 
         // Sort the files and their range buckets so the changed set is stable run to run and diff-friendly in reports.
@@ -119,7 +126,7 @@ final readonly class UnifiedDiffParser
      *
      * @return void - An empty pipe is a clean diff. Non-empty input must describe a complete change in every file section.
      *
-     * @throws DiffException - When the pipe contains an incomplete file section, inconsistent hunk lines, or non-empty text with no change.
+     * @throws DiffException - When the patch contains unsafe paths, incomplete sections, inconsistent hunks or non-blank text with no change.
      */
     public function assertStdinPatch(string $diff): void
     {
@@ -129,56 +136,420 @@ final readonly class UnifiedDiffParser
             return;
         }
 
-        $hasGitHeader = $hasFilePair = $hasChange = $needsChange = false;
-        $awaitingNewPath = false;
+        $state = [
+            'hasGitHeader'     => false,
+            'hasFilePair'      => false,
+            'hasChange'        => false,
+            'needsChange'      => false,
+            'awaitingNewPath'  => false,
+            'pendingContent'   => null,
+        ];
+        $expected = $reversedHeader = null;
         // Verify each file section before a hook or analysis command accepts the piped patch.
         foreach ($this->patchLines($diff, true) as [$line, $inHunk]) {
             // Body line counts have already been checked. Only headers can start the next file.
             if ($inHunk) {
                 continue;
             }
-            // The old path alone cannot identify which file a changed line belongs to.
-            if ($awaitingNewPath) {
-                // A missing or blank new path makes this section unusable. Git names deletions with /dev/null.
-                if (!str_starts_with($line, '+++ ') || trim(substr($line, 4)) === '') {
-                    throw $this->invalidPatch();
-                }
-                $hasFilePair = true;
-                $awaitingNewPath = false;
-            } elseif (str_starts_with($line, '+++ ')) {
-                // An unpaired new path cannot reuse a previous file's header to select different source.
-                throw $this->invalidPatch();
-            } elseif (str_starts_with($line, 'diff --git ')) {
-                // A later file cannot complete the unfinished change in the previous section.
-                if ($needsChange) {
-                    throw $this->invalidPatch();
-                }
-                $hasGitHeader = $needsChange = true;
-                $hasFilePair = false;
-            } elseif (str_starts_with($line, '--- ')) {
-                // Reject a blank old path or an earlier header pair with no change.
-                if (($needsChange && $hasFilePair) || trim(substr($line, 4)) === '') {
-                    throw $this->invalidPatch();
-                }
-                $awaitingNewPath = $needsChange = true;
-                // Text headers end the metadata section. Only a complete pair and hunk can finish this file.
-                $hasGitHeader = false;
-                $hasFilePair = false;
-            } elseif (str_starts_with($line, '@@')) {
-                // A line range without a pair of file headers has no target.
-                if (!$hasFilePair) {
-                    throw $this->invalidPatch();
-                }
-                $hasChange = true;
-                $needsChange = false;
-            } elseif ($hasGitHeader && $this->isGitMetadataChange($line)) {
-                $hasChange = true;
-                $needsChange = false;
+            if ($state['hasGitHeader']) {
+                $expected = $this->nextMetadataHeader($line, $expected);
             }
+            $this->validateStdinHeaderLine($line, $state);
+            $reversedHeader = $this->pendingReversedHeader($line, $reversedHeader);
+        }
+        if ($reversedHeader !== null) {
+            throw $this->reversedPatch();
         }
         // A valid first change cannot make a truncated final section usable.
-        if (!$hasChange || $needsChange) {
+        if ($expected !== null || !$state['hasChange'] || $state['needsChange'] || $state['awaitingNewPath']) {
             throw $this->invalidPatch();
+        }
+    }
+
+    /**
+     * Holds a header with reversed prefixes until its section proves a real move, such as one from `b/` to `a/`.
+     * Only a real move repeats the full destination in `rename to` or `copy to`. Git never writes its own prefixes there.
+     *
+     * @param string $line - Current header or metadata line.
+     * @param string|null $pending - Header still waiting for that proof, or null.
+     * @return string|null - Header still waiting after this line, or null.
+     * @throws DiffException - When a text diff or the next file starts before the proof.
+     */
+    private function pendingReversedHeader(string $line, ?string $pending): ?string
+    {
+        $startsFile = str_starts_with($line, 'diff --git ');
+        if ($pending !== null && ($startsFile || str_starts_with($line, '--- '))) {
+            throw $this->reversedPatch();
+        }
+        if ($startsFile) {
+            // With --no-prefix an edit repeats one path, and a folder such as `b/my a/` can look like two prefixes.
+            $isReversed = preg_match(self::REVERSED_PREFIXES, $line) === 1 && preg_match(self::PREFIXLESS_SAME_PATH, $line) !== 1;
+
+            return $isReversed ? $line : null;
+        }
+        // Captures the destination of a rename or copy, exactly as Git wrote it.
+        $isMove = preg_match('/^(?:rename|copy) to (.+)$/D', $line, $move) === 1 && str_ends_with((string) $pending, ' ' . $move[1]);
+
+        return $isMove ? null : $pending;
+    }
+
+    /**
+     * Explains why a reversed patch cannot be checked and how to pipe a usable one.
+     *
+     * @return DiffException - Error for a patch that `git diff -R` wrote.
+     */
+    private function reversedPatch(): DiffException
+    {
+        return new DiffException('Stdin patch is reversed; pipe git diff --src-prefix=a/ --dst-prefix=b/ without -R, or swap the two revisions.');
+    }
+
+    /**
+     * Git writes mode changes, renames and copies in adjacent pairs before any text hunks.
+     *
+     * @param string $line - Current Git header.
+     * @param string|null $expected - Required second prefix, or null outside a pair.
+     * @return string|null - Required prefix on the next line, or null when the pair is complete.
+     * @throws DiffException - If a pair is incomplete or mismatched.
+     */
+    private function nextMetadataHeader(string $line, ?string $expected): ?string
+    {
+        if ($expected !== null) {
+            if (!str_starts_with($line, $expected) || $line === $expected) {
+                throw $this->invalidPatch();
+            }
+            if ($expected === 'new mode ' && !$this->isValidGitMode(substr($line, strlen($expected)))) {
+                throw $this->invalidPatch();
+            }
+
+            return null;
+        }
+        foreach (['old mode ' => 'new mode ', 'rename from ' => 'rename to ', 'copy from ' => 'copy to '] as $first => $second) {
+            if (str_starts_with($line, $second) || $line === $first) {
+                throw $this->invalidPatch();
+            }
+            if (str_starts_with($line, $first)) {
+                if ($first === 'old mode ' && !$this->isValidGitMode(substr($line, strlen($first)))) {
+                    throw $this->invalidPatch();
+                }
+
+                return $second;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Reports whether a Git mode metadata value is a six-digit octal file mode.
+     *
+     * @param string $modeValue - Substring after `old mode `, `new mode `, `new file mode `, or `deleted file mode `.
+     *
+     * @return bool - True only for valid six-digit octal modes such as `100644` or `100755`.
+     */
+    private function isValidGitMode(string $modeValue): bool
+    {
+        // Git writes file permissions as exactly six octal digits (e.g. 100644, 100755, 120000).
+        return preg_match('/^[0-7]{6}$/D', $modeValue) === 1;
+    }
+
+    /**
+     * Validates one non-hunk header or metadata line inside `assertStdinPatch`, enforcing section completeness, path safety, and prefix rules.
+     *
+     * @param string $line - Header or metadata line outside hunk bodies.
+     * @param array{
+     *     hasGitHeader: bool,
+     *     hasFilePair: bool,
+     *     hasChange: bool,
+     *     needsChange: bool,
+     *     awaitingNewPath: bool,
+     *     pendingContent: 'addition'|'deletion'|'edit'|null
+     * } $state - Mutable validation flags tracked across header lines.
+     *
+     * @return void - Mutates `$state` flags in place.
+     * @throws DiffException - When a section is incomplete, uses unmapped mnemonic prefixes, or names an outside path.
+     */
+    private function validateStdinHeaderLine(string $line, array &$state): void
+    {
+        // An old-path header must be followed immediately by a non-blank new path so hunks attach to a real destination.
+        if ($state['awaitingNewPath']) {
+            if (!str_starts_with($line, '+++ ') || trim(substr($line, 4)) === '') {
+                throw $this->invalidPatch();
+            }
+            $this->assertSafeStdinHeaderPath(substr($line, 4), 'b/');
+            $state['hasFilePair'] = true;
+            $state['awaitingNewPath'] = false;
+            return;
+        }
+        // An unpaired `+++ ` cannot borrow an earlier file's header to redirect findings to another path.
+        if (str_starts_with($line, '+++ ')) {
+            throw $this->invalidPatch();
+        }
+        if (str_starts_with($line, 'diff --git ')) {
+            // Starting another file cannot finish an incomplete section from the previous file.
+            if ($state['needsChange']) {
+                throw $this->invalidPatch();
+            }
+            $this->assertSafeStdinGitHeader($line);
+            $state['hasGitHeader'] = $state['needsChange'] = true;
+            $state['hasFilePair'] = false;
+            $state['pendingContent'] = null;
+            return;
+        }
+        if (str_starts_with($line, '--- ')) {
+            // Reject a blank old path or a prior header pair that ended without any hunk.
+            if (($state['needsChange'] && $state['hasFilePair']) || trim(substr($line, 4)) === '') {
+                throw $this->invalidPatch();
+            }
+            $this->assertSafeStdinHeaderPath(substr($line, 4), 'a/');
+            $state['awaitingNewPath'] = $state['needsChange'] = true;
+            $state['hasGitHeader'] = $state['hasFilePair'] = false;
+            return;
+        }
+        if (str_starts_with($line, '@@')) {
+            // A hunk without a preceding file-header pair has no destination file to report findings against.
+            if (!$state['hasFilePair']) {
+                throw $this->invalidPatch();
+            }
+            $state['hasChange'] = true;
+            $state['needsChange'] = false;
+            $state['pendingContent'] = null;
+            return;
+        }
+        if ($state['hasGitHeader']) {
+            $this->validateStdinGitMetadataLine($line, $state);
+            return;
+        }
+        $hasFile = $state['needsChange'] || $state['hasChange'];
+        // A rename, copy, or binary patch marker outside a Git section would bypass header validation.
+        // Before the first file, a commit message can still say "rename from the old layout".
+        if ($line === 'GIT binary patch' || ($hasFile && preg_match('/^(?:rename|copy) (?:to|from) /', $line) === 1)) {
+            throw $this->invalidPatch();
+        }
+    }
+
+    /**
+     * Validates a Git metadata or `index` line inside an open `diff --git` section on stdin.
+     *
+     * @param string $line - Non-hunk Git metadata line.
+     * @param array{
+     *     hasGitHeader: bool,
+     *     hasFilePair: bool,
+     *     hasChange: bool,
+     *     needsChange: bool,
+     *     awaitingNewPath: bool,
+     *     pendingContent: 'addition'|'deletion'|'edit'|null
+     * } $state - Mutable validation flags updated when metadata promises or completes a file change.
+     *
+     * @return void - Mutates `$state` flags in place.
+     * @throws DiffException - When a file mode is invalid or a rename or copy path escapes the project root.
+     */
+    private function validateStdinGitMetadataLine(string $line, array &$state): void
+    {
+        $indexNeedsContent = $this->indexNeedsContent($line, $state['pendingContent']);
+        if ($indexNeedsContent === false) {
+            $state['pendingContent'] = null;
+            $state['needsChange'] = false;
+            return;
+        }
+        if ($indexNeedsContent === true || $this->similarityNeedsContentDiff($line)) {
+            $state['pendingContent'] = 'edit';
+            $state['needsChange'] = true;
+            return;
+        }
+        foreach (['rename from ', 'rename to ', 'copy from ', 'copy to '] as $prefix) {
+            if (str_starts_with($line, $prefix)) {
+                $this->assertSafeStdinHeaderPath(substr($line, strlen($prefix)));
+                break;
+            }
+        }
+        foreach (['new file mode ' => 'addition', 'deleted file mode ' => 'deletion'] as $modePrefix => $change) {
+            if (!str_starts_with($line, $modePrefix)) {
+                continue;
+            }
+            if (!$this->isValidGitMode(substr($line, strlen($modePrefix)))) {
+                throw $this->invalidPatch();
+            }
+            $state['pendingContent'] = $state['pendingContent'] === null ? $change : 'edit';
+        }
+        if ($this->isGitMetadataChange($line)) {
+            if ($this->isBinaryMarker($line)) {
+                $state['pendingContent'] = null;
+            }
+            $state['hasChange'] = true;
+            $state['needsChange'] = $state['pendingContent'] !== null;
+        }
+    }
+
+    /**
+     * Reports whether a Git similarity or dissimilarity metadata header implies a following content diff.
+     *
+     * @param string $line - Non-hunk header line inside a Git file section.
+     *
+     * @return bool - True for `dissimilarity index` or `similarity index <N>%` below 100%.
+     */
+    private function similarityNeedsContentDiff(string $line): bool
+    {
+        if (str_starts_with($line, 'dissimilarity index ')) {
+            return true;
+        }
+        if (!str_starts_with($line, 'similarity index ')) {
+            return false;
+        }
+        $pctText = rtrim(trim(substr($line, strlen('similarity index '))), '%');
+
+        return !ctype_digit($pctText) || (int) $pctText < 100;
+    }
+
+    /**
+     * Checks whether a Git index line still requires a hunk or binary marker.
+     * An empty file needs neither, but the zero ID must be on the side where the file is absent.
+     *
+     * @param string $line - Non-hunk header line inside a Git file section.
+     * @param string|null $pendingContent - The change still awaiting content, or null when no earlier header requires it.
+     *
+     * @return bool|null - True for a required diff, false for a proven empty file change, null to keep the current state.
+     */
+    private function indexNeedsContent(string $line, ?string $pendingContent): ?bool
+    {
+        if (!str_starts_with($line, 'index ')) {
+            return null;
+        }
+        // Git abbreviates both IDs to at least four digits, including the all-zero side.
+        if (preg_match('/^index ([0-9a-f]{4,})\.\.([0-9a-f]{4,})(?: [0-7]{6})?$/', $line, $blobs) !== 1) {
+            // An index cut off inside either ID or before the mode still needs a hunk or binary marker.
+            return $pendingContent !== null || preg_match('/^index [0-9a-f]*\.{0,2}[0-9a-f]* ?$/', $line) === 1 ? true : null;
+        }
+        // Only the absent side of an addition or deletion can be all zeroes.
+        if ($pendingContent === 'addition' && trim($blobs[1], '0') === '') {
+            $presentBlobId = $blobs[2];
+        } elseif ($pendingContent === 'deletion' && trim($blobs[2], '0') === '') {
+            $presentBlobId = $blobs[1];
+        } else {
+            return $pendingContent !== null || $blobs[1] !== $blobs[2] ? true : null;
+        }
+
+        return !str_starts_with(hash('sha1', "blob 0\0"), $presentBlobId) && !str_starts_with(hash('sha256', "blob 0\0"), $presentBlobId);
+    }
+
+    /**
+     * Rejects unmapped `diff.mnemonicPrefix` headers and escaping path tokens on a `diff --git` line read from stdin.
+     *
+     * @param string $line - Full `diff --git ...` header line.
+     *
+     * @return void - Succeeds when the header uses safe project-relative paths without mnemonic prefixes.
+     * @throws DiffException - When the header uses mnemonic prefix pairs or names a path outside the project.
+     */
+    private function assertSafeStdinGitHeader(string $line): void
+    {
+        $mnemonicPairs = ['c:i' => true, 'i:w' => true, 'c:w' => true, 'o:w' => true, '1:2' => true];
+        // Same-path headers capture optional surrounding quotes and both prefixes so spaces in filenames stay intact.
+        if (preg_match('~^diff --git ("?)(\w)/(.+)\1 \1(\w)/\3\1$~D', $line, $same) === 1) {
+            if (isset($mnemonicPairs[$same[2] . ':' . $same[4]])) {
+                throw new DiffException("Stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); pipe git diff --src-prefix=a/ --dst-prefix=b/ instead.");
+            }
+            if ($same[2] === 'a' && $same[4] === 'b') {
+                $this->assertSafeStdinHeaderPath($same[1] . $same[3] . $same[1]);
+                return;
+            }
+        }
+        if (preg_match(self::PREFIXLESS_SAME_PATH, $line, $same) === 1) {
+            $this->assertSafeStdinHeaderPath($same[1]);
+            return;
+        }
+        $tail = trim(substr($line, strlen('diff --git ')));
+        $tokens = $this->splitGitHeaderTokens($tail);
+        if (count($tokens) === 2) {
+            $oldDecoded = $this->normaliseHeaderPath($tokens[0]);
+            $newDecoded = $this->normaliseHeaderPath($tokens[1]);
+            if (strlen($oldDecoded) >= 3 && strlen($newDecoded) >= 3 && $oldDecoded[1] === '/' && $newDecoded[1] === '/'
+                && isset($mnemonicPairs[$oldDecoded[0] . ':' . $newDecoded[0]])) {
+                throw new DiffException("Stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); pipe git diff --src-prefix=a/ --dst-prefix=b/ instead.");
+            }
+            $this->assertSafeStdinHeaderPath($tokens[0], 'a/');
+            $this->assertSafeStdinHeaderPath($tokens[1], 'b/');
+            return;
+        }
+        // A destination can itself contain " b/". Rename and copy metadata supply the exact names separately.
+        $destinationSeparator = strpos($tail, ' b/');
+        if ($destinationSeparator !== false) {
+            $this->assertSafeStdinHeaderPath(substr($tail, 0, $destinationSeparator), 'a/');
+            $this->assertSafeStdinHeaderPath(substr($tail, $destinationSeparator + 1), 'b/');
+            return;
+        }
+        // A diff --git line with fewer than two valid paths is truncated.
+        if (count($tokens) < 2) {
+            throw $this->invalidPatch();
+        }
+    }
+
+    /**
+     * Splits C-quoted or space-delimited tokens from the tail of a `diff --git` line (stopping once more than two tokens are found).
+     *
+     * @param string $tail - Trimmed substring following `diff --git `.
+     *
+     * @return list<string> - Extracted raw path tokens; a third token signals an unquoted space-bearing header.
+     */
+    private function splitGitHeaderTokens(string $tail): array
+    {
+        $tokens = [];
+        $cursor = 0;
+        $length = strlen($tail);
+        while ($cursor < $length && count($tokens) < 3) {
+            while ($cursor < $length && $tail[$cursor] === ' ') {
+                $cursor++;
+            }
+            if ($cursor >= $length) {
+                break;
+            }
+            if ($tail[$cursor] !== '"') {
+                $space = strpos($tail, ' ', $cursor);
+                $end = $space === false ? $length : $space;
+                $tokens[] = substr($tail, $cursor, $end - $cursor);
+                $cursor = $end;
+                continue;
+            }
+            $start = $cursor;
+            $cursor++;
+            while ($cursor < $length) {
+                if ($tail[$cursor] === '\\') {
+                    $cursor += 2;
+                    continue;
+                }
+                if ($tail[$cursor] === '"') {
+                    $cursor++;
+                    break;
+                }
+                $cursor++;
+            }
+            $tokens[] = substr($tail, $start, $cursor - $start);
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * Rejects a stdin diff header path that escapes the project root via parent traversal, absolute prefix, drive letter, or NUL byte.
+     *
+     * @param string $rawPath - Raw path text from a diff header (possibly C-quoted or tab-suffixed).
+     * @param string $stripPrefix - Optional leading Git prefix (`a/` or `b/`) to remove before checking safety.
+     *
+     * @return void - Returns cleanly for `/dev/null` or a safe relative path inside the project root.
+     * @throws DiffException - When the path escapes the project root or is absolute.
+     */
+    private function assertSafeStdinHeaderPath(string $rawPath, string $stripPrefix = ''): void
+    {
+        $decoded = $this->normaliseHeaderPath($rawPath, $stripPrefix);
+        // Check the marker before stripping a Git prefix too. Otherwise `b//dev/null` could pass as a deletion.
+        if ($decoded === '/dev/null' && $this->normaliseHeaderPath($rawPath) === '/dev/null') {
+            return;
+        }
+        $normalized = rtrim($decoded, '/');
+        $segments = explode('/', $normalized);
+        $hasDrive = strlen($normalized) >= 2 && ctype_alpha($normalized[0]) && $normalized[1] === ':';
+        // Reject paths that escape the project root so unreadable scopes fail closed instead of scanning zero files.
+        if (str_contains($decoded, '\\') || $normalized === '' || $normalized === '.' || strpbrk($normalized, "\0\r\n") !== false
+            || str_starts_with($normalized, '/') || $hasDrive || in_array('..', $segments, true)) {
+            throw new DiffException(sprintf('Stdin patch contains a path outside the project: %s', $decoded));
         }
     }
 
@@ -199,12 +570,12 @@ final readonly class UnifiedDiffParser
             array_pop($lines);
         }
         // The advertised line counts distinguish changed source from the next file header.
-        foreach ($lines as $line) {
+        for ($index = 0, $count = count($lines); $index < $count; $index++) {
+            $line = $lines[$index];
             // Git’s end-of-file marker describes the preceding line and consumes no source line.
             if ($line === '\\ No newline at end of file') {
                 continue;
             }
-            $prefix = $line[0] ?? '';
             // Until both sides are complete, the next record belongs to this hunk.
             if (max($oldLinesRemaining, $newLinesRemaining) > 0) {
                 // A valid body line keeps its source position even when it resembles a patch header.
@@ -218,18 +589,17 @@ final readonly class UnifiedDiffParser
                 }
                 $oldLinesRemaining = $newLinesRemaining = 0;
             }
-            // The optional counts default to one on either side of an @@ header.
-            if (preg_match('/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/', $line, $counts, PREG_UNMATCHED_AS_NULL) === 1) {
-                $oldLinesRemaining = (int) ($counts[1] ?? 1);
-                $newLinesRemaining = (int) ($counts[2] ?? 1);
-                $afterHunk         = true;
-            } else {
-                $extraBody = $afterHunk && in_array($prefix, [' ', '+', '-'], true) && !str_starts_with($line, '--- ') && $line !== '-- ';
-                // A stray body line or malformed hunk header would shift the locations reported for this patch.
-                if ($strict && ($extraBody || str_starts_with($line, '@@'))) {
-                    throw $this->invalidPatch();
-                }
-                $afterHunk = false;
+            // File headers and email signatures can follow a hunk even though both start with a minus.
+            $extraBody = $afterHunk && in_array($line[0] ?? '', [' ', '+', '-'], true) && !str_starts_with($line, '--- ') && $line !== '-- ';
+            if ($strict && $extraBody) {
+                throw $this->invalidPatch();
+            }
+            $afterHunk = str_starts_with($line, '@@');
+            if ($afterHunk) {
+                [$oldLinesRemaining, $newLinesRemaining] = $this->hunkCounts($line, $strict);
+            }
+            if ($strict && $line === 'GIT binary patch') {
+                $index = $this->binaryPatchEnd($lines, $index + 1);
             }
             yield [$line, false];
         }
@@ -237,6 +607,33 @@ final readonly class UnifiedDiffParser
         if ($strict && max($oldLinesRemaining, $newLinesRemaining) > 0) {
             throw $this->invalidPatch();
         }
+    }
+
+    /**
+     * Read both sides of a hunk. A line number of zero can only describe an empty side.
+     *
+     * @param string $line - Header beginning with @@.
+     * @param bool $strict - Reject malformed headers on stdin.
+     * @return array{int, int} - Old and new line counts.
+     * @throws DiffException - When a supplied range is malformed or starts before line one.
+     */
+    private function hunkCounts(string $line, bool $strict): array
+    {
+        // Each range contains a start position and an optional count that defaults to one.
+        if (preg_match('/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/', $line, $counts, PREG_UNMATCHED_AS_NULL) !== 1) {
+            if ($strict) {
+                throw $this->invalidPatch();
+            }
+
+            return [0, 0];
+        }
+        $old = (int) ($counts[2] ?? 1);
+        $new = (int) ($counts[4] ?? 1);
+        if ($strict && (((int) $counts[1] === 0 && $old > 0) || ((int) $counts[3] === 0 && $new > 0))) {
+            throw $this->invalidPatch();
+        }
+
+        return [$old, $new];
     }
 
     /**
@@ -266,6 +663,73 @@ final readonly class UnifiedDiffParser
     }
 
     /**
+     * Git may include a reverse block immediately after the forward block.
+     *
+     * @param array<int, string> $lines - Patch records without line terminators.
+     * @param int $start - First record after the binary marker.
+     * @return int - Last record of the binary patch.
+     * @throws DiffException - When either block is incomplete.
+     */
+    private function binaryPatchEnd(array $lines, int $start): int
+    {
+        $end = $this->binaryBlockEnd($lines, $start);
+        // Both block types can appear in either direction, at most once each (forward + optional reverse).
+        if (preg_match('/^(?:literal|delta) /', $lines[$end + 1] ?? '') === 1) {
+            $end = $this->binaryBlockEnd($lines, $end + 1);
+        }
+        if (preg_match('/^(?:literal|delta) /', $lines[$end + 1] ?? '') === 1) {
+            throw $this->invalidPatch();
+        }
+
+        return $end;
+    }
+
+    /**
+     * Validate a binary block without applying it to the working tree.
+     *
+     * @param array<int, string> $lines - Patch records without line terminators.
+     * @param int $start - Index of the literal or delta header.
+     * @return int - Index of the terminating blank line.
+     * @throws DiffException - If the block lacks a length, encoded data or terminator.
+     */
+    private function binaryBlockEnd(array $lines, int $start): int
+    {
+        // Git declares the uncompressed byte count before the encoded rows.
+        if (preg_match('/^(?:literal|delta) [0-9]+$/D', $lines[$start] ?? '') !== 1) {
+            throw $this->invalidPatch();
+        }
+        $end = $start + 1;
+        // Each row has a length letter whose encoded group count must match its declared byte length.
+        while ($this->isValidBinaryRow($lines[$end] ?? '')) {
+            $end++;
+        }
+        if ($end === $start + 1 || ($lines[$end] ?? null) !== '') {
+            throw $this->invalidPatch();
+        }
+
+        return $end;
+    }
+
+    /**
+     * Reports whether a Git base85 binary row has the exact character length required by its leading byte-count marker.
+     *
+     * @param string $encodedLine - One encoded line inside a `GIT binary patch` block.
+     *
+     * @return bool - True when the row matches Git's base85 framing and exact length formula.
+     */
+    private function isValidBinaryRow(string $encodedLine): bool
+    {
+        // A Git base85 line starts with a byte-count letter followed by one or more five-character printable groups.
+        if (preg_match('/^[A-Za-z](?:[!-~]{5})+$/D', $encodedLine) !== 1) {
+            return false;
+        }
+        $markerCode = ord($encodedLine[0]);
+        $bytes = $markerCode <= 90 ? $markerCode - 64 : $markerCode - 96 + 26;
+
+        return strlen($encodedLine) === 1 + (intdiv($bytes + 3, 4) * 5);
+    }
+
+    /**
      * Reports whether one line after a `diff --git` header records a change that can appear without a text hunk.
      *
      * @param string $line - One patch line.
@@ -275,14 +739,43 @@ final readonly class UnifiedDiffParser
     private function isGitMetadataChange(string $line): bool
     {
         // Each prefix names a line Git writes for a change that can appear without text hunks.
-        foreach (['new file mode ', 'deleted file mode ', 'new mode ', 'rename to ', 'copy to ', 'Binary files '] as $prefix) {
+        foreach (['new file mode ', 'deleted file mode ', 'new mode ', 'rename to ', 'copy to '] as $prefix) {
             // One matching prefix is enough to mark the file changed.
             if (str_starts_with($line, $prefix)) {
                 return true;
             }
         }
 
-        return $line === 'GIT binary patch';
+        return $this->isBinaryMarker($line);
+    }
+
+    /**
+     * Select a file even when Git has no text hunks. Binary edits still need parsing so a NUL byte can invalidate the scan.
+     *
+     * @param string $gitHeader - Active Git header, empty after a deletion or a text header.
+     * @param string $line - Current line outside a hunk.
+     * @return string|null - The surviving path, or null when another header must supply it.
+     */
+    private function metadataDestination(string $gitHeader, string $line): ?string
+    {
+        if (!str_starts_with($line, 'new mode ') && !str_starts_with($line, 'new file mode ') && !$this->isBinaryMarker($line)) {
+            return null;
+        }
+        // Matching both paths preserves spaces and directory names containing " b/". Renames and copies have their own headers.
+        if (preg_match('~^diff --git ("?)a/(.+)\1 \1b/\2\1$~D', $gitHeader, $path) === 1) {
+            return $this->normaliseHeaderPath($path[1] . $path[2] . $path[1]);
+        }
+        return preg_match(self::PREFIXLESS_SAME_PATH, $gitHeader, $path) === 1 ? $this->normaliseHeaderPath($path[1]) : null;
+    }
+
+    /**
+     * @param string $line - Git metadata outside a text hunk.
+     * @return bool - True for a binary difference notice or the start of an encoded binary patch.
+     */
+    private function isBinaryMarker(string $line): bool
+    {
+        return $line === 'GIT binary patch'
+            || (str_starts_with($line, 'Binary files ') && str_contains($line, ' and ') && str_ends_with($line, ' differ'));
     }
 
     /**
@@ -519,16 +1012,10 @@ final readonly class UnifiedDiffParser
      */
     private function parseNewFilePath(string $line): ?string
     {
-        $rawPath = $this->normaliseHeaderPath(substr($line, 4));
+        $rawPath = $this->normaliseHeaderPath(substr($line, 4), 'b/');
 
-        // A `/dev/null` destination means the file was deleted, so there is no current path to attach lines to.
         if ($rawPath === '/dev/null') {
             return null;
-        }
-
-
-        if (str_starts_with($rawPath, 'b/')) {
-            return substr($rawPath, 2);
         }
 
         return $rawPath;
@@ -544,43 +1031,43 @@ final readonly class UnifiedDiffParser
      */
     private function parseOldFilePath(string $line): ?string
     {
-        $rawPath = $this->normaliseHeaderPath(substr($line, 4));
+        $rawPath = $this->normaliseHeaderPath(substr($line, 4), 'a/');
 
-        // A `/dev/null` source means the file is brand new, so there is no previous path to remember.
         if ($rawPath === '/dev/null') {
             return null;
-        }
-
-
-        if (str_starts_with($rawPath, 'a/')) {
-            return substr($rawPath, 2);
         }
 
         return $rawPath;
     }
 
     /**
-     * Cleans up the raw path slice from a diff header so the rest of the parser gets a plain path: it
-     * decodes git's C-quoted form (used for non-ASCII names under `core.quotePath`) and strips any
-     * trailing tab-separated metadata some patch tools append. Each file-path header parser here uses it.
+     * Decodes a Git or unified patch path for matching against discovery.
+     * Strip tab-separated metadata before decoding so an escaped tab inside a quoted filename survives.
      *
      * @param string $rawPath - Path slice from a diff header, still possibly C-quoted or tab-suffixed.
+     * @param string $stripPrefix - Optional Git prefix to remove after decoding.
      *
-     * @return string - Header path with tab metadata removed and surrounding C-quotes decoded; prefixes and absolute paths remain.
+     * @return string - Decoded path without leading dot segments or a timestamp.
      */
-    private function normaliseHeaderPath(string $rawPath): string
+    private function normaliseHeaderPath(string $rawPath, string $stripPrefix = ''): string
     {
         $tabIndex = strpos($rawPath, "\t");
 
-        // Some patch formats append `\t<metadata>` after the path; cut at the tab so it never leaks into the filename.
         if ($tabIndex !== false) {
             $rawPath = substr($rawPath, 0, $tabIndex);
         }
 
-        // A double-quoted path is git's escaped form for awkward characters; unwrap it and decode the `\`
-        // escapes so the user sees the real filename rather than `\303\251`-style byte sequences.
+        // Git can quote a non-ASCII name using octal bytes, for example `\303\251` for é.
         if (strlen($rawPath) >= 2 && $rawPath[0] === '"' && $rawPath[strlen($rawPath) - 1] === '"') {
-            return stripcslashes(substr($rawPath, 1, -1));
+            $rawPath = stripcslashes(substr($rawPath, 1, -1));
+        }
+
+        if ($stripPrefix !== '' && str_starts_with($rawPath, $stripPrefix)) {
+            $rawPath = substr($rawPath, strlen($stripPrefix));
+        }
+        // Discovery and line filtering share project-relative keys, including for plain unified patches.
+        while (str_starts_with($rawPath, './')) {
+            $rawPath = substr($rawPath, 2);
         }
 
         return $rawPath;

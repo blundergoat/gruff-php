@@ -309,6 +309,7 @@ final class AnalyseCliTest extends CliTestCase
 
         self::assertIsArray($firstDiagnostic);
         self::assertSame('parse-error', $firstDiagnostic['type'] ?? null);
+        self::assertSame([], $this->decodedJsonObjectAt($report, 'paths', 'extensions', 'php', 'paths')['scanned'] ?? null);
     }
 
     /**

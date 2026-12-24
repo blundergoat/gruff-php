@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Source;
 
 use GruffPhp\Engine\Source\SourceDiscovery;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
@@ -28,6 +29,59 @@ final class SourceDiscoveryTest extends TestCase
         foreach ($this->tempDirs as $tempDir) {
             $this->removeDir($tempDir);
         }
+    }
+
+    /**
+     * A warm scan must describe the same inputs as the first scan, including when Git lists the cache files individually.
+     *
+     * @param bool $withGit - Initialise a worktree to exercise Git discovery instead of the filesystem walk.
+     *
+     * @return void - Checks complete JSON, explicit cache operands and the visibility of unrelated files in the cache directory.
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testResultCacheDoesNotChangeWholeProjectReports(bool $withGit): void
+    {
+        $root = $this->tempDir();
+        if ($withGit) {
+            $this->requireGit();
+            $this->runGit($root, ['init', '-q']);
+        }
+
+        $this->writeFile($root, 'app.php', "<?php\nfunction ok(): int { return 1; }\n");
+        // Checking the cache on a repeat scan must also work on hosts that disable scandir.
+        $command = [
+            PHP_BINARY, '-d', 'disable_functions=scandir', dirname(__DIR__, 2) . '/bin/gruff-php',
+            'analyse', '--no-config', '--no-baseline', '--fail-on=none', '--format=json', '.',
+        ];
+        $cold    = (new Process($command, $root))->mustRun()->getOutput();
+        $entries = glob($root . '/.gruff-cache/*.json');
+        self::assertIsArray($entries);
+        self::assertCount(1, $entries);
+        foreach ([2, 3] as $scanNumber) {
+            self::assertSame($cold, (new Process($command, $root))->mustRun()->getOutput(), 'JSON changed on scan ' . $scanNumber);
+        }
+
+        $discovery = new SourceDiscovery($root);
+        $cachePath = '.gruff-cache/' . basename($entries[0]);
+        self::assertSame(['.gruff-cache'], $discovery->discover(['.gruff-cache'])->ignoredPaths);
+        self::assertSame($cachePath, $discovery->discover([$cachePath])->files[0]->displayPath);
+        self::assertSame($cachePath, $discovery->discover(['.gruff-cache'], true)->files[0]->displayPath);
+        self::assertSame('config', $discovery->discover([], false, ['.gruff-cache'])->ignoredPathDetails[0]->source);
+
+        if (!$withGit) {
+            // Only regular files count as internal cache entries, even when a directory has a matching name.
+            self::assertTrue(mkdir($root . '/.gruff-cache/' . str_repeat('a', 64) . '.json'));
+            self::assertSame(['.gruff-cache'], $discovery->discover([])->ignoredPaths);
+        }
+
+        // A directory walk reports the whole excluded tree, while Git reports each unrelated file by name.
+        $this->writeFile($root, '.gruff-cache/manual.php', "<?php\n");
+        $this->writeFile($root, 'lib/' . $cachePath, '{}');
+        self::assertSame(
+            $withGit ? ['.gruff-cache/manual.php', 'lib/' . $cachePath] : ['.gruff-cache', 'lib/.gruff-cache'],
+            $discovery->discover([])->ignoredPaths,
+        );
     }
 
     /**
@@ -348,6 +402,174 @@ final class SourceDiscoveryTest extends TestCase
 
         self::assertContains(['legacy', 'config', 'legacy/**'], $details);
         self::assertContains(['vendor', 'default', 'vendor'], $details);
+    }
+
+    /**
+     * Verify diff discovery skips changed non-source symlinks and preserves POSIX backslash operands verbatim.
+     *
+     * @return void - Asserts a changed Markdown symlink succeeds while a missing backslash operand stays missing.
+     */
+    public function testDiffDiscoverySkipsNonSourceSymlinksAndPreservesPosixBackslashOperand(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('POSIX symlink and backslash semantics only.');
+        }
+
+        $root = $this->tempDir();
+        $this->writeFile($root, 'AGENTS.md', "# Guide\n");
+        $this->writeFile($root, 'assets/logo.bin', "bin\n");
+        $this->writeFile($root, 'src/a.php', "<?php\n");
+        self::assertTrue(symlink($root . '/AGENTS.md', $root . '/CLAUDE.md'));
+        self::assertTrue(symlink($root . '/assets/logo.bin', $root . '/logo-link.bin'));
+
+        $diffDiscovery = (new SourceDiscovery($root, ['CLAUDE.md', 'logo-link.bin', 'src/a.php']))
+            ->discover(['.'], configuredIgnorePatterns: ['CLAUDE.md']);
+        self::assertFalse($diffDiscovery->hasInputErrors());
+        self::assertSame(['src/a.php'], array_map(static fn($file): string => $file->displayPath, $diffDiscovery->files));
+
+        $backslashDiscovery = (new SourceDiscovery($root))->discover(['src\\a.php']);
+        self::assertSame([], $backslashDiscovery->files);
+        self::assertSame(['src\\a.php'], $backslashDiscovery->missingPaths);
+    }
+
+    /**
+     * Verify a walked diff scan names a changed source link once and still reads the other changed file.
+     *
+     * @return void - Asserts the link is reported whether discovery finds it in a directory or receives it by name.
+     */
+    public function testDiffDiscoveryNamesASkippedSourceSymlink(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('POSIX symlink semantics only.');
+        }
+
+        $root = $this->tempDir();
+        $this->writeFile($root, 'src/target.php', "<?php\n");
+        $this->writeFile($root, 'src/edited.php', "<?php\n");
+        self::assertTrue(symlink($root . '/src/target.php', $root . '/src/link.php'));
+        $discovery = new SourceDiscovery($root, ['src/edited.php', 'src/link.php']);
+
+        $result = $discovery->discover(['.', 'src/link.php']);
+
+        self::assertFalse($result->hasInputErrors());
+        self::assertSame(['src/edited.php'], array_map(static fn($file): string => $file->displayPath, $result->files));
+        self::assertSame(['src/link.php'], $result->skippedLinks);
+        self::assertSame([], (new SourceDiscovery($root))->discover(['.'])->skippedLinks);
+    }
+
+    /**
+     * A link must not hide that its target has a literal backslash, or the scan would read or skip the wrong file.
+     *
+     * @param string $operand - Link to the file, link to its folder, or the file below the linked folder.
+     * @param bool   $shouldIncludeIgnored - Exercise directory walking when true and the Git listing otherwise.
+     *
+     * @return void - Asserts that naming the link refuses the scan, as naming the file itself does.
+     */
+    #[TestWith(['link.php', false])]
+    #[TestWith(['link.php', true])]
+    #[TestWith(['folder', false])]
+    #[TestWith(['folder', true])]
+    #[TestWith(['folder/run.php', false])]
+    public function testLinksToBackslashNamesRefuseTheScan(string $operand, bool $shouldIncludeIgnored): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('POSIX symlink semantics only.');
+        }
+
+        $root = $this->tempDir();
+        $this->writeFile($root, 'a\\b/run.php', "<?php\n");
+        $this->writeFile($root, 'a/b/run.php', "<?php\n");
+        self::assertTrue(symlink($root . '/a\\b/run.php', $root . '/link.php'));
+        self::assertTrue(symlink($root . '/a\\b', $root . '/folder'));
+        (new Process(['git', 'init', '-q'], $root))->mustRun();
+
+        $result = (new SourceDiscovery($root, ['a\\b/run.php', 'link.php', 'folder']))->discover([$operand], $shouldIncludeIgnored);
+        self::assertStringContainsString('literal backslash', (string) $result->pathError);
+    }
+
+    /**
+     * Naming a link asks about the file it points to, whichever way discovery lists files.
+     *
+     * @param bool $useGit - Exercise the Git listing when true and directory walking otherwise.
+     *
+     * @return void - Asserts a changed target is checked, even if the link did not change, and an excluded link is skipped without a note.
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testNamedSymlinkStandsForItsChangedTarget(bool $useGit): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('POSIX symlink semantics only.');
+        }
+
+        $root = $this->tempDir();
+        $this->writeFile($root, 'target.php', "<?php\n");
+        self::assertTrue(symlink($root . '/target.php', $root . '/link.php'));
+        if ($useGit) {
+            (new Process(['git', 'init', '-q'], $root))->mustRun();
+        }
+
+        foreach ([['link.php', 'target.php'], ['target.php']] as $changed) {
+            $result = (new SourceDiscovery($root, $changed))->discover(['link.php']);
+            self::assertSame(['target.php'], array_map(static fn($file): string => $file->displayPath, $result->files));
+            self::assertSame([], $result->skippedLinks);
+        }
+
+        self::assertTrue(symlink($root . '/target.php', $root . '/link.md'));
+        $otherType = (new SourceDiscovery($root, ['target.php']))->discover(['target.php', 'link.md']);
+        self::assertSame(['php'], array_map(static fn($file): string => $file->type, $otherType->files));
+
+        $linkOnly = new SourceDiscovery($root, ['link.php']);
+        self::assertSame(['link.php'], $linkOnly->discover(['link.php'])->skippedLinks);
+        $excluded = $linkOnly->discover(['link.php'], configuredIgnorePatterns: ['link.php']);
+        self::assertSame([[], []], [$excluded->files, $excluded->skippedLinks]);
+    }
+
+    /**
+     * One link out of the project must not stop the scan of everything else, whichever way discovery lists files.
+     *
+     * @param bool $useGit - Exercise the Git listing when true and directory walking otherwise.
+     *
+     * @return void - Asserts the link is named, unless it is excluded, and the other file is checked.
+     */
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function testLinksOutsideTheProjectAreSkippedByName(bool $useGit): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            self::markTestSkipped('POSIX symlink semantics only.');
+        }
+
+        // Built-in exclusions include build/, but a folder above the project must not hide the link.
+        $outside = $this->tempDir();
+        $parent  = $outside . '/build';
+        $this->writeFile($parent, 'README.md', "# Outer\n");
+        $this->writeFile($outside, 'shared/old.php', "<?php\n");
+        $this->writeFile($parent, 'package/run.php', "<?php\n");
+        $root = $parent . '/package';
+        self::assertTrue(symlink('../README.md', $root . '/README.md'));
+        if ($useGit) {
+            // Git keeps listing docs/old.php after a link replaces the folder.
+            $this->writeFile($root, 'docs/old.php', "<?php\n");
+            (new Process(['git', 'init', '-q'], $root))->mustRun();
+            (new Process(['git', 'add', 'docs'], $root))->mustRun();
+            self::assertTrue(unlink($root . '/docs/old.php') && rmdir($root . '/docs'));
+        }
+        self::assertTrue(symlink('../../shared', $root . '/docs'));
+
+        // A changed-only branch comparison passes each changed file by name.
+        foreach ([['.'], ['run.php', 'README.md']] as $operands) {
+            $result = (new SourceDiscovery($root))->discover($operands);
+            self::assertNull($result->pathError);
+            self::assertSame(['run.php'], array_map(static fn($file): string => $file->displayPath, $result->files));
+            self::assertSame(['README.md'], $result->skippedLinks);
+
+            $excluded = (new SourceDiscovery($root))->discover($operands, configuredIgnorePatterns: ['*.md']);
+            self::assertSame([null, []], [$excluded->pathError, $excluded->skippedLinks]);
+            // An exclusion names a path in the project, so one that matches only the outside file has no effect.
+            $unrelated = (new SourceDiscovery($root))->discover($operands, configuredIgnorePatterns: ['**/build/README.md']);
+            self::assertSame([null, ['README.md']], [$unrelated->pathError, $unrelated->skippedLinks]);
+        }
     }
 
     /**

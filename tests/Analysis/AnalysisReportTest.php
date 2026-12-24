@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Analysis;
 
 use GruffPhp\Engine\Analysis\AnalysisReport;
+use GruffPhp\Results\Baseline\BaselineReport;
 use GruffPhp\Results\Finding\Confidence;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Results\Finding\Pillar;
@@ -13,12 +14,48 @@ use GruffPhp\Results\Finding\Severity;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Tests the per-rule finding summaries returned by AnalysisReport.
- * Checks severity counts and ordering by descending total.
- * Checks rule ID ordering when totals tie.
+ * Checks project-relative paths in machine reports and the per-rule counts and ordering used in summaries.
  */
 final class AnalysisReportTest extends TestCase
 {
+    /**
+     * Windows config discovery can supply absolute paths with forward slashes.
+     * On POSIX, a space before a slash can be a directory name in a relative path.
+     *
+     * @return void - Checks that report paths stay relative and exclude external and drive-relative inputs.
+     */
+    public function testReportPathsRebaseWindowsInputsAndPreserveRelativeNames(): void
+    {
+        $report = new AnalysisReport(
+            toolVersion:     '0.8.0',
+            requestedPaths:  ['C:/repo/src/Job.php', 'C:/other/Job.php', 'D:/repo/Job.php', 'C:relative.php', ' /Job.php'],
+            format:          'json',
+            failOn:          'none',
+            filesDiscovered: 1,
+            filesParsed:     1,
+            ignoredPaths:    [],
+            missingPaths:    [],
+            diagnostics:     [],
+            findings:        [],
+            exitCode:        0,
+            configPath:      'C:/repo/.gruff-php.yaml',
+            baseline:        new BaselineReport('C:/repo/gruff-baseline.json', false, 0, 0, 'full-project'),
+            machineContext:  [
+                'projectRoot' => 'C:/repo',
+                'ignoredPathDetails' => [],
+                'shouldIncludeIgnored' => false,
+                'unfilteredFindings' => null,
+            ],
+        );
+
+        $payload = $report->toArray();
+        self::assertIsArray($payload['run']);
+        self::assertIsArray($payload['baseline']);
+        self::assertSame(['src/Job.php', ' /Job.php'], $payload['run']['inputs']);
+        self::assertSame('.gruff-php.yaml', $payload['run']['config']);
+        self::assertSame('gruff-baseline.json', $payload['baseline']['path']);
+    }
+
     /**
      * Verify findingCountsByRule sums severities per rule and ranks rules by total.
      *

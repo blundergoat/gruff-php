@@ -14,6 +14,7 @@ use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
 use GruffPhp\Rules\Security\SecurityNodeHelper;
+use GruffPhp\Rules\Shared\NodeIndex;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Name;
@@ -21,8 +22,10 @@ use PhpParser\Node\Stmt;
 
 /**
  * Flags reflection that reads or writes state, invokes members, opens members with setAccessible(true), or bypasses constructors in tests.
- * Tracks local reflection receivers and selected closure binding calls without resolving member visibility.
- * Emits at most one warning per test scope, at high confidence.
+ * A literal property read is safe when the test file declares the property public on the known target class.
+ * Writes, unknown targets and possible reads of non-public members still trigger a warning.
+ *
+ * Reports the first such access per test scope with high confidence.
  */
 final readonly class PrivateReflectionRule implements RuleInterface
 {
@@ -33,9 +36,10 @@ final readonly class PrivateReflectionRule implements RuleInterface
 
     /** @var array<string, list<string>> - Operations that can reach implementation details through each reflector. */
     private const ACCESS_METHODS = [
-        'reflectionclass'         => ['getconstant', 'getconstants', 'getstaticproperties', 'getstaticpropertyvalue', 'setstaticpropertyvalue', 'getdefaultproperties', 'newinstancewithoutconstructor'],
-        'reflectionmethod'        => ['invoke', 'invokeargs', 'getclosure'],
-        'reflectionproperty'      => ['getvalue', 'setvalue', 'getrawvalue', 'setrawvalue', 'setrawvaluewithoutlazyinitialization'],
+        'reflectionclass' => ['getconstant', 'getconstants', 'getstaticproperties', 'getstaticpropertyvalue', 'setstaticpropertyvalue', 'getdefaultproperties', 'newinstancewithoutconstructor'],
+        'reflectionmethod' => ['invoke', 'invokeargs', 'getclosure'],
+        'reflectionproperty' => ['getvalue', 'setvalue', 'getrawvalue', 'setrawvalue', 'setrawvaluewithoutlazyinitialization'],
+        'publicproperty' => ['setvalue', 'setrawvalue', 'setrawvaluewithoutlazyinitialization'],
     ];
 
     /**
@@ -60,18 +64,29 @@ final readonly class PrivateReflectionRule implements RuleInterface
      * Reports test scopes containing a recognized reflection or binding pattern.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
-     * @param RuleContext  $ruleContext - Unused; the rule interface requires it, and this rule reads no options or project root.
+     * @param RuleContext  $ruleContext  - Unused; the rule interface requires it, and this rule reads no options or project root.
      *
      * @return list<Finding> - At most one finding per matching test scope; empty when no scope matches.
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
-        $findings   = [];
+        $scopes = TestQualityNodeHelper::testScopes($analysisUnit);
+        if ($scopes === []) {
+            return [];
+        }
+        $findings = [];
+        $classes  = [];
+        // An unresolved or duplicate declaration cannot prove that a property is public.
+        foreach (NodeIndex::nodesOf($analysisUnit, Stmt\Class_::class) as $class) {
+            if (isset($class->namespacedName)) {
+                $name           = $class->namespacedName->toLowerString();
+                $classes[$name] = array_key_exists($name, $classes) ? null : $class;
+            }
+        }
 
-
-        foreach (TestQualityNodeHelper::testScopes($analysisUnit) as $scope) {
-            $locals = [];
-            $reflectionNode = $this->firstPrivateAccess($scope->statements, $locals);
+        foreach ($scopes as $scope) {
+            $locals         = [];
+            $reflectionNode = $this->firstPrivateAccess($scope->statements, $locals, $classes);
 
             if (!$reflectionNode instanceof Node) {
                 continue;
@@ -98,26 +113,27 @@ final readonly class PrivateReflectionRule implements RuleInterface
      * Walks one test in evaluation order and returns the first reflection call that reaches implementation details.
      * Tracks which locals hold reflectors, so an access through an assigned variable is recognised.
      *
-     * @param array<mixed> $nodes - Sibling statements or expression children to inspect.
-     * @param array<string, array<string, true>> $locals - Possible reflector types by local variable.
+     * @param array<mixed>                       $nodes   - Sibling statements or expression children to inspect.
+     * @param array<string, array<string, true>> $locals  - Possible target and reflector types by local variable.
+     * @param array<string, Stmt\Class_|null>    $classes - File declarations, with ambiguous names mapped to null.
      * @return Node|null - The earliest access found in these children.
      */
-    private function firstPrivateAccess(array $nodes, array &$locals): ?Node
+    private function firstPrivateAccess(array $nodes, array &$locals, array $classes): ?Node
     {
         foreach ($nodes as $node) {
             // A nested class owns its own test code and its own variables.
             if (!$node instanceof Node || $node instanceof Stmt\ClassLike) {
                 continue;
             }
-            $scope = $node instanceof Node\FunctionLike ? $this->capturedLocals($node, $locals) : $locals;
-            $access = $this->scanChildren($node, $scope);
+            $scope  = $node instanceof Node\FunctionLike ? $this->capturedLocals($node, $locals) : $locals;
+            $access = $this->scanChildren($node, $scope, $classes);
             // Place the finding on the first private access inside the expression being evaluated.
             if ($access !== null) {
                 return $access;
             }
             if ($node instanceof Expr\Assign && $node->var instanceof Expr\Variable && is_string($node->var->name)) {
-                $scope[$node->var->name] = $this->reflectionTypes($node->expr, $scope);
-            } elseif ($this->isPrivateReflectionNode($node, $scope)) {
+                $scope[$node->var->name] = $this->reflectionTypes($node->expr, $scope, $classes);
+            } elseif ($this->isPrivateReflectionNode($node, $scope, $classes)) {
                 return $node;
             }
             // A nested callable keeps its assignments private to that scope.
@@ -129,9 +145,10 @@ final readonly class PrivateReflectionRule implements RuleInterface
     }
 
     /**
-     * Keep nested callable variables separate and import only their explicit or implicit captures.
-     * @param Node\FunctionLike $callable - Callable whose local scope is beginning.
-     * @param array<string, array<string, true>> $outer - Variables visible at the declaration.
+     * Carries outer variables into arrow functions and explicit captures into closures.
+     *
+     * @param Node\FunctionLike                  $callable - Callable whose local scope is beginning.
+     * @param array<string, array<string, true>> $outer    - Variables visible at the declaration.
      * @return array<string, array<string, true>> - Captured variables after parameter shadowing.
      */
     private function capturedLocals(Node\FunctionLike $callable, array $outer): array
@@ -139,14 +156,12 @@ final readonly class PrivateReflectionRule implements RuleInterface
         $scope = $callable instanceof Expr\ArrowFunction ? $outer : [];
         // A conventional closure sees only the variables it explicitly captures from the outer test.
         foreach ($callable instanceof Expr\Closure ? $callable->uses : [] as $use) {
-            // A named capture can retain a known reflector type from the surrounding scope.
             if (is_string($use->var->name)) {
                 $scope[$use->var->name] = $outer[$use->var->name] ?? [];
             }
         }
-        // Parameters can shadow an outer variable, even when the parameter uses the same name.
+        // A parameter shadows any captured reflector with the same name.
         foreach ($callable->getParams() as $param) {
-            // Forget an inherited reflector binding when this callable declares a parameter with that name.
             if ($param->var instanceof Expr\Variable && is_string($param->var->name)) {
                 unset($scope[$param->var->name]);
             }
@@ -155,23 +170,32 @@ final readonly class PrivateReflectionRule implements RuleInterface
     }
 
     /**
-     * Apply child effects in order and merge the possible types at conditional and loop exits.
-     * @param Node $node - Parent whose expressions and statement lists are traversed.
-     * @param array<string, array<string, true>> $locals - Receiver types before and after the parent.
+     * Tracks assignments as the test runs and combines possible reflector types where branches rejoin.
+     *
+     * @param Node                               $node    - Parent whose expressions and statement lists are traversed.
+     * @param array<string, array<string, true>> $locals  - Receiver types before and after the parent.
+     * @param array<string, Stmt\Class_|null>    $classes - File declarations used to check member visibility.
      * @return Node|null - First private access to report, or null when these child expressions show none.
      */
-    private function scanChildren(Node $node, array &$locals): ?Node
+    private function scanChildren(Node $node, array &$locals, array $classes): ?Node
     {
+        if ($node instanceof Stmt\TryCatch) {
+            return $this->scanTryCatch($node, $locals, $classes);
+        }
+
+        if ($node instanceof Stmt\Switch_) {
+            return $this->scanSwitch($node, $locals, $classes);
+        }
+
         $exits = [];
-        // Follow execution order so a variable’s type reflects the assignments the test has already made.
+        $exhaustive = ($node instanceof Stmt\If_ && $node->else !== null) || ($node instanceof Expr\Ternary && $node->if !== null);
         foreach ($this->childGroups($node) as $field => $children) {
             $branch = $locals;
             // Inside a foreach body, the loop variable may hold a reflected property or method from the collection.
             if ($node instanceof Stmt\Foreach_ && $field === 'stmts' && $node->valueVar instanceof Expr\Variable && is_string($node->valueVar->name)) {
-                $branch[$node->valueVar->name] = $this->elementTypes($this->reflectionTypes($node->expr, $locals));
+                $branch[$node->valueVar->name] = $this->elementTypes($this->reflectionTypes($node->expr, $locals, $classes));
             }
-            $access = $this->firstPrivateAccess($children, $branch);
-            // Point the finding at the first access that uses reflection to reach private code.
+            $access = $this->firstPrivateAccess($children, $branch, $classes);
             if ($access !== null) {
                 return $access;
             }
@@ -182,39 +206,126 @@ final readonly class PrivateReflectionRule implements RuleInterface
                 $locals = $branch;
             }
         }
-        // After a conditional, a variable may hold a reflector from any branch that could have run.
         if ($exits !== []) {
-            // A loop may never run and an if without an else may skip its body. Keep the incoming types for that path.
-            if (!($node instanceof Stmt\If_ && $node->else !== null) && !$node instanceof Expr\Ternary) {
+            // In `$ok ?: ($r = null)`, a truthy `$ok` leaves the original reflector in scope. Keep that path too.
+            if (!$exhaustive) {
                 $exits[] = $locals;
             }
-            $locals = [];
-            // An assignment in one alternative cannot erase a possible reflector from another.
-            foreach ($exits as $exit) {
-                // Keep the possible reflector types for each local variable used later in the test.
-                foreach ($exit as $name => $types) {
-                    $locals[$name] = ($locals[$name] ?? []) + $types;
-                }
-            }
+            $locals = $this->mergeBindings($exits);
         }
         return null;
     }
 
     /**
-     * Yield direct fields while keeping each elseif arm independent of its siblings.
+     * A switch can skip every case unless it has a default. Each case can also be entered directly.
+     *
+     * @param Stmt\Switch_ $node - Subject and alternative case bodies.
+     * @param array<string, array<string, true>> $locals - Receiver types before and after the switch.
+     * @param array<string, Stmt\Class_|null> $classes - Declarations used to resolve property visibility.
+     *
+     * @return Node|null - First private access in the subject or a case.
+     */
+    private function scanSwitch(Stmt\Switch_ $node, array &$locals, array $classes): ?Node
+    {
+        $access = $this->firstPrivateAccess([$node->cond], $locals, $classes);
+        if ($access !== null) {
+            return $access;
+        }
+
+        $exits = [];
+        $hasDefault = false;
+        $fallthrough = null;
+        foreach ($node->cases as $case) {
+            $hasDefault = $hasDefault || $case->cond === null;
+            // A case can match directly or inherit a reflector assigned by the previous case.
+            $branch = $fallthrough === null ? $locals : $this->mergeBindings([$locals, $fallthrough]);
+            $access = $this->firstPrivateAccess([$case], $branch, $classes);
+            if ($access !== null) {
+                return $access;
+            }
+            // Grouped case labels share the following body. A break sends the current bindings directly past the switch.
+            if (end($case->stmts) instanceof Stmt\Break_) {
+                $exits[] = $branch;
+                $fallthrough = null;
+            } else {
+                $fallthrough = $branch;
+            }
+        }
+        if ($fallthrough !== null) {
+            $exits[] = $fallthrough;
+        }
+        // Without a default, every case can miss and leave the original bindings intact.
+        if (!$hasDefault || $exits === []) {
+            $exits[] = $locals;
+        }
+        $locals = $this->mergeBindings($exits);
+
+        return null;
+    }
+
+    /**
+     * A catch may see the original reflector or the one assigned in the try block, depending on when the exception occurs.
+     *
+     * @param Stmt\TryCatch $node - Alternatives whose normal exits all run the same finally block.
+     * @param array<string, array<string, true>> $locals - Possible receiver types before and after the statement.
+     * @param array<string, Stmt\Class_|null> $classes - Local declarations used to check member visibility.
+     *
+     * @return Node|null - First private access across the alternatives or the shared cleanup.
+     */
+    private function scanTryCatch(Stmt\TryCatch $node, array &$locals, array $classes): ?Node
+    {
+        $tryExit = $locals;
+        $access  = $this->firstPrivateAccess($node->stmts, $tryExit, $classes);
+        if ($access !== null) {
+            return $access;
+        }
+
+        $exits = [$tryExit];
+        foreach ($node->catches as $catch) {
+            $branch = $this->mergeBindings([$locals, $tryExit]);
+            $access = $this->firstPrivateAccess($catch->stmts, $branch, $classes);
+            if ($access !== null) {
+                return $access;
+            }
+            $exits[] = $branch;
+        }
+        $locals = $this->mergeBindings($exits);
+
+        // An unconditional assignment in finally replaces the receiver on every path that continues past the statement.
+        return $this->firstPrivateAccess($node->finally->stmts ?? [], $locals, $classes);
+    }
+
+    /**
+     * Preserve an unknown target even if another branch assigns a known class.
+     * Otherwise a conditional assignment could make a later property read look public on every path.
+     *
+     * @param non-empty-list<array<string, array<string, true>>> $exits - Bindings at the end of each alternative.
+     * @return array<string, array<string, true>> - Every possible type, including paths where the target is unknown.
+     */
+    private function mergeBindings(array $exits): array
+    {
+        $locals = [];
+        foreach (array_keys(array_replace(...$exits)) as $name) {
+            $locals[$name] = [];
+            foreach ($exits as $exit) {
+                $locals[$name] += ($exit[$name] ?? []) ?: ['unknown' => true];
+            }
+        }
+        return $locals;
+    }
+
+    /**
+     * Assignments in a failed elseif condition carry over to the next branch. Assignments in its body stay on that branch.
+     *
      * @param Node $node - Parent whose children are examined in evaluation order.
      * @return \Generator<string, array<mixed>> - Child nodes grouped by the field they occupy.
      */
     private function childGroups(Node $node): \Generator
     {
-        // Read the test’s expressions in order so later private access sees the appropriate receiver.
         foreach ($node->getSubNodeNames() as $field) {
             $child = $node->{$field};
-            // Each elseif begins a separate alternative from the same incoming bindings.
             if ($node instanceof Stmt\If_ && $field === 'elseifs') {
-                // An assignment in one elseif must not change how a sibling elseif is analysed.
                 foreach ($node->elseifs as $alternative) {
-                    // A failed condition still updates the locals seen by the next alternative.
                     yield 'cond' => [$alternative->cond];
                     yield 'stmts' => $alternative->stmts;
                 }
@@ -229,24 +340,32 @@ final readonly class PrivateReflectionRule implements RuleInterface
 
     /**
      * Identify statement and expression arms that can be skipped on another path.
-     * @param Node $node - Parent of the candidate arm.
+     * @param Node   $node  - Parent of the candidate arm.
      * @param string $field - AST field containing the child.
-     * @return bool - True for an optional loop body or a conditional arm.
+     * @return bool - True for an optional loop body, conditional arm or short-circuited operand.
      */
     private function isConditionalField(Node $node, string $field): bool
     {
-        return (($node instanceof Stmt\If_ || $node instanceof Expr\Ternary) && $field !== 'cond')
+        // The left operand always runs. The right operand can leave a previous reflector or target in place.
+        if ($field === 'right') {
+            return $node instanceof Expr\BinaryOp\BooleanAnd || $node instanceof Expr\BinaryOp\BooleanOr
+                || $node instanceof Expr\BinaryOp\LogicalAnd || $node instanceof Expr\BinaryOp\LogicalOr || $node instanceof Expr\BinaryOp\Coalesce;
+        }
+
+        return ($node instanceof Expr\AssignOp\Coalesce && $field === 'expr')
+            || (($node instanceof Stmt\If_ || $node instanceof Expr\Ternary) && $field !== 'cond')
             || ($field === 'stmts' && ($node instanceof Stmt\Foreach_ || $node instanceof Stmt\For_ || $node instanceof Stmt\While_));
     }
 
     /**
      * Tests whether a call reaches state or invokes code through reflection, calls setAccessible(true), or binds a closure.
      *
-     * @param Node $node - Candidate call to classify.
-     * @param array<string, array<string, true>> $locals - Types of local variables as last assigned.
+     * @param Node                               $node    - Candidate call to classify.
+     * @param array<string, array<string, true>> $locals  - Types of local variables as last assigned.
+     * @param array<string, Stmt\Class_|null>    $classes - File declarations used to check member visibility.
      * @return bool - True for a recognized access or binding.
      */
-    private function isPrivateReflectionNode(Node $node, array $locals): bool
+    private function isPrivateReflectionNode(Node $node, array $locals, array $classes): bool
     {
         if ($node instanceof Expr\StaticCall && $node->class instanceof Name) {
             return !$node->isFirstClassCallable()
@@ -260,12 +379,12 @@ final readonly class PrivateReflectionRule implements RuleInterface
         }
 
         $name = TestQualityNodeHelper::callName($node);
-        // For this rule, setAccessible(true) only serves as a signal of private access. Both it and bindTo match even when the receiver type is unknown.
+        // The rule treats bindTo() and setAccessible(true) as signs of private access even when it cannot identify the receiver.
         if ($name === 'bindto' || ($name === 'setaccessible' && TestQualityNodeHelper::literalValue(TestQualityNodeHelper::firstArgValue($node)) === true)) {
             return true;
         }
         // A receiver can have several possible reflector types after a conditional.
-        foreach ($this->reflectionTypes($node->var, $locals) as $type => $_) {
+        foreach ($this->reflectionTypes($node->var, $locals, $classes) as $type => $_) {
             // Report an access method only if at least one possible reflector type supports it.
             if (in_array($name, self::ACCESS_METHODS[$type] ?? [], true)) {
                 return true;
@@ -277,38 +396,96 @@ final readonly class PrivateReflectionRule implements RuleInterface
     /**
      * Resolves reflection objects, local aliases, and members returned by a class reflector.
      *
-     * @param Expr $expr - Local, construction or call whose reflection type is sought.
-     * @param array<string, array<string, true>> $locals - Types of known locals.
-     * @return array<string, true> Possible reflector or collection types. Empty when the receiver supplies no evidence of private access.
+     * @param Expr                               $expr    - Local, construction or call whose reflection type is sought.
+     * @param array<string, array<string, true>> $locals  - Types of known locals.
+     * @param array<string, Stmt\Class_|null>    $classes - File declarations used to check member visibility.
+     * @return array<string, true> - Possible targets, reflectors or collections. Empty when the receiver is unknown.
      */
-    private function reflectionTypes(Expr $expr, array $locals): array
+    private function reflectionTypes(Expr $expr, array $locals, array $classes): array
     {
         if ($expr instanceof Expr\Assign) {
-            return $this->reflectionTypes($expr->expr, $locals);
+            return $this->reflectionTypes($expr->expr, $locals, $classes);
         }
         if ($expr instanceof Expr\Variable && is_string($expr->name)) {
             return $locals[$expr->name] ?? [];
         }
+        if ($expr instanceof Expr\ClassConstFetch && $expr->name instanceof Node\Identifier && $expr->name->toLowerString() === 'class') {
+            return ['target:' . SecurityNodeHelper::className($expr->class) => true];
+        }
         if ($expr instanceof Expr\New_) {
-            $class = SecurityNodeHelper::className($expr->class);
-            return $class !== null && isset(self::ACCESS_METHODS[$class]) ? [$class => true] : [];
+            return $this->constructedTypes($expr, $locals, $classes);
         }
         // Indexing a collection of reflected methods or properties can produce an individual reflector.
         if ($expr instanceof Expr\ArrayDimFetch) {
-            return $this->elementTypes($this->reflectionTypes($expr->var, $locals));
+            return $this->elementTypes($this->reflectionTypes($expr->var, $locals, $classes));
         }
-        if ($expr instanceof Expr\MethodCall && !$expr->isFirstClassCallable()
-            && isset($this->reflectionTypes($expr->var, $locals)['reflectionclass'])
-        ) {
+        if ($expr instanceof Expr\MethodCall && !$expr->isFirstClassCallable()) {
+            $receivers = $this->reflectionTypes($expr->var, $locals, $classes);
+            if (!isset($receivers['reflectionclass'])) {
+                return [];
+            }
+            // A class reflector carries its target alongside its type. Only a single known target can establish public visibility.
+            unset($receivers['reflectionclass']);
+            $owner = count($receivers) === 1 ? array_key_first($receivers) : 'unknown';
             return match (TestQualityNodeHelper::callName($expr)) {
                 'getmethod', 'getconstructor' => ['reflectionmethod' => true],
-                'getproperty'                 => ['reflectionproperty' => true],
-                'getmethods'                  => ['reflectionmethod[]' => true],
-                'getproperties'               => ['reflectionproperty[]' => true],
-                default                       => [],
+                'getproperty' => $this->propertyType($owner, TestQualityNodeHelper::firstArgValue($expr), $classes),
+                'getmethods' => ['reflectionmethod[]' => true],
+                'getproperties' => ['reflectionproperty[]' => true],
+                default => [],
             };
         }
         return [];
+    }
+
+    /**
+     * Carry the target class through local aliases and calls to ReflectionClass::getProperty().
+     *
+     * @param Expr\New_                          $expr    - Object or reflector construction in the test.
+     * @param array<string, array<string, true>> $locals  - Bindings available at construction.
+     * @param array<string, Stmt\Class_|null>    $classes - Same-file declarations by qualified name.
+     * @return array<string, true> - Reflector kind or target class for a later reflection call.
+     */
+    private function constructedTypes(Expr\New_ $expr, array $locals, array $classes): array
+    {
+        $class = SecurityNodeHelper::className($expr->class);
+        if ($class !== 'reflectionproperty' && $class !== 'reflectionclass') {
+            return $class === 'reflectionmethod' ? [$class => true] : ['target:' . $class => true];
+        }
+        $target  = SecurityNodeHelper::argumentValue($expr->args, 0, ['objectOrClass']);
+        $types   = $target === null ? [] : $this->reflectionTypes($target, $locals, $classes);
+        $binding = count($types) === 1 ? array_key_first($types) : 'unknown';
+        $owner   = str_starts_with($binding, 'target:') ? $binding : 'unknown';
+        if ($class === 'reflectionclass') {
+            return ['reflectionclass' => true, $owner => true];
+        }
+        $property = SecurityNodeHelper::argumentValue($expr->args, 1, ['property']);
+        return $this->propertyType($owner, $property, $classes);
+    }
+
+    /**
+     * Distinguishes public properties so reading one is allowed while writing it still counts as reflective access.
+     *
+     * @param string                          $owner    - Single known target binding, or unknown when alternatives disagree.
+     * @param Expr|null                       $property - Property name argument, if supplied.
+     * @param array<string, Stmt\Class_|null> $classes  - Same-file class declarations by qualified name.
+     * @return array<string, true> - `publicproperty` for a verified public declaration, otherwise `reflectionproperty`.
+     */
+    private function propertyType(string $owner, ?Expr $property, array $classes): array
+    {
+        $class = str_starts_with($owner, 'target:') ? ($classes[substr($owner, 7)] ?? null) : null;
+        if ($class !== null && $property instanceof Node\Scalar\String_) {
+            if ($class->getProperty($property->value)?->isPublic()) {
+                return ['publicproperty' => true];
+            }
+            // A promoted property is declared on a constructor parameter instead of a separate property node.
+            foreach ($class->getMethod('__construct')->params ?? [] as $param) {
+                if ($param->isPublic() && $param->var instanceof Expr\Variable && $param->var->name === $property->value) {
+                    return ['publicproperty' => true];
+                }
+            }
+        }
+        return ['reflectionproperty' => true];
     }
 
     /**

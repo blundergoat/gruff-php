@@ -12,15 +12,15 @@ use GruffPhp\Engine\Source\SourceFile;
 /**
  * Carries discovery metadata, diagnostics, and file counts for one analysis run.
  *
- * Batch runs retain analysis units; streaming runs can supply counts after releasing those units.
+ * Batch runs retain analysis units; streaming runs retain parsed paths and a scoring count after releasing those units.
  * Parsed-file coverage includes text inputs. Only PHP files that received structural analysis count toward the score.
  */
 final readonly class AnalysisSourceSet
 {
     /**
-     * Cached count for streaming flows that release each unit's AST before the source set is constructed.
+     * @var list<string>|null Paths retained when a streaming scan releases the parsed units.
      */
-    private ?int $explicitParsedFileCount;
+    private ?array $streamedPaths;
 
     /** Ratified scoring denominator captured at parse time, when the units themselves were released. */
     private ?int $explicitEvaluatedFileCount;
@@ -31,17 +31,17 @@ final readonly class AnalysisSourceSet
      * @param SourceDiscoveryResult $discovery          - Discovery result for the requested paths.
      * @param list<AnalysisUnit>    $analysisUnits      - Parsed analysis units, possibly released.
      * @param list<RunDiagnostic>   $diagnostics        - Diagnostics emitted while loading sources.
-     * @param int|null              $parsedFileCount    - Pre-computed parsed-file count for streaming flows; null derives it live from the units.
+     * @param list<string>|null     $parsedPaths        - Streaming coverage, or null to use the retained units.
      * @param int|null              $evaluatedFileCount - Pre-computed eligible PHP-file count for streaming flows; null derives it live.
      */
     public function __construct(
         public SourceDiscoveryResult $discovery,
         public array $analysisUnits,
         public array $diagnostics,
-        ?int $parsedFileCount = null,
+        ?array $parsedPaths = null,
         ?int $evaluatedFileCount = null,
     ) {
-        $this->explicitParsedFileCount    = $parsedFileCount;
+        $this->streamedPaths              = $parsedPaths;
         $this->explicitEvaluatedFileCount = $evaluatedFileCount;
     }
 
@@ -81,24 +81,35 @@ final readonly class AnalysisSourceSet
     /**
      * Counts supported inputs accepted without fatal parse diagnostics.
      *
-     * Uses a supplied streaming count when present; otherwise derives coverage from retained units.
+     * Includes both streamed and retained sources.
      * The scoring denominator is the narrower evaluatedFileCount().
      *
      * @return int - Coverage count, including text inputs and PHP files with nonfatal budget notes.
      */
     public function parsedFileCount(): int
     {
-        // Streaming flows release each unit's AST before constructing the set, so the live units are
-        // no longer countable; trust the count captured at parse time.
-        if ($this->explicitParsedFileCount !== null) {
-            return $this->explicitParsedFileCount;
+        return count($this->parsedPaths());
+    }
+
+    /**
+     * Lists the inputs counted as analysed, including text and bounded scans.
+     *
+     * @return list<string> - Display paths in discovery order, excluding fatal parse failures.
+     */
+    public function parsedPaths(): array
+    {
+        // Streaming scans have already released the units.
+        if ($this->streamedPaths !== null) {
+            return $this->streamedPaths;
         }
 
+        $paths = [];
+        foreach ($this->analysisUnits as $unit) {
+            if (!$unit->hasParseErrors()) {
+                $paths[] = $unit->file->displayPath;
+            }
+        }
 
-
-        return count(array_filter(
-            $this->analysisUnits,
-            static fn (AnalysisUnit $analysisUnit): bool => !$analysisUnit->hasParseErrors(),
-        ));
+        return $paths;
     }
 }

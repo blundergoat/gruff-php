@@ -48,8 +48,90 @@ final class TestQualityRulesTest extends TestCase
 <?php
 use PHPUnit\Framework\TestCase;
 use ReflectionClass as ClassInfo;
+final class Order
+{
+    public int $total = 5;
+    protected int $cost = 2;
+    private int $discount = 0;
+    public function __construct(public int $quantity = 1) {}
+}
 final class ReflectionAccessTest extends TestCase
 {
+    public function testPublicRead(): void
+    {
+        $order = new Order();
+        $property = new \ReflectionProperty($order, 'total');
+        $alias = $property;
+        self::assertSame(5, $alias->getValue($order));
+    }
+    public function testPromotedRead(): void
+    {
+        $class = new ClassInfo(Order::class);
+        self::assertSame(1, $class->getProperty('quantity')->getValue(new Order()));
+    }
+    public function testProtectedRead(): void
+    {
+        (new ClassInfo(Order::class))->getProperty('cost')->getValue(new Order());
+    }
+    public function testPrivateRead(): void
+    {
+        (new \ReflectionProperty(Order::class, 'discount'))->getValue(new Order());
+    }
+    public function testPublicWrite(): void
+    {
+        (new \ReflectionProperty(Order::class, 'total'))->setValue(new Order(), 10);
+    }
+    public function testUnknownTarget($order): void
+    {
+        if (random_int(0, 1)) { $order = new Order(); }
+        (new \ReflectionProperty($order, 'total'))->getValue($order);
+    }
+    public function testMixedVisibility(): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        if (random_int(0, 1)) { $property = new \ReflectionProperty(Order::class, 'total'); }
+        $property->getValue(new Order());
+    }
+    public function testShortCircuitOverwrite(bool $flag): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        $flag && ($property = new \ReflectionProperty(Order::class, 'total'));
+        $property->getValue(new Order());
+    }
+    public function testShorthand(bool $flag): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        $flag ?: ($property = new \ReflectionProperty(Order::class, 'total'));
+        $property->getValue(new Order());
+    }
+    public function testCatch(): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        try { work(); } catch (\Exception $e) { $property = new \ReflectionProperty(Order::class, 'total'); }
+        $property->getValue(new Order());
+    }
+    public function testFinally(): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        try { work(); } catch (\Exception $e) {} finally { $property = new \ReflectionProperty(Order::class, 'total'); }
+        $property->getValue(new Order());
+    }
+    public function testSwitch(int $mode): void
+    {
+        $property = new \ReflectionProperty(Order::class, 'discount');
+        switch ($mode) { case 1: $property = new \ReflectionProperty(Order::class, 'total'); break; }
+        $property->getValue(new Order());
+    }
+    public function testOptionalTarget(mixed $fallback, mixed $order): void
+    {
+        $fallback ?? ($order = new Order());
+        (new \ReflectionProperty($order, 'total'))->getValue($order);
+    }
+    public function testUnconditionalTarget(bool $flag): void
+    {
+        ($order = new Order()) && $flag;
+        (new \ReflectionProperty($order, 'total'))->getValue($order);
+    }
     public function testClassIsFinal(): void
     {
         $reflection = new ClassInfo(Subject::class);
@@ -287,14 +369,14 @@ PHP;
     public function testRepeatedStructureMissingDataProviderDetectedAndDataProviderUsersIgnored(): void
     {
         $registry = RuleRegistry::defaults();
-        $config = (new ConfigLoader(self::PROJECT_ROOT))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', $registry);
+        $config   = (new ConfigLoader(self::PROJECT_ROOT))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', $registry);
         $settings = $config->ruleSettings(RepeatedStructureMissingDataProviderRule::ID);
-        $config = $config->withRuleSettings(RepeatedStructureMissingDataProviderRule::ID, new RuleSettings(
-            enabled: $settings->enabled,
-            thresholds: $settings->thresholds,
-            options: array_replace($settings->options, ['groupFindings' => false]),
+        $config   = $config->withRuleSettings(RepeatedStructureMissingDataProviderRule::ID, new RuleSettings(
+            enabled:           $settings->enabled,
+            thresholds:        $settings->thresholds,
+            options:           array_replace($settings->options, ['groupFindings' => false]),
             severityThreshold: $settings->severityThreshold,
-            excludeFromScore: $settings->excludeFromScore,
+            excludeFromScore:  $settings->excludeFromScore,
         ));
         $findings = array_values(array_filter(
                                      $this->analysePath('tests/Fixtures/TestQuality/repeated-structure-missing-data-provider.php', $config),
@@ -339,8 +421,9 @@ PHP;
     }
 
     /**
-     * Verifies that reading class metadata through ReflectionClass, even under an import alias, is not reported as private access.
-     * Tests that read a property value or call setAccessible(true) on a member are still reported.
+     * Reading class metadata or a known public property, including a promoted one, should leave the test unreported.
+     * A write or a possible read of a non-public property still warrants a warning.
+     * A catch can leave the private reflector in place. An unconditional assignment in finally replaces it on every continuing path.
      *
      * @return void - Checks which receiver bindings can still reach a reflected member.
      */
@@ -351,11 +434,15 @@ PHP;
 
         try {
             file_put_contents($path, self::REFLECTION_ACCESS_TEST);
-            $unit = (new PhpFileParser())->parse(new SourceFile($path, 'ReflectionAccessTest.php', SourceFile::TYPE_PHP));
+            $unit     = (new PhpFileParser())->parse(new SourceFile($path, 'ReflectionAccessTest.php', SourceFile::TYPE_PHP));
             $registry = RuleRegistry::defaults();
             $findings = (new PrivateReflectionRule())->analyse($unit, new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry($registry)));
 
             self::assertSame([
+                'ReflectionAccessTest::testProtectedRead()', 'ReflectionAccessTest::testPrivateRead()',
+                'ReflectionAccessTest::testPublicWrite()', 'ReflectionAccessTest::testUnknownTarget()', 'ReflectionAccessTest::testMixedVisibility()',
+                'ReflectionAccessTest::testShortCircuitOverwrite()', 'ReflectionAccessTest::testShorthand()',
+                'ReflectionAccessTest::testCatch()', 'ReflectionAccessTest::testSwitch()', 'ReflectionAccessTest::testOptionalTarget()',
                 'ReflectionAccessTest::testPropertyValue()', 'ReflectionAccessTest::testLoopedProperties()',
                 'ReflectionAccessTest::testIndexedMethod()', 'ReflectionAccessTest::testOptionalAndClosureOverwrite()',
                 'ReflectionAccessTest::testChain()', 'ReflectionAccessTest::testCondition()', 'ReflectionAccessTest::testEmptyFirstArm()',

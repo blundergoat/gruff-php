@@ -9,6 +9,7 @@ use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Engine\Analysis\SensitiveExclusionSummary;
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Config\AnalysisConfig;
+use GruffPhp\Engine\Source\SourceDiscovery;
 use GruffPhp\Results\Baseline\BaselineApplication;
 use GruffPhp\Results\Baseline\BaselineReport;
 use GruffPhp\Results\Baseline\BaselineStore;
@@ -44,6 +45,8 @@ use GruffPhp\Results\Scoring\ScoreCalculator;
 use GruffPhp\Results\Scoring\ScoreReport;
 use GruffPhp\Results\Trend\TrendRecorder;
 use GruffPhp\Results\Trend\TrendReport;
+use GruffPhp\Support\PathHelper;
+use GruffPhp\Support\Subprocess;
 use JsonException;
 use RuntimeException;
 use Symfony\Component\Console\Command\Command;
@@ -171,7 +174,7 @@ final class AnalyseCommand extends Command
                 null,
                 InputOption::VALUE_OPTIONAL,
                 sprintf(
-                    'Write current findings to a gruff baseline JSON file. Defaults to "%s" when no path is given; overwrites silently.',
+                    'Write the findings of a full run to a gruff baseline JSON file. Defaults to "%s" when no path is given.',
                     BaselineStore::DEFAULT_FILENAME,
                 ),
             )
@@ -278,7 +281,7 @@ final class AnalyseCommand extends Command
      * First stage of every `analyse` run once setup has succeeded.
      *
      * @param AnalyseCommandSetup $setup - Validated configuration and scope flags.
-     * @param BranchReviewBuilder $branchReviewBuilder - Supplies base-side project context.
+     * @param BranchReviewBuilder        $branchReviewBuilder   - Loads project context for rules that need files outside the scan.
      * @param RuntimeTimingObserver|null $runtimeTimingObserver - Collects per-rule timings under --runtime-mode=detailed; null otherwise.
      *
      * @return SourceScan - Findings, diagnostics, source scope and scan timings before filtering.
@@ -294,9 +297,16 @@ final class AnalyseCommand extends Command
         $registry = $setup->registry;
         $diagnostics   = [];
         $reviewDiff    = $this->buildDiffResult($projectRoot, $options->changeScope->diffVs, $diagnostics);
+        // The current scan and the base scan both take these names as operands, so prepare the list once for both.
+        if ($reviewDiff !== null && $options->changeScope->isChangedOnly) {
+            $operands   = (new SourceDiscovery($projectRoot))->operandsFromDiff($reviewDiff->changedFiles, $config->ignoredPathPatterns());
+            $reviewDiff = $reviewDiff->withChangedFiles($operands);
+        }
         $diff          = $this->buildChangedDiffResult($projectRoot, $options, $diagnostics);
-        $scopeRefused = $reviewDiff === null || $diff === null;
-        $analysisPaths = $scopeRefused ? null : $this->currentAnalysisPaths($projectRoot, $options, $reviewDiff, $diff);
+        $skipDiscovery = $reviewDiff === null || $diff === null
+            // Discovery can start Git. Skip it so the mutation stage can explain why PHP blocked Infection.
+            || ($options->mutation->shouldRunInfection && Subprocess::unavailableReason(timed: false) !== null);
+        $analysisPaths = $skipDiscovery ? null : $this->currentAnalysisPaths($setup, $reviewDiff);
         $discoverStart = hrtime(true);
 
         $ruleContext      = new RuleContext($projectRoot, $config);
@@ -304,6 +314,7 @@ final class AnalyseCommand extends Command
             $registry,
             $branchReviewBuilder->projectContextUnits(...),
             new FileScanWorkers($this->scanWorkerPolicy),
+            $options->usesChangedFilesForDiscovery() ? $diff?->changedFiles : null,
         );
         $analysisRun      = $analysisPipeline->runAnalysis(
             projectRoot:        $projectRoot,
@@ -321,8 +332,8 @@ final class AnalyseCommand extends Command
             $this->filterSourceDiagnostics($sources->diagnostics, $projectRoot, $options, $reviewDiff),
         );
         $filesDiscovered  = count($sources->discovery->files);
-        // A refused diff already explains the empty scan. An empty-project diagnostic would send the user looking in the wrong place.
-        if (!$scopeRefused) {
+        // A diff may legitimately select nothing. Explicit ranges still require a usable input file.
+        if (!$skipDiscovery && !$options->usesChangedFilesForDiscovery()) {
             $diagnostics = $this->withEmptyAnalysisDiagnostic($diagnostics, $filesDiscovered);
         }
 
@@ -508,6 +519,7 @@ final class AnalyseCommand extends Command
             sensitiveExclusions:      $scan['suppressions'],
             machineContext:           [
                 'ignoredPathDetails' => $sources->discovery->ignoredPathDetails,
+                'scanned' => $sources->parsedPaths(),
                 'shouldIncludeIgnored' => $options->shouldIncludeIgnored,
                 'projectRoot' => $projectRoot,
                 'unfilteredFindings' => $findings,
@@ -645,7 +657,7 @@ final class AnalyseCommand extends Command
         try {
             return (new GitDiffProvider())->changedLines($projectRoot, $diffMode);
         } catch (DiffException $exception) {
-            // A ref such as a deleted branch cannot define the changed region. Return an actionable diff error.
+            // PHP may block Git, or a branch may have been deleted. A null result stops discovery before it can widen the scan.
             $diagnostics[] = new RunDiagnostic(
                 type:    RunDiagnostic::CHANGED_REGION_TYPE,
                 message: $exception->getMessage(),
@@ -769,8 +781,7 @@ final class AnalyseCommand extends Command
             try {
                 $parsed = (new GitDiffProvider())->parseStdinPatch($projectRoot, $patch);
             } catch (DiffException $exception) {
-                // Reached when `--diff -` receives text that is not a patch, such as an upstream error message piped in by mistake.
-                // That text cannot define the changed region, so the parser's reason becomes a changed-region diagnostic and the run refuses.
+                // A malformed patch or a blocked Git path lookup leaves the changed files unknown.
                 $diagnostics[] = new RunDiagnostic(
                     type:    RunDiagnostic::CHANGED_REGION_TYPE,
                     message: $exception->getMessage(),
@@ -799,27 +810,17 @@ final class AnalyseCommand extends Command
      *
      * @param string                $projectRoot - Project root the requested paths resolve against.
      * @param AnalyseCommandOptions $options     - Effective CLI options carrying the paths and changed ranges.
-     * @param list<RunDiagnostic>   $diagnostics - Receives changed-region diagnostics for an empty normalized path list or invalid ranges.
+     * @param list<RunDiagnostic>   $diagnostics - Receives a diagnostic if the file paths or line ranges are invalid.
      *
-     * @return DiffResult|null - Active explicit-ranges diff, or null when normalized paths are empty or range parsing fails.
+     * @return DiffResult|null - Active diff, or null if no usable file remains, a path cannot be reported or a range is invalid.
      */
     private function buildExplicitRangesDiffResult(string $projectRoot, AnalyseCommandOptions $options, array &$diagnostics): ?DiffResult
     {
-        $changedFiles = (new AnalysisFindingSupport())->normaliseRequestedPaths($projectRoot, $options->paths);
-        // Line ranges need a normalized target, so reject --changed-ranges when no requested path remains after normalization.
-        if ($changedFiles === []) {
-            $diagnostics[] = new RunDiagnostic(
-                type:    RunDiagnostic::CHANGED_REGION_TYPE,
-                message: '--changed-ranges requires at least one file path.',
-            );
-
-            return null;
-        }
-
         try {
+            $changedFiles = (new AnalysisFindingSupport())->explicitRangePaths($projectRoot, $options->paths);
             $ranges = $this->parseChangedRanges($options->changeScope->changedRanges ?? '');
         } catch (DiffException $exception) {
-            // A range such as 8-3 cannot identify a hunk. Report the option error before scanning.
+            // Report invalid paths and ranges such as 8-3 before discovery can start a scan.
             $diagnostics[] = new RunDiagnostic(
                 type:    RunDiagnostic::CHANGED_REGION_TYPE,
                 message: $exception->getMessage(),
@@ -892,69 +893,33 @@ final class AnalyseCommand extends Command
     }
 
     /**
-     * Chooses discovery paths from explicit paths, changed-region input, and changed-only review.
-     * Null skips discovery; an empty list retains the default project scope.
+     * Selects the original operands or the files from a changed-only branch review.
+     * Discovery applies changed-region filters while it still has the original ignore decisions.
      *
-     * @param string                $projectRoot       - Root used to normalize requested and changed file paths.
-     * @param AnalyseCommandOptions $options           - Requested paths and changed-scope options.
-     * @param DiffResult|null       $reviewDiff        - Review diff, possibly with no changed files; null when its lookup failed.
-     * @param DiffResult|null       $changedRegionDiff - Changed-region diff; null means resolution failed, inactive means no scope was requested.
+     * @param AnalyseCommandSetup $setup - Requested paths and branch comparison options.
+     * @param DiffResult $reviewDiff - Resolved comparison, inactive when no base was requested.
      *
-     * @return list<string>|null - Paths to scan, [] for default project scope, or null when the selected scope supplies no files.
+     * @return list<string>|null - An empty list selects the project. Null skips an empty branch review.
      */
-    private function currentAnalysisPaths(
-        string                $projectRoot,
-        AnalyseCommandOptions $options,
-        ?DiffResult           $reviewDiff,
-        ?DiffResult           $changedRegionDiff,
-    ): ?array {
-        // A changed-only review with no resolved base diff has no file list.
-        // Return "scan nothing" instead of surprising the user with a whole-project scan.
-        if ($options->changeScope->isChangedOnly && $options->paths === [] && $reviewDiff === null) {
-            return null;
-        }
-
-        $findingSupport = new AnalysisFindingSupport();
-
-        // A changed-region mode is active, so limit discovery to the files that diff touched and that still exist on disk.
-        if ($options->usesChangedFilesForDiscovery() && $changedRegionDiff instanceof DiffResult && $changedRegionDiff->active) {
-            $changedFiles = $findingSupport->existingChangedFiles($projectRoot, $changedRegionDiff->changedFiles);
-            // No changed files remain available on disk, so there is nothing to scan.
-            if ($changedFiles === []) {
-                return null;
-            }
-
-
-            // With no operands, a changed-code scan uses the files Git identified.
-            if ($options->paths === []) {
-                return $changedFiles;
-            }
-
-            // The user gave both a changed scope and explicit paths, so keep only changed files that also sit under those paths.
-            $requestedPaths = $findingSupport->normaliseRequestedPaths($projectRoot, $options->paths);
-            $analysisPaths  = array_values(array_filter(
-                                               $changedFiles,
-                                               fn(string $changedFile): bool => $findingSupport->matchesRequestedPath($changedFile, $requestedPaths),
-                                           ));
-            sort($analysisPaths, SORT_STRING);
-
-            // When that intersection is empty, none of the requested paths changed, so there is nothing to scan.
-            return $analysisPaths === [] ? null : $analysisPaths;
-        }
-
-        // Explicit paths remain authoritative unless an active changed-region scope has already narrowed them.
-        // An empty path list means the user requested the whole project.
+    private function currentAnalysisPaths(AnalyseCommandSetup $setup, DiffResult $reviewDiff): ?array
+    {
+        $options = $setup->options;
         if (!$options->changeScope->isChangedOnly || $options->paths !== []) {
             return $options->paths;
         }
 
         // A changed-only --diff-vs review whose base has no changed files leaves nothing to scan.
-        if (!$reviewDiff instanceof DiffResult || $reviewDiff->changedFiles === []) {
+        if ($reviewDiff->changedFiles === []) {
             return null;
         }
 
+        // A link to an outside folder can replace a tracked folder, so old names can still resolve through it.
+        $paths = array_values(array_filter(
+            $reviewDiff->changedFiles,
+            static fn(string $file): bool => !PathHelper::leadsToExternalFolder(PathHelper::resolveAgainst($setup->projectRoot, $file), $setup->projectRoot),
+        ));
 
-        return $reviewDiff->changedFiles;
+        return $paths === [] ? null : $paths;
     }
 
     /**
@@ -1052,7 +1017,7 @@ final class AnalyseCommand extends Command
      * Adds the non-fatal diagnostic that distinguishes an empty scan from a clean scan.
      *
      * @param list<RunDiagnostic> $diagnostics     - Diagnostics already produced by setup and source parsing.
-     * @param int                 $filesDiscovered - Number of PHP files admitted by discovery.
+     * @param int                 $filesDiscovered - Number of PHP and text files selected before parsing.
      *
      * @return list<RunDiagnostic> - Original diagnostics plus the empty-analysis diagnostic when no source evidence exists.
      */
@@ -1118,7 +1083,7 @@ final class AnalyseCommand extends Command
      * Suppresses the calculator's synthetic score when discovery supplied no source evidence.
      *
      * @param ScoreReport $score           - Score calculated for the run's finding set.
-     * @param int         $filesDiscovered - Number of PHP files admitted by discovery.
+     * @param int         $filesDiscovered - Number of PHP and text files selected before parsing.
      *
      * @return ScoreReport|null - Calculated score for a real source set, otherwise null.
      */
@@ -1134,7 +1099,7 @@ final class AnalyseCommand extends Command
      * Users therefore see the same no-score meaning in both the ordinary report and branch review.
      *
      * @param float $reviewScore     - Composite score for the reviewed findings; null means no applicable score is available.
-     * @param int   $filesDiscovered - Number of PHP files admitted by discovery.
+     * @param int   $filesDiscovered - Number of PHP and text files selected before parsing.
      *
      * @return float|null - Review score for a real source set, otherwise null.
      */
@@ -1256,7 +1221,7 @@ final class AnalyseCommand extends Command
      * @param AnalyseCommandOptions $options         - Effective CLI options carrying the history-file path.
      * @param ScoreReport           $score           - Composite score calculated for the run.
      * @param int                   $findingCount    - Number of findings recorded alongside the score.
-     * @param int                   $filesDiscovered - Number of PHP files admitted by discovery.
+     * @param int                   $filesDiscovered - Number of PHP and text files selected before parsing.
      * @param list<RunDiagnostic>   $diagnostics     - Run diagnostics; a history error is appended in place.
      *
      * @return TrendReport|null - Trend entry, or null for no discovered files, disabled history, an absent composite score, or recording failure.

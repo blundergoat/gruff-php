@@ -9,9 +9,10 @@ use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Engine\Source\SourceDiscovery;
 use GruffPhp\Engine\Source\SourceDiscoveryResult;
 use GruffPhp\Rules\RuleRegistry;
+use RuntimeException;
 
 /**
- * Discovers requested source files and records missing-path diagnostics for an analysis run.
+ * Collects files and reports missing inputs, invalid report paths and discovery failures.
  * `load()` also parses each discovered file and carries fatal errors and nonfatal notes into the source set.
  * `discover()` leaves parsing to the caller, allowing units to be processed and released one at a time.
  */
@@ -20,9 +21,10 @@ final readonly class AnalysisSourceLoader
     /**
      * Keeps the rule catalogue that parsing uses to check rule IDs in suppression comments.
      *
-     * @param RuleRegistry|null $registry - Known rule IDs; null when loading a branch-review base snapshot or other comparison sources.
+     * @param RuleRegistry|null $registry     - Rule IDs for suppression checks. Discovery alone needs no registry.
+     * @param list<string>|null $changedFiles - Null allows every eligible source. An empty list selects none.
      */
-    public function __construct(private ?RuleRegistry $registry = null)
+    public function __construct(private ?RuleRegistry $registry = null, private ?array $changedFiles = null)
     {
     }
 
@@ -35,7 +37,7 @@ final readonly class AnalysisSourceLoader
      * @param list<string> $ignoredPathPatterns - Configured patterns excluded even when ignored files are requested.
      * @param array{enabled: bool, maxLines: int, maxBytes: int, override: string}|null $deepScanBudget - Structural-analysis limits.
      *
-     * @return AnalysisSourceSet - Discovered files, retained units, and missing-path or parser diagnostics.
+     * @return AnalysisSourceSet - Discovered files, retained units and diagnostics from discovery and parsing.
      */
     public function load(
         string $projectRoot,
@@ -44,9 +46,13 @@ final readonly class AnalysisSourceLoader
         array  $ignoredPathPatterns,
         ?array $deepScanBudget = null,
     ): AnalysisSourceSet {
-        $discoveryResult = (new SourceDiscovery($projectRoot))->discover($paths, $shouldIncludeIgnored, $ignoredPathPatterns);
-        $phpFileParser   = new PhpFileParser(registry: $this->registry);
-        $diagnostics     = $this->missingPathDiagnostics($discoveryResult);
+        ['discovery' => $discoveryResult, 'diagnostics' => $diagnostics] = $this->discover(
+            $projectRoot,
+            $paths,
+            $shouldIncludeIgnored,
+            $ignoredPathPatterns,
+        );
+        $phpFileParser = new PhpFileParser(registry: $this->registry);
         $analysisUnits   = [];
 
 
@@ -77,7 +83,7 @@ final readonly class AnalysisSourceLoader
      * @param bool $shouldIncludeIgnored - Whether discovery bypasses optional default and Git ignore filters.
      * @param list<string> $ignoredPathPatterns - Configured patterns excluded even when ignored files are requested.
      *
-     * @return array{discovery: SourceDiscoveryResult, diagnostics: list<RunDiagnostic>} - Unparsed files and missing-path diagnostics.
+     * @return array{discovery: SourceDiscoveryResult, diagnostics: list<RunDiagnostic>} - Files and discovery diagnostics.
      */
     public function discover(
         string $projectRoot,
@@ -85,30 +91,54 @@ final readonly class AnalysisSourceLoader
         bool   $shouldIncludeIgnored,
         array  $ignoredPathPatterns,
     ): array {
-        $discoveryResult = (new SourceDiscovery($projectRoot))->discover($paths, $shouldIncludeIgnored, $ignoredPathPatterns);
+        try {
+            $discoveryResult = (new SourceDiscovery($projectRoot, $this->changedFiles))->discover($paths, $shouldIncludeIgnored, $ignoredPathPatterns);
+        } catch (RuntimeException $error) {
+            // If Git cannot start or times out, report the failure instead of scanning files that Git might ignore.
+            return [
+                'discovery' => new SourceDiscoveryResult([], [], []),
+                'diagnostics' => [new RunDiagnostic(type: 'source-discovery', message: $error->getMessage())],
+            ];
+        }
 
         return [
             'discovery' => $discoveryResult,
-            'diagnostics' => $this->missingPathDiagnostics($discoveryResult),
+            'diagnostics' => $this->inputDiagnostics($discoveryResult),
         ];
     }
 
     /**
-     * Creates one diagnostic for each missing path reported by source discovery.
+     * Report missing inputs, names that cannot be represented as portable paths, and links left out of the scan.
      *
-     * @param SourceDiscoveryResult $sourceDiscoveryResult - Discovery output; each missing path yields one diagnostic.
+     * @param SourceDiscoveryResult $sourceDiscoveryResult - Discovery result with any path error, missing operands and skipped links.
      *
-     * @return list<RunDiagnostic> - One diagnostic per reported missing path, in discovery order; empty when none are missing.
+     * @return list<RunDiagnostic> - Report path error first, then missing inputs, then a nonfatal note for each skipped link.
      */
-    private function missingPathDiagnostics(SourceDiscoveryResult $sourceDiscoveryResult): array
+    private function inputDiagnostics(SourceDiscoveryResult $sourceDiscoveryResult): array
     {
         $diagnostics = [];
+        if ($sourceDiscoveryResult->pathError !== null) {
+            $diagnostics[] = new RunDiagnostic(type: 'report-path', message: $sourceDiscoveryResult->pathError);
+        }
 
         foreach ($sourceDiscoveryResult->missingPaths as $missingPath) {
             $diagnostics[] = new RunDiagnostic(
                 type:    'missing-path',
                 message: 'Input path does not exist.',
                 path:    $missingPath,
+            );
+        }
+
+        $skipReason = $this->changedFiles === null
+            ? 'Skipped a symbolic link that leads outside the project.'
+            : 'Skipped a changed symbolic link; its target is checked only if that file is in the project and changed too.';
+        foreach ($sourceDiscoveryResult->skippedLinks as $skippedLink) {
+            // The other files were still checked, so the note names the link without invalidating the run.
+            $diagnostics[] = new RunDiagnostic(
+                type:     'skipped-symlink',
+                message:  $skipReason,
+                filePath: $skippedLink,
+                isFatal:  false,
             );
         }
 

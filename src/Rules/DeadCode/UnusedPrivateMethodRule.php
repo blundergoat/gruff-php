@@ -23,14 +23,14 @@ use PhpParser\Node\Stmt\Enum_;
 use PhpParser\Node\Stmt\Trait_;
 
 /**
- * Flags a private method that nothing inside its own class-like ever calls, so the user can delete
- * genuinely dead helpers.
+ * Reports private methods with no known calls in a class, trait or enum.
+ * PHP can invoke magic methods implicitly, so the rule skips them.
+ * Calls through another instance of the same class and callable arrays such as `[$this, 'm']` count as references.
  *
- * Runs per file: for each class, trait, or enum it collects the private methods (skipping magic methods
- * PHP calls through language hooks) and references from the class, including calls through typed
- * peers and callable arrays such as `[$this, 'm']`. If the class holds a
- * computed dispatch it cannot resolve (`$this->{$name}()`), any private method might be the target, so
- * the whole class is skipped to keep findings safe.
+ * An unresolved call such as `$this->{$name}()` can reach any private method on that class, so the rule withholds warnings for its declarations.
+ * A known call in another scanned file can also clear a warning for a method imported from a trait.
+ *
+ * @phpstan-type MethodCalls array{names: array<string, true>, hasDynamicCall: bool}
  */
 final readonly class UnusedPrivateMethodRule implements RuleInterface
 {
@@ -72,17 +72,18 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     }
 
     /**
-     * Reports each private method that no in-scope call reaches, class by class.
+     * Checks local calls and records references to imported methods for the scan.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
-     * @param RuleContext  $ruleContext - Unused; the rule interface requires it, and this rule reads no options or project root.
+     * @param RuleContext  $ruleContext  - Shares trait uses when the scan covers multiple files.
      *
-     * @return list<Finding> - one finding per private method unreferenced in its class-like; empty when none are dead.
+     * @return list<Finding> - Unreferenced private methods, or an empty list if none qualify. Other scanned files can clear trait warnings.
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
         $definition = $this->definition();
         $classLikes = NodeIndex::nodesOfAny($analysisUnit, [Class_::class, Trait_::class, Enum_::class]);
+        $traitUsage = $ruleContext->traitUsage ?? new TraitMemberUsage();
 
         $findings = [];
 
@@ -92,35 +93,38 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             $privateMethods = $this->privateMethods($classLike);
 
 
-            if ($privateMethods === []) {
+            // A consumer can call an imported private method without declaring any private methods of its own.
+            if ($privateMethods === [] && $classLike->getTraitUses() === []) {
                 continue;
             }
 
-            // Computed same-class dispatch may reach any private method here, so telling the user to
-            // delete one would be unsafe advice; accepted trade-off: skip this whole class-like.
-            $calledNames = [];
-            $peers = [];
-            $namespace = $classLike->getAttribute('parent');
-            $imports = $namespace instanceof Stmt\Namespace_ ? $namespace->stmts : $analysisUnit->statements;
+            $calls      = ['names' => [], 'hasDynamicCall' => false];
+            $peers      = [];
+            $namespace  = $classLike->getAttribute('parent');
+            $imports    = $namespace instanceof Stmt\Namespace_ ? $namespace->stmts : $analysisUnit->statements;
             $ownerNames = $this->ownerTypeNames($classLike, $imports);
-            // A computed call can reach any private method on this class. Withhold unused-method findings when its target cannot be identified.
-            if (!$this->walkReceivers($classLike->stmts, $classLike, $peers, $calledNames, $ownerNames)) {
+            $this->walkReceivers($classLike->stmts, $classLike, $peers, $calls, $ownerNames);
+
+            // A computed call blocks local deletion advice. Literal calls still identify imported methods, regardless of their order.
+            $traitUsage->references($classLike, $calls['names'], methods: true);
+            if ($calls['hasDynamicCall'] || $privateMethods === []) {
                 continue;
             }
 
-            $findings    = array_merge(
+            $findings = array_merge(
                 $findings,
                 $this->findingsForUnusedMethods(
                     analysisUnit:   $analysisUnit,
                     definition:     $definition,
                     classLike:      $classLike,
                     privateMethods: $privateMethods,
-                    calledNames:    $calledNames,
+                    calledNames:    $calls['names'],
+                    traitUsage:     $traitUsage,
                 ),
             );
         }
 
-        return $findings;
+        return $ruleContext->traitUsage === null ? TraitMemberUsage::resolve($findings, $traitUsage->facts()) : $findings;
     }
 
     /**
@@ -154,22 +158,22 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     /**
      * Walk one statement list with its local receiver types. Nested classes are analysed separately.
      *
-     * @param array<mixed> $nodes - Sibling nodes or scalar fields from the parser.
-     * @param Class_|Trait_|Enum_ $classLike - Declaration whose private methods are candidates.
-     * @param array<string, true> $peers - Variables explicitly typed as this class in the enclosing scope.
-     * @param array<string, true> $calledNames - Accumulates literal targets, folded like PHP method names.
-     * @param list<string> $ownerNames - Type names usable in local PHPDoc.
-     * @param array{after:int, name:string}|null $capture - When set, search later assignments in this scope for a by-reference capture.
+     * @param array<mixed>                       $nodes      - Sibling nodes or scalar fields from the parser.
+     * @param Class_|Trait_|Enum_                $classLike  - Declaration whose private methods are candidates.
+     * @param array<string, true>                $peers      - Variables explicitly typed as this class in the enclosing scope.
+     * @param MethodCalls                        $calls      - Accumulates literal targets and tracks unresolved dispatch separately.
+     * @param list<string>                       $ownerNames - Type names usable in local PHPDoc.
+     * @param array{after:int, name:string}|null $capture    - When set, search later assignments in this scope for a by-reference capture.
      *
-     * @return bool - False when a computed call reaches any candidate or a tracked capture receives a peer.
+     * @return bool - False stops a by-reference capture search once the captured variable can hold a peer.
      */
-    private function walkReceivers(array $nodes, Class_|Trait_|Enum_ $classLike, array &$peers, array &$calledNames, array $ownerNames, ?array $capture = null): bool
+    private function walkReceivers(array $nodes, Class_|Trait_|Enum_ $classLike, array &$peers, array &$calls, array $ownerNames, ?array $capture = null): bool
     {
         foreach ($nodes as $node) {
             if (!$this->inReceiverScope($node, $capture)) {
                 continue;
             }
-            $scope = $node instanceof Node\FunctionLike ? $this->parameterScope($node, $classLike, $peers, $ownerNames) : $peers;
+            $scope               = $node instanceof Node\FunctionLike ? $this->parameterScope($node, $classLike, $peers, $ownerNames) : $peers;
             $annotatedAssignment = $node instanceof Stmt\Expression && $node->expr instanceof Expr\Assign;
             // For an assignment, read the value before applying a PHPDoc type to the variable being written.
             if ($node instanceof Stmt && !$annotatedAssignment) {
@@ -177,8 +181,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             }
             // Each arm starts with the receiver types known when execution reaches the condition.
             if ($this->hasAlternativePaths($node)) {
-                // A computed call in any possible branch can keep a private method in use.
-                if (!$this->walkConditionalReceivers($node, $classLike, $scope, $calledNames, $ownerNames, $capture)) {
+                if (!$this->walkConditionalReceivers($node, $classLike, $scope, $calls, $ownerNames, $capture)) {
                     return false;
                 }
                 $peers = $scope;
@@ -186,8 +189,10 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             }
 
             // PHP resolves the receiver before its arguments. An argument that reassigns the receiver cannot change which method was called.
-            if (($capture === null && !$this->recordCall($node, $classLike, $scope, $calledNames))
-                || !$this->walkReceivers($this->children($node), $classLike, $scope, $calledNames, $ownerNames, $capture)) {
+            if ($capture === null && !$this->recordCall($node, $classLike, $scope, $calls['names'])) {
+                $calls['hasDynamicCall'] = true;
+            }
+            if (!$this->walkReceivers($this->children($node), $classLike, $scope, $calls, $ownerNames, $capture)) {
                 return false;
             }
             // A new receiver type takes effect only after the right-hand side has been checked.
@@ -209,7 +214,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     }
 
     /**
-     * @param mixed $node - Parser field under inspection.
+     * @param mixed                              $node    - Parser field under inspection.
      * @param array{after:int, name:string}|null $capture - Starting position for later assignments, when tracking a reference.
      * @phpstan-assert-if-true Node $node
      * @return bool - Whether this node can affect the current receiver search.
@@ -224,9 +229,9 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     }
 
     /**
-     * @param Node $node - Completed expression, statement or nested callable.
+     * @param Node                $node   - Completed expression, statement or nested callable.
      * @param array<string, true> $before - Receivers on entry.
-     * @param array<string, true> $after - Receivers at the end of this node.
+     * @param array<string, true> $after  - Receivers at the end of this node.
      * @return array<string, true> - Bindings available to subsequent siblings.
      */
     private function outgoingPeers(Node $node, array $before, array $after): array
@@ -277,22 +282,22 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
 
     /**
      * Merge the receiver bindings available after the alternative arms.
-     * @param Stmt\If_|Expr\BinaryOp $node - Branches or binary operands in evaluation order.
-     * @param Class_|Trait_|Enum_ $classLike - Owner of the private methods under review.
-     * @param array<string, true> $scope - Receivers visible before and after the conditional.
-     * @param array<string, true> $calledNames - Methods known to be called on these receivers.
-     * @param list<string> $ownerNames - PHPDoc names that identify the declaring class.
-     * @param array{after:int, name:string}|null $capture - Optional assignment search in the enclosing callable.
-     * @return bool - False when any path satisfies the current search.
+     * @param Stmt\If_|Expr\BinaryOp             $node       - Branches or binary operands in evaluation order.
+     * @param Class_|Trait_|Enum_                $classLike  - Owner of the private methods under review.
+     * @param array<string, true>                $scope      - Receivers visible before and after the conditional.
+     * @param MethodCalls                        $calls      - Calls from all possible branches of the consumer.
+     * @param list<string>                       $ownerNames - PHPDoc names that identify the declaring class.
+     * @param array{after:int, name:string}|null $capture    - Optional assignment search in the enclosing callable.
+     * @return bool - False when a branch supplies a peer to the tracked capture.
      */
-    private function walkConditionalReceivers(Stmt\If_|Expr\BinaryOp $node, Class_|Trait_|Enum_ $classLike, array &$scope, array &$calledNames, array $ownerNames, ?array $capture = null): bool
+    private function walkConditionalReceivers(Stmt\If_|Expr\BinaryOp $node, Class_|Trait_|Enum_ $classLike, array &$scope, array &$calls, array $ownerNames, ?array $capture = null): bool
     {
         if ($node instanceof Expr\BinaryOp) {
-            if (!$this->walkReceivers([$node->left], $classLike, $scope, $calledNames, $ownerNames, $capture)) {
+            if (!$this->walkReceivers([$node->left], $classLike, $scope, $calls, $ownerNames, $capture)) {
                 return false;
             }
             $left = $scope;
-            if (!$this->walkReceivers([$node->right], $classLike, $scope, $calledNames, $ownerNames, $capture)) {
+            if (!$this->walkReceivers([$node->right], $classLike, $scope, $calls, $ownerNames, $capture)) {
                 return false;
             }
             $scope += $left;
@@ -301,16 +306,16 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         $merged = [];
         foreach ([$node, ...$node->elseifs] as $arm) {
             // The next condition sees earlier condition assignments, but never the corresponding body.
-            if (!$this->walkReceivers([$arm->cond], $classLike, $scope, $calledNames, $ownerNames, $capture)) {
+            if (!$this->walkReceivers([$arm->cond], $classLike, $scope, $calls, $ownerNames, $capture)) {
                 return false;
             }
             $branch = $scope;
-            if (!$this->walkReceivers($arm->stmts, $classLike, $branch, $calledNames, $ownerNames, $capture)) {
+            if (!$this->walkReceivers($arm->stmts, $classLike, $branch, $calls, $ownerNames, $capture)) {
                 return false;
             }
             $merged += $branch;
         }
-        if ($node->else !== null && !$this->walkReceivers($node->else->stmts, $classLike, $scope, $calledNames, $ownerNames, $capture)) {
+        if ($node->else !== null && !$this->walkReceivers($node->else->stmts, $classLike, $scope, $calls, $ownerNames, $capture)) {
             return false;
         }
         $scope += $merged;
@@ -320,9 +325,9 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     /**
      * Rebinds a local variable after its assignment's right-hand side has been analysed.
      *
-     * @param Expr\Assign $assignment - Expression supplying the new value.
-     * @param Stmt\ClassLike $owner - Class defining the candidate private methods.
-     * @param array<string, true> $peers - Receiver bindings for subsequent statements.
+     * @param Expr\Assign         $assignment - Expression supplying the new value.
+     * @param Stmt\ClassLike      $owner      - Class defining the candidate private methods.
+     * @param array<string, true> $peers      - Receiver bindings for subsequent statements.
      *
      * @return void - Replaces the binding for a named variable.
      */
@@ -342,10 +347,10 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     /**
      * Carries captured peers into closures and resolves parameter types in the new callable.
      *
-     * @param Node\FunctionLike $callable - Callable introducing the variable bindings.
-     * @param Class_|Trait_|Enum_ $owner - Declaration against which type names resolve.
-     * @param array<string, true> $outer - Typed variables available for capture.
-     * @param list<string> $ownerNames - PHPDoc names for the declaring class.
+     * @param Node\FunctionLike   $callable   - Callable introducing the variable bindings.
+     * @param Class_|Trait_|Enum_ $owner      - Declaration against which type names resolve.
+     * @param array<string, true> $outer      - Typed variables available for capture.
+     * @param list<string>        $ownerNames - PHPDoc names for the declaring class.
      *
      * @return array<string, true> - Same-class variables visible inside this callable.
      */
@@ -375,11 +380,11 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
 
     /**
      * Check later assignments in the same callable for a by-reference capture.
-     * @param Expr\Closure $closure - Closure that reads the captured variable.
-     * @param string $name - Variable shared with the enclosing callable.
-     * @param Class_|Trait_|Enum_ $owner - Class in which that variable may hold a peer.
-     * @param array<string, true> $peers - Receivers already known at declaration time.
-     * @param list<string> $ownerNames - PHPDoc names for the declaring class.
+     * @param Expr\Closure        $closure    - Closure that reads the captured variable.
+     * @param string              $name       - Variable shared with the enclosing callable.
+     * @param Class_|Trait_|Enum_ $owner      - Class in which that variable may hold a peer.
+     * @param array<string, true> $peers      - Receivers already known at declaration time.
+     * @param list<string>        $ownerNames - PHPDoc names for the declaring class.
      * @return bool - True when a later assignment can supply a peer.
      */
     private function mayCapturePeer(Expr\Closure $closure, string $name, Class_|Trait_|Enum_ $owner, array $peers, array $ownerNames): bool
@@ -393,15 +398,15 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             return false;
         }
         // Replay the enclosing scope with its ordinary branch merges. Stop when this reference can receive a peer.
-        $ignoredCalls = [];
-        $capture = ['after' => $closure->getEndFilePos(), 'name' => $name];
+        $ignoredCalls = ['names' => [], 'hasDynamicCall' => false];
+        $capture      = ['after' => $closure->getEndFilePos(), 'name' => $name];
         return !$this->walkReceivers($enclosing->getStmts() ?? [], $owner, $peers, $ignoredCalls, $ownerNames, $capture);
     }
 
     /**
      * Collect the lexical class names and imports that identify a peer in a PHPDoc tag.
-     * @param Stmt\ClassLike $owner - Declaration whose type is being tracked.
-     * @param array<Stmt> $statements - Statements in the declaration's namespace.
+     * @param Stmt\ClassLike $owner      - Declaration whose type is being tracked.
+     * @param array<Stmt>    $statements - Statements in the declaration's namespace.
      * @return list<string> - Lowercase names that resolve to the owner.
      */
     private function ownerTypeNames(Stmt\ClassLike $owner, array $statements): array
@@ -411,7 +416,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         if ($owner->name === null) {
             return $names;
         }
-        $full = strtolower(($owner->namespacedName ?? $owner->name)->toString());
+        $full    = strtolower(($owner->namespacedName ?? $owner->name)->toString());
         $names[] = $owner->name->toLowerString();
         $names[] = '\\' . $full;
         // Read imports in the declaration’s own namespace so local @var annotations can identify same-class receivers.
@@ -422,7 +427,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             }
             // A group use can introduce several names, each with its own alias.
             foreach ($statement->uses as $import) {
-                $type = $import->type ?: $statement->type;
+                $type   = $import->type ?: $statement->type;
                 $prefix = $statement instanceof Stmt\GroupUse ? $statement->prefix->toString() . '\\' : '';
                 // Only a class import resolving to this owner makes its alias a same-class receiver.
                 if ($type === Stmt\Use_::TYPE_NORMAL && strtolower($prefix . $import->name->toString()) === $full) {
@@ -436,9 +441,9 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     /**
      * Reads a named @var annotation on a local declaration or its use.
      *
-     * @param Stmt $statement - Statement carrying the PHPDoc.
-     * @param list<string> $names - Class whose short and fully qualified names may appear in the tag.
-     * @param array<string, true> $peers - Variable bindings to update.
+     * @param Stmt                $statement - Statement carrying the PHPDoc.
+     * @param list<string>        $names     - Class whose short and fully qualified names may appear in the tag.
+     * @param array<string, true> $peers     - Variable bindings to update.
      *
      * @return void - Updates only the annotated variable.
      */
@@ -460,9 +465,9 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     /**
      * Collects one private call or callable reference and detects unresolved dispatch.
      *
-     * @param Node $node - Expression or statement in the declaring class.
-     * @param Class_|Trait_|Enum_ $owner - Owner of the candidate private methods.
-     * @param array<string, true> $peers - Same-class variables in this scope.
+     * @param Node                $node        - Expression or statement in the declaring class.
+     * @param Class_|Trait_|Enum_ $owner       - Owner of the candidate private methods.
+     * @param array<string, true> $peers       - Same-class variables in this scope.
      * @param array<string, true> $calledNames - Receives case-insensitive method names.
      *
      * @return bool - False when all private methods must be retained.
@@ -478,7 +483,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
             if (!$node->name instanceof Node\Identifier && !$node->name instanceof Node\Scalar\String_) {
                 return false;
             }
-            $name = $node->name instanceof Node\Identifier ? $node->name->toString() : $node->name->value;
+            $name                           = $node->name instanceof Node\Identifier ? $node->name->toString() : $node->name->value;
             $calledNames[strtolower($name)] = true;
         } elseif ($node instanceof Expr\Array_) {
             $parts = CallableReferenceResolver::callableArrayExpressions($node);
@@ -497,9 +502,9 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     /**
      * Checks the declared type of a variable or property used as a method receiver.
      *
-     * @param Expr $receiver - Object expression on the left of a method call.
-     * @param Stmt\ClassLike $owner - Declaration holding the private method.
-     * @param array<string, true> $peers - Same-class variables visible at the call.
+     * @param Expr                $receiver - Object expression on the left of a method call.
+     * @param Stmt\ClassLike      $owner    - Declaration holding the private method.
+     * @param array<string, true> $peers    - Same-class variables visible at the call.
      *
      * @return bool - True when this class supplies the receiver type.
      */
@@ -543,7 +548,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
     /**
      * Matches lexical class tokens and names resolved by the parser, including imported aliases.
      *
-     * @param Node|null $type - Declared type or static call target.
+     * @param Node|null      $type  - Declared type or static call target.
      * @param Stmt\ClassLike $owner - Lexical class, trait or enum.
      *
      * @return bool - True for this class, including its nullable spelling.
@@ -572,18 +577,19 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         }
         $resolved = $type->getAttribute('resolvedName', $type);
 
-        return $resolved instanceof Node\Name && $owner->namespacedName !== null
+        return $resolved instanceof Node\Name && isset($owner->namespacedName)
             && $resolved->toLowerString() === $owner->namespacedName->toLowerString();
     }
 
     /**
      * Builds one finding per private method whose name never appears among the observed calls.
      *
-     * @param AnalysisUnit                    $analysisUnit - Supplies the finding path; method nodes supply line spans.
-     * @param RuleDefinition                  $definition - Supplies the rule id, severity, pillar, and tier copied into every finding.
-     * @param Class_|Trait_|Enum_             $classLike - Owner whose name prefixes each reported private method symbol.
+     * @param AnalysisUnit                    $analysisUnit   - Supplies the finding path; method nodes supply line spans.
+     * @param RuleDefinition                  $definition     - Supplies the rule id, severity, pillar, and tier copied into every finding.
+     * @param Class_|Trait_|Enum_             $classLike      - Owner whose name prefixes each reported private method symbol.
      * @param array<string, Stmt\ClassMethod> $privateMethods - Candidate private methods keyed by name.
-     * @param array<string, true>             $calledNames - Private method names observed in calls within the class-like scope.
+     * @param array<string, true>             $calledNames    - Private method names observed in calls within the class-like scope.
+     * @param TraitMemberUsage                $traitUsage     - Pending trait findings for the scanned files.
      *
      * @return list<Finding> - one finding per private method whose name never appears in $calledNames; empty when all are used.
      */
@@ -593,6 +599,7 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
         Class_|Trait_|Enum_ $classLike,
         array               $privateMethods,
         array               $calledNames,
+        TraitMemberUsage    $traitUsage,
     ): array {
         $findings  = [];
         $className = $this->resolveClassName($classLike);
@@ -604,8 +611,8 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
                 continue;
             }
 
-            $symbol     = sprintf('%s::%s()', $className, $name);
-            $findings[] = new Finding(
+            $symbol  = sprintf('%s::%s()', $className, $name);
+            $finding = new Finding(
                 ruleId:      $definition->id,
                 message:     sprintf('Private method %s is never called.', $symbol),
                 filePath:    $analysisUnit->file->displayPath,
@@ -618,6 +625,10 @@ final readonly class UnusedPrivateMethodRule implements RuleInterface
                 symbol:      $symbol,
                 remediation: 'Remove the unused private method.',
             );
+            $findings[] = $finding;
+            if ($classLike instanceof Trait_) {
+                $traitUsage->candidate($classLike, strtolower($name) . '()', $finding);
+            }
         }
 
         return $findings;

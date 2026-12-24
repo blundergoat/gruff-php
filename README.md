@@ -22,7 +22,7 @@ Run it as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verific
 
 | Field | Value |
 | --- | --- |
-| Current source | `0.7.0` |
+| Current source | `0.8.0` |
 | Runtime | PHP `^8.3` |
 | Package | `blundergoat/gruff-php` |
 | Binary | `bin/gruff-php` from checkout; `vendor/bin/gruff-php` after install |
@@ -100,6 +100,8 @@ vendor/bin/gruff-php dashboard
 
 ## Output Formats
 
+In the JSON analysis report, `paths.extensions.php.paths.scanned` lists the project-relative paths counted in `paths.analysedFiles`, sorted with each file listed once.
+
 `analyse --format <fmt>` accepts:
 
 | Format | Use it for |
@@ -160,7 +162,7 @@ A security-only gate can skip the adoption baseline:
 vendor/bin/gruff-php analyse --profile security --no-baseline --fail-on warning
 ```
 
-`--profile security` runs and scores only security and sensitive-data rules. An `--include-rule` from any other pillar is a usage error (exit `2`), so a non-security finding can't hide behind a security-only score. `--exclude-rule` still narrows the profile freely.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
 
 ## Configuration
 
@@ -227,6 +229,7 @@ Baselines suppress reviewed findings by counted identity, so a team can freeze k
 - **Except unnamed declarations:** A finding inside an unnamed closure or arrow function, or on an anonymous class itself, carries that declaration's line in its symbol (such as `closure@31`), so lines added above it make the finding look new.
 - **No baselining secrets:** Sensitive-data findings are never baseline-eligible. Generated baselines count them under `sensitive.counts` with no rows, so secrets stay visible until fixed or recorded with a reason under `sensitiveExclusions`.
 - **Legacy baselines fail closed (exit `2`):** Carry a `gruff.baseline.v2` file forward once with `analyse --migrate-baseline <old> --generate-baseline <new>`, after migrating any 0.5 config or pointing `--config` at the migrated file (the original stays untouched). A `gruff.baseline.v1` file cannot be migrated (`--migrate-baseline` refuses it); regenerate it from a reviewed scan with `analyse --generate-baseline <new path>`, or in place with `--force` at the default `gruff-baseline.json`.
+- **Save from a full run:** `--generate-baseline` records only what the run checked. It exits with code `2` with `--diff`, `--since`, `--changed-ranges` or `--changed-only`, and does not replace another Gruff tool's `gruff-baseline.json` without `--force`.
 - **Known blind spot:** Because rows match by `count`, fixing one instance while adding another under the same identity stays within budget and looks unchanged.
 
 ```bash

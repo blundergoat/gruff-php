@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Console;
 
 use JsonException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
@@ -14,6 +15,68 @@ use Symfony\Component\Process\Process;
  */
 final class AnalyseCliDiffTest extends CliTestCase
 {
+    /**
+     * When PHP cannot run the Git comparison, both commands must refuse the scan even if the requested file exists.
+     * An empty patch needs no Git process.
+     *
+     * @param string $function - PHP function disabled for this CLI process.
+     *
+     * @return void - Distinguishes a failed comparison, a clean empty patch and a discovery failure in both JSON reports.
+     * @throws JsonException - If the CLI fails to produce valid JSON.
+     */
+    #[TestWith(['proc_close'])]
+    #[TestWith(['stream_select'])]
+    #[TestWith(['stream_set_blocking'])]
+    #[TestWith(['proc_get_status'])]
+    #[TestWith(['proc_open'])]
+    #[TestWith(['proc_terminate'])]
+    public function testRestrictedPhpRefusesGitScope(string $function): void
+    {
+        if ($function === 'proc_terminate' && PHP_OS_FAMILY === 'Windows') {
+            self::markTestSkipped('Symfony stops Windows processes with taskkill.');
+        }
+        $project = $this->tempDir();
+        try {
+            file_put_contents($project . '/Example.php', "<?php\n");
+            $cli = [PHP_BINARY, '-d', 'disable_functions=' . $function, self::PROJECT_ROOT . '/bin/gruff-php'];
+            foreach (['analyse', 'hook'] as $command) {
+                $process = new Process([...$cli, $command, 'Example.php', '--format=json', '--no-config', '--diff=working-tree'], $project);
+                $process->run();
+                self::assertSame(2, $process->getExitCode(), $command . $process->getErrorOutput());
+                $report = $this->decodeJsonOutput($process);
+                $counts = $this->decodedJsonObjectAt($report, $command === 'hook' ? 'run' : 'summary');
+                self::assertSame(0, $counts['analysedFiles'], $command);
+                self::assertIsArray($report['diagnostics'], $command);
+                self::assertSame(['changed-region'], array_column($report['diagnostics'], 'type'), $command);
+                if ($command === 'hook') {
+                    self::assertSame(['fatal'], array_column($report['diagnostics'], 'severity'), $command);
+                } else {
+                    self::assertSame([true], array_column($report['diagnostics'], 'invalidatesRun'), $command);
+                }
+                self::assertStringContainsString($function, $process->getOutput(), $command);
+
+                $emptyPatchRun = new Process([...$cli, $command, 'Example.php', '--format=json', '--no-config', '--diff=-'], $project, null, '');
+                $emptyPatchRun->mustRun();
+                $payload = $this->decodeJsonOutput($emptyPatchRun);
+                self::assertSame([], $payload['diagnostics']);
+                self::assertSame(0, $this->decodedJsonObjectAt($payload, $command === 'hook' ? 'run' : 'summary')['analysedFiles']);
+
+                if (in_array($function, ['proc_terminate', 'proc_get_status', 'proc_open'], true)) {
+                    $patch = "--- Example.php\n+++ Example.php\n@@ -1 +1 @@\n-a\n+b\n";
+                    // This patch parses without Git, but directory discovery still needs to check Git ignores.
+                    $plainPatchRun = new Process([...$cli, $command, '--format=json', '--no-config', '--diff=-'], $project, null, $patch);
+                    $plainPatchRun->run();
+                    self::assertSame(2, $plainPatchRun->getExitCode(), $plainPatchRun->getErrorOutput());
+                    $refusal = $this->decodeJsonOutput($plainPatchRun);
+                    self::assertIsArray($refusal['diagnostics']);
+                    self::assertSame(['source-discovery'], array_column($refusal['diagnostics'], 'type'));
+                }
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
     /**
      * A refused diff cannot resolve baseline entries, append scores or widen discovery.
      * @return void - Asserts the failed scan has no discovered files or history changes.
@@ -356,6 +419,76 @@ PATCH
             self::assertNotContains('changed-region', array_column($report['diagnostics'], 'type'));
         } finally {
             $this->removeDir($tempDir);
+        }
+    }
+
+    /**
+     * The leading space in ` App.php` belongs to its name. Trimming it would select the sibling with a syntax error.
+     *
+     * @return void - Both commands select the exact destination even when its unspaced sibling is broken.
+     * @throws JsonException - If the command fails to return a machine report.
+     */
+    public function testPlainPatchPreservesTheSelectedFileName(): void
+    {
+        $project = $this->tempDir();
+        try {
+            file_put_contents($project . '/ App.php', "<?php\n@strlen('example');\n");
+            file_put_contents($project . '/App.php', "<?php function broken( {\n");
+            if (DIRECTORY_SEPARATOR === '/') {
+                file_put_contents($project . '/a:b.php', '<?php');
+            }
+            $patch = "--- ./ App.php\n+++ \"./ App.php\"\n@@ -1,0 +2 @@\n+@strlen('example');\n";
+            foreach (['analyse', 'hook'] as $command) {
+                $process = new Process([
+                    PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', $command, '--no-config', '--format=json',
+                    '--fail-on=none', '--include-rule=security.error-suppression', '--diff=-',
+                ], $project, null, $patch);
+                $process->mustRun();
+                $report = $this->decodeJsonOutput($process);
+                self::assertSame(1, $this->decodedJsonObjectAt($report, $command === 'hook' ? 'run' : 'summary')['analysedFiles']);
+                self::assertSame([], $report['diagnostics']);
+                self::assertSame([' App.php'], array_column($this->findingRows($report), 'file'));
+                if ($command === 'analyse') {
+                    self::assertSame([' App.php'], $this->decodedJsonObjectAt($report, 'paths', 'extensions', 'php', 'paths')['scanned']);
+                }
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * A patch can select no eligible sources while the caller still needs to know which operands were ignored or missing.
+     *
+     * @return void - Checks the path counts and the empty-analysis diagnostic for a range on an unsupported file.
+     * @throws JsonException - If either CLI response is invalid.
+     */
+    public function testDiffRetainsDiscoveryDiagnosticsAndCounts(): void
+    {
+        $project = $this->tempDir();
+        try {
+            file_put_contents($project . '/.gruff-php.yaml', "schemaVersion: gruff-php.config.v0.1\npaths:\n  ignore:\n    - Skip.php\n");
+            file_put_contents($project . '/Skip.php', '<?php');
+            $cli = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--format=json', '--no-cache'];
+            $patch = "--- ./Skip.php\n+++ ./Skip.php\n@@ -1 +1 @@\n-a\n+b\n";
+            $scan = new Process([...$cli, '--diff=-', 'Skip.php', 'Missing.php'], $project, null, $patch);
+            $scan->run();
+            self::assertSame(2, $scan->getExitCode(), $scan->getErrorOutput());
+            $paths = $this->decodedJsonObjectAt($this->decodeJsonOutput($scan), 'paths');
+            self::assertSame(0, $paths['analysedFiles']);
+            self::assertSame(['Skip.php'], $paths['ignoredPaths']);
+            self::assertIsArray($paths['details']);
+            self::assertSame(['Skip.php'], array_column($paths['details'], 'path'));
+            self::assertSame(['Missing.php'], $paths['missingPaths']);
+
+            file_put_contents($project . '/Other.bin', '');
+            $rangeRun = new Process([...$cli, '--changed-ranges=1-1', 'Other.bin'], $project);
+            $rangeRun->mustRun();
+            $report = $this->decodeJsonOutput($rangeRun);
+            self::assertIsArray($report['diagnostics']);
+            self::assertSame(['empty-analysis'], array_column($report['diagnostics'], 'type'));
+        } finally {
+            $this->removeDir($project);
         }
     }
 

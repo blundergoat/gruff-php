@@ -404,6 +404,7 @@ final class SummaryCommand extends Command
             sensitiveExclusions: $exclusionResult->summaries,
             machineContext:      [
                 'ignoredPathDetails' => $sources->discovery->ignoredPathDetails,
+                'scanned' => $sources->parsedPaths(),
                 'shouldIncludeIgnored' => $shouldIncludeIgnored,
                 'projectRoot' => $projectRoot,
                 'unfilteredFindings' => null,
