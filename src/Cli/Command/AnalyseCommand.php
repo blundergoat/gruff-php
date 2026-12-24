@@ -174,7 +174,7 @@ final class AnalyseCommand extends Command
                 null,
                 InputOption::VALUE_OPTIONAL,
                 sprintf(
-                    'Write current findings to a gruff baseline JSON file. Defaults to "%s" when no path is given; overwrites silently.',
+                    'Write the findings of a full run to a gruff baseline JSON file. Defaults to "%s" when no path is given.',
                     BaselineStore::DEFAULT_FILENAME,
                 ),
             )

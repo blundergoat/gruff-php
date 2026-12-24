@@ -19,7 +19,10 @@ After upgrading `gruff-php` with Composer, save a copy of `.gruff-php.yaml` and 
 Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON schema names stay the same.
 
 - **BREAKING: some file names stop a scan.** A source path with a drive prefix such as `C:`, or a literal backslash on Linux or macOS, exits with code `2` and a `report-path` diagnostic. Rename the file or exclude it with `paths.ignore`. `CHANGELOG.md` lists the stricter rules for patches and `--diff-base`.
+- **BREAKING: a changed-line run can't save a baseline.** `analyse --generate-baseline` exits with code `2` with `--diff`, `--since`, `--changed-ranges` or `--changed-only`, because it would drop every review outside the changed code. Save from a run without those options.
 - **A reversed patch exits with code `2`.** `--diff -` refuses the output of `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
+- **Two more kinds of patch exit with code `2`.** `--diff -` refuses a patch that names an added or deleted file without its content, as `git diff -D` does for deletions. It also refuses a patch made with `diff.mnemonicPrefix`. Pipe the patch without `-D`, and with `--src-prefix=a/ --dst-prefix=b/`.
+- **Another Gruff tool's baseline is kept.** `analyse --generate-baseline` exits with code `2` if `gruff-baseline.json` was written by another tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
 - **Skipped symlinks are reported.** Scans skip a symlink to a file outside the project unless you name it, and add a `skipped-symlink` diagnostic. The scan still passes, but `hook --fail-on-diagnostics` exits with code `1`.
 - **A source file with a NUL byte fails a diff scan.** Diff scans now read files that Git marks as binary, and exit with code `2` for one that contains a NUL byte.
 - **`score.coverage` is gone from unscored JSON reports.** Read `score.evaluatedFiles` and `score.scoredPillars` instead.
@@ -104,14 +107,14 @@ Upgrade with `composer require --dev blundergoat/gruff-php:^0.8`.
 
 ## Retreat
 
-If the upgrade costs more than it is worth today, pin the previous line and come back to it:
+If the upgrade costs more than it is worth today, pin the line you came from and come back to it:
 
 ```bash
-composer require --dev blundergoat/gruff-php:0.5.*
+composer require --dev blundergoat/gruff-php:0.7.*
 ```
 
-Keep the pre-upgrade baseline file. It stays readable by the line that produced it, and the migration
-command reads it whenever you return.
+Use `0.6.*` or `0.5.*` if you came from one of those. Keep the pre-upgrade config and baseline files. They stay
+readable by the line that produced them, and the migration command reads a `0.5` baseline whenever you return.
 
 ## Reporting an upgrade regression
 

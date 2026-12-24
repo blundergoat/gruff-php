@@ -756,9 +756,9 @@ final readonly class AnalyseCommandOptions
 
     /**
      * Checks baseline generation prerequisites and conflicts with applying an existing baseline.
-     * Migration requires a generation destination; application and generation are mutually exclusive.
+     * Migration requires a generation destination; generation excludes both an applied baseline and a run limited to changed code.
      *
-     * @return string|null - Error for migration without a destination or simultaneous application and generation; null otherwise.
+     * @return string|null - Error for migration without a destination, or for generation with a change selector or an applied baseline; null otherwise.
      */
     private function baselineUsageError(): ?string
     {
@@ -766,6 +766,11 @@ final readonly class AnalyseCommandOptions
         // Require a named destination for a migration so the original baseline remains available.
         if ($this->baseline->migrateBaselinePath !== null && $this->baseline->generateBaselinePath === null) {
             return '--migrate-baseline requires --generate-baseline <new path>; the migrated file is written there and the original is left untouched.';
+        }
+
+        // A run limited to changed code holds only part of the findings, so saving it would drop every other review.
+        if ($this->baseline->generateBaselinePath !== null && ($this->hasChangedRegionMode() || $this->changeScope->isChangedOnly)) {
+            return '--generate-baseline cannot be combined with --diff, --since, --changed-ranges, or --changed-only.';
         }
 
 

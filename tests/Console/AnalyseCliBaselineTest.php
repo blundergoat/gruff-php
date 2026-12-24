@@ -1000,6 +1000,36 @@ final class AnalyseCliBaselineTest extends CliTestCase
     }
 
     /**
+     * Verify a run limited to changed code cannot save a baseline, even with --force, because it would drop every other review.
+     *
+     * @return void - Asserts exit code 2, the reason, and an unchanged baseline file for each option.
+     */
+    public function testChangedLineRunCannotReplaceABaseline(): void
+    {
+        $project = $this->createBaselineProject();
+
+        try {
+            $this->runInProject($project, ['analyse', 'src', '--format', 'json', '--fail-on', 'none', '--generate-baseline']);
+            $reviewed = file_get_contents($project . '/gruff-baseline.json');
+
+            // An empty patch, a Git reference, explicit lines and a comparison of changed files all select only part of the project.
+            foreach ([['--diff', '-'], ['--since', 'HEAD'], ['--changed-ranges', '1-1'], ['--diff-base', 'HEAD', '--changed-only']] as $selector) {
+                $refused = new Process(
+                    [PHP_BINARY, __DIR__ . '/../../bin/gruff-php', 'analyse', 'src', ...$selector, '--generate-baseline', 'gruff-baseline.json', '--force'],
+                    $project,
+                );
+                $refused->run();
+
+                self::assertSame(2, $refused->getExitCode(), $refused->getOutput() . $refused->getErrorOutput());
+                self::assertStringContainsString('--generate-baseline cannot be combined with --diff', $refused->getOutput() . $refused->getErrorOutput());
+                self::assertSame($reviewed, file_get_contents($project . '/gruff-baseline.json'));
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
      * Verify a fatal scan diagnostic prevents --generate-baseline from overwriting an existing baseline with empty data.
      *
      * @return void - Asserts exit code 2 and byte-identical preservation of the existing baseline file.
@@ -1012,13 +1042,13 @@ final class AnalyseCliBaselineTest extends CliTestCase
             $this->runInProject($project, ['analyse', 'src', '--format', 'json', '--fail-on', 'none', '--generate-baseline', 'reviewed.json']);
             $originalBytes = file_get_contents($project . '/reviewed.json');
             self::assertIsString($originalBytes);
+            self::assertNotFalse(file_put_contents($project . '/src/Broken.php', "<?php\nfunction ( {\n"));
 
             $failed = new Process([
                 PHP_BINARY,
                 __DIR__ . '/../../bin/gruff-php',
                 'analyse',
                 'src',
-                '--changed-ranges=',
                 '--generate-baseline',
                 'reviewed.json',
                 '--format',

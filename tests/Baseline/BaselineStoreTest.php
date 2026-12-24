@@ -387,6 +387,38 @@ final class BaselineStoreTest extends TestCase
     }
 
     /**
+     * Verify another Gruff tool's file at the shared default name needs --force before PHP may replace it.
+     *
+     * @return void - Asserts the refusal names the other tool and --force, keeps the file, and lets a forced check pass.
+     */
+    public function testDefaultPathProtectionKeepsAnotherToolsReviews(): void
+    {
+        $root = $this->tempDir();
+
+        try {
+            $store = new BaselineStore($root);
+            $store->write('gruff-baseline.json', [$this->finding()]);
+            $bytes = str_replace('"toolLanguage": "php"', '"toolLanguage": "ts"', (string)file_get_contents($root . '/gruff-baseline.json'), $replaced);
+            self::assertSame(1, $replaced);
+            file_put_contents($root . '/gruff-baseline.json', $bytes);
+
+            try {
+                $store->requireOverwritableDefaultPath('gruff-baseline.json', false);
+                self::fail("a generate over another tool's baseline must be refused");
+            } catch (BaselineException $exception) {
+                // The message names the tool that owns the reviews and the flag that replaces them anyway.
+                self::assertStringContainsString('was written by ts', $exception->getMessage());
+                self::assertStringContainsString('--force', $exception->getMessage());
+            }
+
+            self::assertSame($bytes, file_get_contents($root . '/gruff-baseline.json'));
+            $store->requireOverwritableDefaultPath('gruff-baseline.json', true);
+        } finally {
+            $this->removeDir($root);
+        }
+    }
+
+    /**
      * Verify a v2 input with both groups and entries is rejected without changing the input or creating an output.
      *
      * @return void - Asserts the row-container error, unchanged input bytes, and absence of the destination file.
