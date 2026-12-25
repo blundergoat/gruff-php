@@ -132,8 +132,8 @@ final readonly class IdentifierQualityScopeLocals
                 continue;
             }
 
-            // Short bodies and the canonical key/value shape are exempt from generic-name findings.
-            if (count($foreach->stmts) < $loopBodyThreshold || self::isCanonicalMapLoop($foreach)) {
+            // Short bodies, and a value beside its named key, are exempt from generic-name findings.
+            if (count($foreach->stmts) < $loopBodyThreshold || GenericNameContext::explainsLoop($foreach, $genericTokens)) {
                 continue;
             }
 
@@ -153,22 +153,6 @@ final readonly class IdentifierQualityScopeLocals
         }
 
         return $variables;
-    }
-
-    /**
-     * Reports whether a foreach loop uses the canonical $key => $value map-iteration idiom.
-     *
-     * @param Foreach_ $foreach - Loop to test against the key/value idiom.
-     *
-     * @return bool - true for the conventional key/value map iteration idiom
-     */
-    private static function isCanonicalMapLoop(Foreach_ $foreach): bool
-    {
-        // The rule exempts only the exact $key => $value shape from generic-name findings.
-        return $foreach->keyVar instanceof Variable
-            && $foreach->valueVar instanceof Variable
-            && $foreach->keyVar->name === 'key'
-            && $foreach->valueVar->name === 'value';
     }
 
     /**

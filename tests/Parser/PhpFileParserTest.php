@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * Covers conversion of PHP source fixtures into analysis units.
  *
- * Checks syntax-error diagnostics and nonfatal limits on structural parsing.
+ * Checks syntax-error and nesting diagnostics, and nonfatal limits on structural parsing.
  * Checks that text-source fixtures remain unbounded and have no diagnostics.
  */
 final class PhpFileParserTest extends TestCase
@@ -120,6 +120,32 @@ final class PhpFileParserTest extends TestCase
         self::assertCount(1, $unit->diagnostics);
         self::assertGreaterThanOrEqual(1, $unit->diagnostics[0]->line);
         self::assertNotSame('', $unit->diagnostics[0]->message);
+    }
+
+    /**
+     * Arrays nested thousands deep once ended the whole run without a report. Extra parentheses add no depth, so they still parse.
+     *
+     * @return void - Expects a parse error on the line that crosses the limit, and none for the parentheses.
+     */
+    public function testCodeNestedTooDeeplyIsRefused(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'gruff-depth-');
+        self::assertIsString($path);
+
+        try {
+            // PHP crashes on walking such a tree and, at this depth, on freeing it as well.
+            self::assertNotFalse(file_put_contents($path, "<?php\n\$tree =\n" . str_repeat('[', 60_000) . str_repeat(']', 60_000) . ";\n"));
+            $unit = (new PhpFileParser())->parse(new SourceFile($path, 'tree.php'));
+            self::assertSame([], $unit->statements);
+            self::assertSame([['parse-error', 'Source nests too deeply to analyse', 3, true]], array_map(static fn ($found): array => [$found->type, $found->message, $found->line, $found->isFatal], $unit->diagnostics));
+
+            self::assertNotFalse(file_put_contents($path, "<?php\n\$total = " . str_repeat('(', 20_000) . '1' . str_repeat(')', 20_000) . ";\n"));
+            $unit = (new PhpFileParser())->parse(new SourceFile($path, 'total.php'));
+            self::assertSame([], $unit->diagnostics);
+            self::assertCount(1, $unit->statements);
+        } finally {
+            unlink($path);
+        }
     }
 
     /**

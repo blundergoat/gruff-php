@@ -11,16 +11,19 @@ use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Shared\NodeIndex;
+use GruffPhp\Rules\Shared\ParentDeclarations;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 
 /**
  * Flags public mutable instance properties as warnings, suggesting readonly declarations or invariant-preserving accessors.
  * Skips readonly classes, classes with Data, Dto, DTO, Payload, or ValueObject suffixes, and names matched case-insensitively against allowedClasses.
  * Covers declared and promoted properties with no readonly or restricted-set modifier; never rewrites source.
+ * Skips properties that a parent class or interface already lets other code change, because PHP does not let the child close them.
  */
 final readonly class PublicPropertyRule implements RuleInterface
 {
@@ -61,7 +64,7 @@ final readonly class PublicPropertyRule implements RuleInterface
      * Reports each public mutable declared or promoted property that exposes overwritable state.
      *
      * @param AnalysisUnit $analysisUnit - Parsed file whose classes supply property declarations and finding locations.
-     * @param RuleContext  $ruleContext  - Rule settings supplying the allowedClasses exemption.
+     * @param RuleContext  $ruleContext  - Rule settings supplying the allowedClasses exemption, and the parent classes read so far.
      *
      * @return list<Finding> - One finding per non-exempt public mutable instance property; empty when none qualify.
      */
@@ -69,6 +72,7 @@ final readonly class PublicPropertyRule implements RuleInterface
     {
         $settings       = $ruleContext->settingsFor($this->definition());
         $allowedClasses = $this->normalizedClassSet($settings->stringListOption('allowedClasses'));
+        $parents        = $ruleContext->parents ?? new ParentDeclarations($ruleContext->projectRoot);
         $findings       = [];
 
 
@@ -84,11 +88,13 @@ final readonly class PublicPropertyRule implements RuleInterface
                 continue;
             }
 
-            array_push(
-                $findings,
+            $exposed = [
                 ...$this->declaredPropertyFindings($analysisUnit, $class),
                 ...$this->promotedPropertyFindings($analysisUnit, $class),
-            );
+            ];
+            // Making an inherited public property readonly or private is a fatal error, so only the parent can act on it.
+            $inherited = $exposed === [] ? [] : $parents->publicProperties($analysisUnit, $class);
+            array_push($findings, ...array_values(array_diff_key($exposed, $inherited)));
         }
 
         return $findings;
@@ -138,7 +144,7 @@ final readonly class PublicPropertyRule implements RuleInterface
      * @param AnalysisUnit $analysisUnit - Parsed unit providing the reported display path.
      * @param Stmt\Class_  $class        - Non-readonly, non-DTO class whose declarations are inspected.
      *
-     * @return list<Finding> - One finding per public mutable declared property.
+     * @return array<string, Finding> - One finding per public mutable declared property, by property name.
      */
     private function declaredPropertyFindings(AnalysisUnit $analysisUnit, Stmt\Class_ $class): array
     {
@@ -153,7 +159,8 @@ final readonly class PublicPropertyRule implements RuleInterface
 
             // One declaration can name several properties, so report each name separately.
             foreach ($property->props as $propertyProperty) {
-                $findings[] = $this->finding($analysisUnit, $propertyProperty, $propertyProperty->name->toString());
+                $name            = $propertyProperty->name->toString();
+                $findings[$name] = $this->finding($analysisUnit, $propertyProperty, $name);
             }
         }
 
@@ -165,7 +172,7 @@ final readonly class PublicPropertyRule implements RuleInterface
      *
      * @param Stmt\Property|Node\Param $declaration - Public property statement or parameter already confirmed as a public promotion.
      *
-     * @return bool - True when no readonly or restricted-set modifier closes the write side.
+     * @return bool - True when no readonly or restricted-set modifier and no property hook closes the write side.
      */
     private function hasOpenWriteSide(Stmt\Property|Node\Param $declaration): bool
     {
@@ -173,7 +180,31 @@ final readonly class PublicPropertyRule implements RuleInterface
         // private(set) or protected(set) property leaves an outside caller nothing to overwrite.
         return !$declaration->isReadonly()
             && !$declaration->isPrivateSet()
-            && !$declaration->isProtectedSet();
+            && !$declaration->isProtectedSet()
+            && !$this->hooksGuardWrites($declaration);
+    }
+
+    /**
+     * Reports whether PHP 8.4 property hooks leave no unchecked write.
+     * A `set` hook runs on every write. A property computed by its `get` hook alone stores nothing to overwrite.
+     *
+     * @param Stmt\Property|Node\Param $declaration - Public declaration whose hooks are read.
+     *
+     * @return bool - False without hooks, or when a lone `get` hook reads a stored value that callers can still replace.
+     */
+    private function hooksGuardWrites(Stmt\Property|Node\Param $declaration): bool
+    {
+        foreach ($declaration->hooks as $hook) {
+            if ($hook->name->toLowerString() === 'set') {
+                return true;
+            }
+        }
+
+        $name             = $declaration instanceof Stmt\Property ? $declaration->props[0]->name->toString() : null;
+        $readsStoredValue = static fn (Node $node): bool => $node instanceof Node\Expr
+            && ModernisationNodeHelper::isThisPropertyFetch($node, $name);
+
+        return $declaration->hooks !== [] && (new NodeFinder())->findFirst($declaration->hooks, $readsStoredValue) === null;
     }
 
     /**
@@ -182,7 +213,7 @@ final readonly class PublicPropertyRule implements RuleInterface
      * @param AnalysisUnit $analysisUnit - Parsed unit providing the reported display path.
      * @param Stmt\Class_  $class        - Non-readonly, non-DTO class whose constructor is inspected.
      *
-     * @return list<Finding> - One finding per public mutable promoted property.
+     * @return array<string, Finding> - One finding per public mutable promoted property, by property name.
      */
     private function promotedPropertyFindings(AnalysisUnit $analysisUnit, Stmt\Class_ $class): array
     {
@@ -204,7 +235,7 @@ final readonly class PublicPropertyRule implements RuleInterface
                 continue;
             }
 
-            $findings[] = $this->finding($analysisUnit, $parameter, $parameter->var->name);
+            $findings[$parameter->var->name] = $this->finding($analysisUnit, $parameter, $parameter->var->name);
         }
 
         return $findings;

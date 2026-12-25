@@ -17,9 +17,10 @@ use GruffPhp\Rules\Contracts\RuleInterface;
 use PhpParser\Node\Stmt;
 
 /**
- * Flags two test-naming smells in a PHPUnit class: a method whose name matches a low-signal pattern
- * (`testFooWorks`, `testFoo2`) and a class that mixes camelCase and snake_case test methods. A reviewer sees
+ * Flags a PHPUnit test method whose name matches a low-signal pattern (`testFooWorks`, `testFoo2`), so a reviewer sees
  * names that read poorly in reports. Runs per class; the poor-name patterns are tunable. Advisory, high confidence.
+ * A name that matches a shipped pattern is kept quiet when its ending says something, as in `testDecodesUtf8`.
+ * A class that mixes camelCase and snake_case tests is left to `naming.test-naming-consistency` (FAMILY-CONTRACT.md section 13c).
  */
 final readonly class TestNamingConsistencyRule implements RuleInterface
 {
@@ -56,12 +57,12 @@ final readonly class TestNamingConsistencyRule implements RuleInterface
     }
 
     /**
-     * Reports mixed test naming styles and weakly descriptive test names.
+     * Reports weakly descriptive test names.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
      * @param RuleContext  $ruleContext - Supplies the configured poorNamePatterns regexes.
      *
-     * @return list<Finding> - Findings for inconsistent or poor test names.
+     * @return list<Finding> - One finding per poor test name.
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
@@ -70,9 +71,12 @@ final readonly class TestNamingConsistencyRule implements RuleInterface
 
 
         foreach (NodeIndex::nodesOf($analysisUnit, Stmt\Class_::class) as $class) {
-            $camelCount = 0;
-            $snakeCount = 0;
-            $className  = $class->name?->toString() ?? sprintf('anonymous@%d', $class->getStartLine());
+            $className = $class->name?->toString() ?? sprintf('anonymous@%d', $class->getStartLine());
+            $names     = [];
+            // Drop leading zeros, because `testParse02` follows `testParse01` just as `testParse2` follows `testParse1`.
+            foreach ($class->getMethods() as $method) {
+                $names[(string)preg_replace('/(?<!\d)0+(?=\d+$)/', '', $method->name->toString())] = true;
+            }
 
 
             foreach ($class->getMethods() as $method) {
@@ -81,19 +85,10 @@ final readonly class TestNamingConsistencyRule implements RuleInterface
                     continue;
                 }
 
-                $methodName = $method->name->toString();
-                $afterTest  = substr($methodName, 4);
-
-                if ($afterTest !== '') {
-                    if (str_contains($afterTest, '_')) {
-                        $snakeCount++;
-                    } else {
-                        $camelCount++;
-                    }
-                }
-
+                $methodName     = $method->name->toString();
                 $matchedPattern = $this->matchPoorNamePattern($methodName, $patterns);
-                if ($matchedPattern !== null) {
+                $isShipped      = in_array($matchedPattern, self::DEFAULT_POOR_NAME_PATTERNS, true);
+                if ($matchedPattern !== null && !($isShipped && $this->hasInformativeEnding($methodName, $names))) {
                     $findings[] = new Finding(
                         ruleId:      self::ID,
                         message:     sprintf('%s::%s() has a poorly descriptive test name (matches %s).', $className, $methodName, $matchedPattern),
@@ -109,28 +104,42 @@ final readonly class TestNamingConsistencyRule implements RuleInterface
                     );
                 }
             }
-
-
-            if ($camelCount === 0 || $snakeCount === 0) {
-                continue;
-            }
-
-            $findings[] = new Finding(
-                ruleId:      self::ID,
-                message:     sprintf('%s mixes camelCase (%d) and snake_case (%d) test method naming.', $className, $camelCount, $snakeCount),
-                filePath:    $analysisUnit->file->displayPath,
-                line:        $class->getStartLine(),
-                severity:    Severity::Advisory,
-                pillar:      Pillar::TestQuality,
-                tier:        RuleTier::V01,
-                confidence:  Confidence::High,
-                symbol:      $className,
-                remediation: 'Pick one naming style for test methods and apply it consistently.',
-                metadata:    ['variant' => 'mixed-style', 'camelCase' => $camelCount, 'snake_case' => $snakeCount],
-            );
         }
 
         return $findings;
+    }
+
+    /**
+     * Tells an ending that carries meaning from a counter or filler word.
+     * `testDecodesUtf8` names an encoding and `testStopsAfterFailedTest` ends in a noun. `testParse2` beside `testParse` only counts.
+     *
+     * @param string              $methodName - Test name that matches a shipped pattern.
+     * @param array<string, true> $names      - Every method name in the class without leading zeros, to find the rest of a numbered series.
+     *
+     * @return bool - False for `Works`, `Basic`, `Simple`, a bare ticket number, and a number that only counts.
+     */
+    private function hasInformativeEnding(string $methodName, array $names): bool
+    {
+        // Split the trailing number from the words before it; a name without one is judged on its last word.
+        if (preg_match('/^(.*?)(\d+)$/', $methodName, $parts) !== 1) {
+            return str_ends_with($methodName, 'Test');
+        }
+
+        [, $stem, $digits] = $parts;
+        // A bare ticket number, as in `testIssue1234` or `testPhpBug77007`, leaves the reader to look up what broke.
+        if (preg_match('/^test(?:php)?(?:issue|bug|ticket|gh|pr|case)$/i', $stem) === 1) {
+            return false;
+        }
+
+        $first = (int)$digits;
+        while ($first > 1 && isset($names[$stem . ($first - 1)])) {
+            $first--;
+        }
+        // Counting starts at 1, or at 2 beside the name without a number.
+        $isCounter = $first === 1 || ($first === 2 && isset($names[$stem]));
+
+        // `testAcceptsIpV4` and `testAcceptsIpV6` number versions, not tests.
+        return !$isCounter || str_ends_with($stem, 'V');
     }
 
     /**

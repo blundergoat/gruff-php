@@ -7,6 +7,8 @@ namespace GruffPhp\Engine\Cache;
 use FilesystemIterator;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\SeverityThreshold;
+use GruffPhp\Engine\Project\PhpUnitConfigDiscovery;
+use GruffPhp\Rules\Docs\MissingReadmeRule;
 use GruffPhp\Rules\RuleRegistry;
 use JsonException;
 use RecursiveDirectoryIterator;
@@ -16,7 +18,7 @@ use SplFileInfo;
 /**
  * Computes run and file fingerprints for cached per-file findings.
  * The run digest includes the tool version, analyser PHP sources, PHP floor, scan budget,
- * accepted abbreviations, and settings for every enabled rule.
+ * accepted abbreviations, settings for every enabled rule, and the project files that rules read.
  *
  * Hashing analyser sources invalidates entries after local rule edits without a version change.
  * The default source digest excludes vendor dependencies and non-PHP files.
@@ -39,11 +41,12 @@ final readonly class AnalysisFingerprint
 
     /**
      * Builds the run digest from the tool version, analyser PHP sources, PHP floor, scan budget,
-     * accepted abbreviations and the resolved settings of every enabled rule.
+     * accepted abbreviations, the resolved settings of every enabled rule and the project files that rules read.
      *
      * @param RuleRegistry $registry - Registry whose enabled-rule set is part of the key.
      * @param AnalysisConfig $config - Resolved configuration whose settings affect findings.
      * @param string $toolVersion - gruff version string folded into the key.
+     * @param string $projectRoot - Root whose README, Composer and PHPUnit files enter the digest.
      * @param string $implementationRoot - Root whose PHP paths and contents enter the digest.
      * @throws JsonException - When the run payload cannot be encoded.
      *
@@ -53,6 +56,7 @@ final readonly class AnalysisFingerprint
         RuleRegistry $registry,
         AnalysisConfig $config,
         string $toolVersion,
+        string $projectRoot,
         string $implementationRoot = self::IMPLEMENTATION_ROOT,
     ): self {
         $rules = [];
@@ -77,6 +81,7 @@ final readonly class AnalysisFingerprint
         $payload = json_encode([
             'version' => $toolVersion,
             'implementation' => self::implementationDigest($implementationRoot),
+            'projectFiles' => self::projectFilesDigest($projectRoot),
             'minimumPhpVersion' => $config->minimumPhpVersion(),
             'deepScanBudget' => $config->deepScanBudget(),
             'acceptedAbbreviations' => $acceptedAbbreviations,
@@ -118,6 +123,32 @@ final readonly class AnalysisFingerprint
         foreach ($paths as $path) {
             // The relative path is digested beside the bytes, so a moved or renamed source also changes the key.
             hash_update($digest, substr($path, strlen($root)) . "\0" . (string)hash_file('sha256', $path) . "\0");
+        }
+
+        return hash_final($digest);
+    }
+
+    /**
+     * Digests the project's folder and the files in it that rules read besides the file being scanned.
+     * A finding about `phpunit.xml` is cached with whichever PHP file was scanned first, so without this it would
+     * come back after the user had fixed `phpunit.xml`. Entries name parent classes by absolute path, so they only hold in the same folder.
+     *
+     * @param string $projectRoot - Directory that holds the README, Composer and PHPUnit files. Composer's files decide where a parent class is sought.
+     *
+     * @return string - Hex digest of the folder, the README names, and the names and contents of the other files.
+     */
+    private static function projectFilesDigest(string $projectRoot): string
+    {
+        $digest = hash_init('sha256');
+        hash_update($digest, $projectRoot . "\0");
+
+        // The README rule only asks whether a README exists, so its contents do not matter here.
+        foreach (MissingReadmeRule::readmeNames($projectRoot) as $readmeName) {
+            hash_update($digest, $readmeName . "\0");
+        }
+
+        foreach (['composer.json', 'vendor/composer/installed.json', ...PhpUnitConfigDiscovery::CANDIDATES] as $name) {
+            hash_update($digest, $name . "\0" . ResultCache::fileDigest($projectRoot . '/' . $name) . "\0");
         }
 
         return hash_final($digest);

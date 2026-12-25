@@ -213,8 +213,10 @@ final readonly class MissingConstantPhpdocRule implements RuleInterface
     ): array {
         $requiresApiPhpdoc   = $this->requiresPhpdocForApiConstants($statement, $analysisUnit->file->displayPath, $settings);
         $attachedCommentKind = $this->localCommentKind($statement, false, $analysisUnit->source);
+        $trailingComment     = PhysicalCommentAttachment::trailingComment($statement, $analysisUnit->source);
         $hasUsefulComment    = $this->localCommentKind($statement, true, $analysisUnit->source) !== null
-            || $groupCommentKind !== null;
+            || $groupCommentKind !== null
+            || ($trailingComment !== null && !$this->addressesTool($trailingComment) && $this->isMeaningfulCommentText($trailingComment, $statement, minimumWords: 1));
 
         if ($hasUsefulComment && !$requiresApiPhpdoc) {
             return [];
@@ -527,10 +529,11 @@ final readonly class MissingConstantPhpdocRule implements RuleInterface
      *
      * @param string         $rawText - Raw parser comment text, delimiters included.
      * @param Node\Stmt      $statement - Declaration whose constant names, when present, are checked for restatement.
+     * @param int            $minimumWords - One suits a comment on the constant's own line, as in `LOCALE = 'ru_RU'; // Russian`.
      *
-     * @return bool - True for at least two word tokens with non-generic content that does not restate a declared constant name.
+     * @return bool - True for enough word tokens with non-generic content that does not restate a declared constant name.
      */
-    private function isMeaningfulCommentText(string $rawText, Node\Stmt $statement): bool
+    private function isMeaningfulCommentText(string $rawText, Node\Stmt $statement, int $minimumWords = 2): bool
     {
         $text = $this->plainCommentText($rawText);
 
@@ -539,8 +542,8 @@ final readonly class MissingConstantPhpdocRule implements RuleInterface
         }
 
         $words = $this->commentWords($text);
-        // A single-word comment rarely explains intent.
-        if (count($words) < 2) {
+        // A single word above a constant rarely explains intent.
+        if (count($words) < $minimumWords) {
             return false;
         }
 
@@ -556,9 +559,13 @@ final readonly class MissingConstantPhpdocRule implements RuleInterface
             'settings' => true,
             'config' => true,
             'configuration' => true,
+            'todo' => true,
+            'fixme' => true,
+            'hack' => true,
+            'xxx' => true,
         ];
 
-        // A comment built only from filler words like "default value" adds nothing.
+        // A comment built only from filler words like "default value", or a bare TODO, adds nothing.
         if (count(array_diff_key(array_fill_keys($words, true), $genericWords)) === 0) {
             return false;
         }
@@ -568,13 +575,29 @@ final readonly class MissingConstantPhpdocRule implements RuleInterface
 
             foreach ($statement->consts as $const) {
 
-                if ($this->normalisedText($text) === $this->normalisedText($const->name->toString())) {
+                $constantName = $this->normalisedText($const->name->toString());
+                $commentText  = $this->normalisedText($text);
+                // One word is a restatement as soon as the name contains it, as in `STATUS_ACTIVE = 1; // active`.
+                if ($commentText === $constantName || (count($words) === 1 && str_contains($constantName, $commentText))) {
                     return false;
                 }
             }
         }
 
         return true;
+    }
+
+    /**
+     * Tells a note to a checker, such as `// phpcs:ignore`, from an explanation for people.
+     *
+     * @param string $rawText - Comment with its delimiters.
+     *
+     * @return bool - True when the comment opens with the name of a checker or a suppression.
+     */
+    private function addressesTool(string $rawText): bool
+    {
+        // The name can follow an at sign, as it does in `@codeCoverageIgnore`.
+        return preg_match('/^@?(?:phpcs|phpstan|psalm|nosonar|noinspection|codeCoverageIgnore|codingStandards)/i', $this->plainCommentText($rawText)) === 1;
     }
 
     /**

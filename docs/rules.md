@@ -123,6 +123,9 @@ execution path rather than extracting helper methods.
 - `complexity.cognitive` adds no nesting penalty for an early-exit guard (an
   `if` with no `elseif`/`else` whose body is a single `return`, `continue`,
   `break`, or `throw`) and scores `switch` case bodies at the switch's level.
+- `complexity.cognitive` and `complexity.nesting-depth` count a closure the same
+  wherever it stands: held in a variable, passed straight to a call, or part of a
+  condition. The methods of an anonymous class are measured on their own.
 - `complexity.halstead-volume` is off by default since 0.6.0; enable it with
   `rules.complexity.halstead-volume.enabled: true`.
 
@@ -143,6 +146,8 @@ execution path rather than extracting helper methods.
 Before deleting a private trait constant or method, scan its consumers too.
 Both dead-code rules count a resolved read or call in a class, enum or trait that directly imports the trait, even across files.
 A partial scan can still report a member used outside the selected files. The method check skips imports with trait adaptations.
+The constant check stays quiet in a class that loads a file with `include` or `require`, because that file can be a template that reads
+the class's private constants. The `_once` forms load libraries and do not count.
 
 `dead-code.unused-private-method` counts callable references as real
 usage when the method name is statically visible: `[$this, 'method']`,
@@ -157,6 +162,17 @@ no-op `$v = $v;` and an example ending in `...`; a trailing `// note` on a disab
 A comment that restates the assignment directly below it in another form also stays quiet: it must assign the same variable, use at
 least two variables that all appear below, call nothing the line lacks, and carry an operator or keyword the line lacks, such as the
 branchy `if` version of branchless arithmetic. An older version of the line below has no such operator and still reports.
+Comments with no code between them form one block, which gives one finding at its first disabled line.
+In a block comment with a star on every line, code that an empty line sets apart from the sentence above it is an example and stays quiet.
+
+`waste.empty-method` skips an empty private constructor or `__clone()`, because keeping it private is its job.
+For any other method that does nothing on purpose, a comment in the body that says why settles the finding.
+
+`waste.unused-import` ignores letter case, as PHP does for class names. A name written out in full, such as `\Shop\Order`, is not a use
+of the import `Order`.
+
+`waste.unreachable-code` treats code after a `goto` label as reachable. It leaves a `yield` after `return` alone, because `return; yield;`
+is how PHP code writes an empty generator.
 
 ### `documentation` (15)
 
@@ -181,11 +197,17 @@ branchy `if` version of branchless arithmetic. An older version of the line belo
 `docs.missing-throws-tag` and `docs.missing-phpdoc` ask about direct throws that can reach the caller.
 A matching local catch can handle a named exception. A catch for `Throwable` can also handle a value of unknown type.
 Document rethrows, failures that escape a `finally` block and exceptions whose handler the analyser cannot establish.
+A catch for `Exception` handles a thrown project class too, unless the class name ends in `Error`.
+
+`docs.missing-readme` accepts `README` in any letter case, without an extension or as `.md`, `.markdown`, `.rst`, `.adoc`, `.txt`, `.htm` or `.html`.
+`docs.todo-density` counts `XXX` only in capitals and not beside a dot or hyphen, so `xxx.xxx.xxx.xxx` is not a marker.
 
 `docs.missing-constant-phpdoc` distinguishes missing documentation from
 useful local documentation. By default, constants may use an immediately
 preceding meaningful `//`, `#`, or block comment when the prose is useful
-to a human reviewer and attached directly to the constant. A PHPDoc or
+to a human reviewer and attached directly to the constant. A comment
+at the end of the constant's own line counts too, even one word that
+the name does not hold, as in `LOCALE = 'ru_RU'; // Russian`. A PHPDoc or
 meaningful comment above the first constant of an unbroken run covers
 every constant in the run, whatever words it uses. A blank line or any
 other statement ends the run; a change of visibility does not. When
@@ -201,7 +223,9 @@ PHPDoc for public/protected constants with
 its own; one covered only by its run's comment reports with
 `groupedLocalComment: true`.
 
-`docs.regex-comment` resolves purpose documentation from the narrowest source
+`docs.regex-comment` accepts a comment where the pattern is written, so a documented constant or a commented
+`$pattern = '...'` explains every call that uses it. Otherwise it
+resolves purpose documentation from the narrowest source
 outwards: an own-line comment immediately above the configured call, an
 own-line comment directly above its nearest statement owner, an own-line
 comment directly above the first statement in a physically contiguous sibling
@@ -220,6 +244,10 @@ regex call. Plain-language whitespace-fold prose is accepted only when the
 call is statically the exact three-argument
 `preg_replace('/\s+/', ' ', $subject)` transformation. Larger or unrelated
 callables still need local purpose comments for their configured calls.
+
+`docs.missing-file-phpdoc` stays silent when `docs.missing-class-phpdoc` reports the file's only class, interface, trait or
+enum, because one docblock above it settles both. A class inside an `if` or a function keeps both findings, because this rule does
+not accept its docblock.
 
 `docs.missing-property-phpdoc` accepts a docblock above the first property
 of an unbroken run, with no blank line or other statement between the
@@ -262,6 +290,14 @@ that were never edited. Readonly promotions stay quiet. Name a fully
 qualified class in `options.allowedClasses` when its mutable public state
 is a deliberate lifecycle or integration contract.
 
+It leaves out a property that a parent class, one of the parent's traits or an interface already lets other code change, because PHP does not let the child close it.
+Gruff looks for the parent in the same file, in the `psr-4` folders of the project and its installed packages, and in a WordPress-style
+`class-*.php` file in the same folder or one folder up. A property with a `set` hook, or computed by its `get` hook alone, stays quiet as well.
+
+`modernisation.readonly-property-candidate` reports a property only when one plain write in the constructor is its only write.
+A second constructor write on the same path, `++`, `[$this->a] = ...`, a reference such as `sort($this->items)` and a write to a clone all rule it out.
+A project whose `composer.json` still allows PHP below 8.1 gets no findings.
+
 ### `naming` (6)
 
 | Rule ID | Name | Severity | Confidence | Enabled By Default |
@@ -272,6 +308,8 @@ is a deliberate lifecycle or integration contract.
 | `naming.identifier-quality` | Identifier quality | `advisory` | `low` | yes |
 | `naming.short-variable` | Short variable name | `advisory` | `high` | yes |
 | `naming.test-naming-consistency` | Test method naming consistency | `advisory` | `high` | yes |
+
+`naming.class-file-mismatch` accepts names that spell out their folders, such as `Cache_Driver_Redis` in `Redis.php`.
 
 `naming.abbreviation-allowlist` keeps short lowercase abbreviations as findings
 until the project accepts them through `allowlists.acceptedAbbreviations`.
@@ -285,7 +323,16 @@ configuration stays observable. Domain and architectural abbreviations such as
 default two-to-three-character band. These findings carry `CONSIDER` plus the
 full configuration key.
 
-`naming.identifier-quality` applies its `loopBodyThreshold` escape hatch
+`naming.identifier-quality` leaves a generic word alone when the code beside it says what it stands for:
+
+- `$value` after the parameter it belongs to, as in `set($name, $value)`, before `$key`, or in `foreach ($headers as $name => $value)`; an object before it, as in `lock(Builder $query, $value)`, explains nothing
+- a property or method called `value`, which is read with its object, as in `$header->value`
+- a parameter that its method already names, as in `addItem($item)`
+- a name that repeats its class type, as in `LogEntry $entry`
+- a constructor parameter that fills a property of the same name, because the property gets the finding
+- a parameter name chosen by a parent class or interface, because a rename breaks calls that use named arguments
+
+`naming.identifier-quality` also applies its `loopBodyThreshold` escape hatch
 to inline iteration callbacks as well as `foreach` loops: the sole
 parameter of a closure or arrow function passed directly to an
 array-iteration callable (`array_filter`, `array_map`, `array_walk`,
@@ -329,7 +376,10 @@ Any other write to that local reports, including `.=`, a loop or destructuring b
 `security.silent-catch` no longer reports an empty catch whose comment gives a reason, or whose caught exception the code reads afterwards.
 A reason needs a word such as `if`, `because`, `must`, `cannot` or `fall back` plus a word of its own, so `// do nothing`,
 `// Catch exceptions and remain silent.`, a TODO and commented-out code still report. A later read is the first use of the caught
-variable after the try, such as `if ($error !== null) { log($error); }`; a new binding, `unset()` or `isset()` first still reports.
+variable after the try, such as `if ($error !== null) { log($error); }`; a new binding or `unset()` first still reports.
+`isset($error)` does not count as a use, so the code behind it decides: `if (isset($error)) { log($error); }` is quiet.
+
+`security.error-suppression` skips `@trigger_error(..., E_USER_DEPRECATED)`. That is how libraries announce a deprecation, and it hides no failure.
 
 `security.jwt-verify-bypass` reports `JWT::decode()` with a false verify flag (firebase/php-jwt 1.x), including a local set to `false` in any branch, lcobucci's `Configuration::forUnsecuredSigner()`, a `None` signer or algorithm, and namshi's `JWS::load($jwt, true)`.
 It also reports use of an lcobucci `parse()` or namshi `JWS::load()` result when the rule cannot see a check covering that use in the same function.
@@ -372,7 +422,11 @@ true` to run it.
 
 Across the secret rules, a placeholder word such as `test` or `example`
 suppresses a value only when it begins a token, so `latest` and `attestation`
-still report.
+still report. A masked key, with nothing but `x` or `*` in place of the secret,
+stays quiet too. One that merely ends in `x` still reports.
+
+`sensitive-data.private-key` reports PEM, OpenSSH and PGP private keys by their first line, encrypted ones included. Public keys do not report,
+and neither does a block that is empty or holds only a mask, such as `...` or `****`, or a placeholder such as `<your key here>`.
 
 `sensitive-data.pii-test-fixture` now accepts two fixture shapes its
 remediation already recommends: emails whose domain ends in a reserved
@@ -423,6 +477,10 @@ matching when a unit crosses the boundary. A `--fail-on warning` or
 `analyse` gate, `advisory`, still does. Size and complexity rules only ever
 measure `.php` source; configuration and data files never reach them.
 
+`size.file-length` also skips a `.php` file that only returns an array without closures, such as a table of translations. A file
+above the deep-scan budget is not parsed, so even a table is measured there. The rule stays silent when `size.class-length` reports
+the file's only class with the same severity, because splitting the class settles both.
+
 ### `test-quality` (18)
 
 | Rule ID | Name | Severity | Confidence | Enabled By Default |
@@ -448,6 +506,20 @@ measure `.php` source; configuration and data files never reach them.
 
 `test-quality.private-reflection` allows reading a named property when the test file declares it public on the known target class.
 It still reports writes, non-public reads and reads where the class or visibility is uncertain. Metadata queries alone stay quiet.
+Creating an object with `newInstanceWithoutConstructor()` is not enough for a finding, because it reads nothing hidden.
+`bindTo()` and `Closure::bind()` report only when their scope argument names a class other than the test's own.
+
+`test-quality.data-provider-annotation` skips a test that already has the attribute, and a project whose `composer.json` still allows PHPUnit 9.
+
+`test-quality.global-state-mutation` skips state that a `finally` in the same test restores, tests in their own process, and superglobals that
+PHPUnit backs up. A restore at the end of the test body still reports, because a failed assertion skips it.
+
+`test-quality.naming-consistency` uses its two built-in patterns to pick names, then keeps those whose ending means something: a number such as `Utf8`,
+`Http404` or `IpV6`, or the noun `Test`. A number that counts tests and a bare ticket number still report. Patterns you add report every match.
+A class that mixes camelCase and snake_case tests is reported by `naming.test-naming-consistency` alone, which reads names that start with `test`.
+
+`test-quality.phpunit-strict-flags-missing` does not ask for `beStrictAboutTestsThatDoNotTestAnything` unless the config turns it off, because PHPUnit enables it.
+`test-quality.phpunit-deprecations-not-fatal` accepts `convertDeprecationsToExceptions="true"` while the project still allows PHPUnit 9.
 
 These two rules are off by default after calibration left them below the 70% test-quality precision floor: `test-quality.loop-assertion-without-message` and `test-quality.no-assertions`. Set the chosen rule's `rules.<rule-id>.enabled` to `true` to opt in.
 

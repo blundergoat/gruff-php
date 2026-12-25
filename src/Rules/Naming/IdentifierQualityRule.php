@@ -13,6 +13,7 @@ use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Complexity\FunctionComplexity;
 use GruffPhp\Rules\Modernisation\ModernisationNodeHelper;
 use GruffPhp\Rules\Shared\NodeIndex;
+use GruffPhp\Rules\Shared\ParentDeclarations;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
@@ -35,6 +36,7 @@ use PhpParser\Node\Stmt\Trait_;
  * Flags placeholder, wholly generic, and weak numbered names across declarations, parameters, properties, and eligible locals.
  * Callable-name exemptions leave parameters and locals checked; helper exemptions suppress only generic parameter findings.
  * Loop and callback exemptions depend on context and body size; vocabulary is configurable, with advisory severity and low confidence.
+ * A generic word is left alone when the code beside it says what it stands for, as `$name` does for `$value` in `set($name, $value)`.
  */
 final readonly class IdentifierQualityRule implements RuleInterface
 {
@@ -211,6 +213,7 @@ final readonly class IdentifierQualityRule implements RuleInterface
             genericTokens:         $this->lowercaseList($settings->stringListOption('genericTokens')),
             ignoredNames:          $this->lowercaseList($settings->stringListOption('ignoredNames')),
             acceptedAbbreviations: $this->lowercaseList($ruleContext->config->acceptedAbbreviations()),
+            parents:               $ruleContext->parents ?? new ParentDeclarations($ruleContext->projectRoot),
         );
     }
 
@@ -335,6 +338,11 @@ final readonly class IdentifierQualityRule implements RuleInterface
             return [];
         }
 
+        // `$header->value()` reads as clearly as the property it returns.
+        if ($function instanceof ClassMethod && GenericNameContext::explainsMember($function->name->toString())) {
+            return [];
+        }
+
         $finding = $this->finding(
             identifierFindingContext: $findingContext,
             node:                     $function,
@@ -386,8 +394,9 @@ final readonly class IdentifierQualityRule implements RuleInterface
                 continue;
             }
 
-            // Matching helper signatures and short registered iteration callbacks are exempt from generic-name findings.
-            if ($skipGenericComplaints && ($finding->metadata['variant'] ?? null) === 'generic') {
+            // Helper signatures, short iteration callbacks and explained names are exempt from generic-name findings.
+            if (($finding->metadata['variant'] ?? null) === 'generic'
+                && ($skipGenericComplaints || GenericNameContext::explainsParameter($param, $param->var->name, $scope, $findingContext))) {
                 continue;
             }
 
@@ -568,7 +577,7 @@ final readonly class IdentifierQualityRule implements RuleInterface
                     symbol:                   '$' . $name,
                 );
 
-                if ($finding instanceof Finding) {
+                if ($finding instanceof Finding && !($finding->metadata['variant'] === 'generic' && GenericNameContext::explainsMember($name, $property->type))) {
                     $findings[] = $finding;
                 }
             }

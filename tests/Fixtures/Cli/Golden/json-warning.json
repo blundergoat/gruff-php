@@ -19,14 +19,14 @@
         "discoveredFiles": 1,
         "exitCode": 0,
         "findings": {
-            "advisory": 2,
+            "advisory": 1,
             "warning": 2,
             "error": 0,
-            "total": 4
+            "total": 3
         },
         "findingsByPillar": {
             "documentation": 1,
-            "naming": 2,
+            "naming": 1,
             "size": 1
         },
         "ignoredPaths": 0,
@@ -37,7 +37,7 @@
     },
     "score": {
         "composite": {
-            "score": 84.13,
+            "score": 84.15,
             "grade": "B"
         },
         "clusters": [],
@@ -51,11 +51,6 @@
                 "ruleId": "naming.class-file-mismatch",
                 "findings": 1,
                 "weight": 3
-            },
-            {
-                "ruleId": "naming.identifier-quality",
-                "findings": 1,
-                "weight": 0.5
             },
             {
                 "ruleId": "size.file-length",
@@ -112,13 +107,13 @@
             {
                 "pillar": "naming",
                 "applicable": true,
-                "score": 51.39,
+                "score": 51.61,
                 "grade": "F",
-                "findings": 2,
-                "advisory": 1,
+                "findings": 1,
+                "advisory": 0,
                 "warning": 1,
                 "error": 0,
-                "penalty": 3.5
+                "penalty": 3
             },
             {
                 "pillar": "documentation",
@@ -179,13 +174,13 @@
         "topOffenders": [
             {
                 "file": "tests/Fixtures/Source/mixed/alpha.php",
-                "score": 50.58,
+                "score": 50.62,
                 "grade": "F",
-                "findings": 4,
-                "advisory": 2,
+                "findings": 3,
+                "advisory": 1,
                 "warning": 2,
                 "error": 0,
-                "penalty": 8.5,
+                "penalty": 8,
                 "maxLines": 11
             }
         ],
@@ -255,31 +250,6 @@
             "fingerprint": "3043a43c48c8541d",
             "stableIdentity": "20f27d197b4777d9",
             "metadata": {
-                "locationPrecision": "line-only"
-            },
-            "symbol": "Alpha::value()"
-        },
-        {
-            "ruleId": "naming.identifier-quality",
-            "message": "Method name \"value\" is generic and does not communicate clear intent.",
-            "file": "tests/Fixtures/Source/mixed/alpha.php",
-            "line": 19,
-            "severity": "advisory",
-            "pillar": "naming",
-            "secondaryPillars": [],
-            "tier": "v0.1",
-            "confidence": "low",
-            "remediation": "Rename the identifier to describe its domain role or action. If the name is intentional, add it to `rules.naming.identifier-quality.options.ignoredNames` in `.gruff-php.yaml`, or remove the token from `placeholderNames` or `genericTokens` when your project does not treat it as a placeholder.",
-            "fingerprint": "25633f1c266ca38f",
-            "stableIdentity": "f726935116318593",
-            "metadata": {
-                "identifierKind": "method",
-                "identifierName": "value",
-                "variant": "generic",
-                "tokens": [
-                    "value"
-                ],
-                "matchedToken": "value",
                 "locationPrecision": "line-only"
             },
             "symbol": "Alpha::value()"

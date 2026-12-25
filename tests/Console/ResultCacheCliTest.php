@@ -103,6 +103,49 @@ final class ResultCacheCliTest extends CliTestCase
     }
 
     /**
+     * Verify a cached scan notices that the project now has a README and a strict PHPUnit configuration.
+     *
+     * @return void - Asserts the project-level findings before the repair and none of them afterward.
+     */
+    public function testRepairingAProjectFileClearsItsCachedFinding(): void
+    {
+        unlink($this->project . '/README.md');
+        $this->writeProjectFile('tests/OrderTest.php', "<?php\n");
+        $this->writeProjectFile('phpunit.xml', '<phpunit/>');
+        $scan           = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--fail-on', 'none', '--format', 'json'];
+        $projectRuleIds = ['docs.missing-readme', 'test-quality.phpunit-deprecations-not-fatal', 'test-quality.phpunit-strict-flags-missing'];
+        $before         = (new Process($scan, $this->project))->mustRun()->getOutput();
+
+        $this->writeProjectFile('README.md', "Cache fixture.\n");
+        $this->writeProjectFile('phpunit.xml', '<phpunit failOnRisky="true" failOnWarning="true" failOnDeprecation="true" beStrictAboutOutputDuringTests="true" beStrictAboutChangesToGlobalState="true"/>');
+        $after = (new Process($scan, $this->project))->mustRun()->getOutput();
+
+        foreach ($projectRuleIds as $ruleId) {
+            self::assertStringContainsString($ruleId, $before);
+            self::assertStringNotContainsString($ruleId, $after);
+        }
+    }
+
+    /**
+     * Verify a cached child class is judged again after its parent changes in another file.
+     *
+     * @return void - Asserts that the property is reported on the class that opens it, before and after the edit.
+     */
+    public function testEditingAParentClassRefreshesItsCachedChildren(): void
+    {
+        $this->writeProjectFile('composer.json', '{"autoload": {"psr-4": {"Shop\\\\": "src/"}}}');
+        $this->writeProjectFile('src/Model.php', "<?php\nnamespace Shop;\nclass Model {\n    public string \$table = '';\n}\n");
+        $this->writeProjectFile('src/Order.php', "<?php\nnamespace Shop;\nclass Order extends Model {\n    public string \$table = 'orders';\n}\n");
+        $scan = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', 'src/Model.php', 'src/Order.php', '--include-rule', 'modernisation.public-property', '--fail-on', 'none', '--format', 'json'];
+
+        self::assertSame(['src/Model.php'], array_column($this->decodeFindings((new Process($scan, $this->project))->mustRun()), 'file'));
+
+        $this->writeProjectFile('src/Model.php', "<?php\nnamespace Shop;\nclass Model {\n}\n");
+
+        self::assertSame(['src/Order.php'], array_column($this->decodeFindings((new Process($scan, $this->project))->mustRun()), 'file'));
+    }
+
+    /**
      * Verify an unprofiled scan with the explicit rule configuration creates the cache directory.
      *
      * @return void - Asserts successful execution and cache-directory existence with the explicit configuration.

@@ -14,9 +14,9 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 
 /**
- * Checks how analyser source changes affect a scanned file's cache key.
- * Uses a temporary source tree with a fixed tool version to isolate source-dependent invalidation.
- * Covers unchanged sources, edited PHP bytes, added or renamed PHP paths, and an ignored text file.
+ * Checks how changes to the analyser and to project files that rules read affect a scanned file's cache key.
+ * Uses a temporary source tree with a fixed tool version to isolate each kind of invalidation.
+ * Covers unchanged sources, edited PHP bytes, added or renamed PHP paths, project files, and an ignored text file.
  */
 final class AnalysisFingerprintTest extends TestCase
 {
@@ -111,15 +111,45 @@ final class AnalysisFingerprintTest extends TestCase
     }
 
     /**
-     * Compute one scanned file's cache key using the throwaway analyser source tree.
+     * Rules read the README, composer.json and phpunit.xml besides the scanned file, so fixing one must reach the next scan.
+     *
+     * @return void - Asserts that adding or editing any of them moves the key each time.
+     */
+    public function testProjectFilesThatRulesReadMoveTheKey(): void
+    {
+        $keys = [$this->fileKey()];
+        foreach (['composer.json' => '{}', 'phpunit.xml' => '<phpunit/>', 'README.md' => 'Shop'] as $name => $contents) {
+            $this->writeSource($name, $contents);
+            $keys[] = $this->fileKey();
+        }
+        $this->writeSource('phpunit.xml', '<phpunit failOnRisky="true"/>');
+        $keys[] = $this->fileKey();
+
+        self::assertCount(5, array_unique($keys));
+    }
+
+    /**
+     * Cached entries name parent classes by absolute path, so a cache copied to another folder must not be trusted there.
+     *
+     * @return void - Asserts different keys for two empty projects in different folders.
+     */
+    public function testAnotherProjectFolderMovesTheKey(): void
+    {
+        self::assertNotSame($this->fileKey('/projects/shop'), $this->fileKey('/backup/shop'));
+    }
+
+    /**
+     * Compute one scanned file's cache key with the throwaway directory as the analyser.
+     *
+     * @param string|null $projectRoot - Folder of the scanned project; null uses the throwaway directory for that too.
      *
      * @return string - Hex cache key.
      */
-    private function fileKey(): string
+    private function fileKey(?string $projectRoot = null): string
     {
         $registry = RuleRegistry::defaults();
 
-        return AnalysisFingerprint::forRun($registry, AnalysisConfig::fromRegistry($registry), '0.0.0-test', $this->implementationRoot)
+        return AnalysisFingerprint::forRun($registry, AnalysisConfig::fromRegistry($registry), '0.0.0-test', $projectRoot ?? $this->implementationRoot, $this->implementationRoot)
             ->forFile('src/Scanned.php', "<?php\n");
     }
 

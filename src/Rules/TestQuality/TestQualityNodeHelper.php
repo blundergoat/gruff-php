@@ -132,6 +132,11 @@ final class TestQualityNodeHelper
      */
     public static function isTestMethod(Stmt\ClassMethod $classMethod): bool
     {
+        if (!$classMethod->isPublic()) {
+            // PHPUnit runs only public methods, so a private `tester()` is a helper whatever its name.
+            return false;
+        }
+
         if (self::hasAttribute($classMethod, 'Test')) {
             // A Test-named attribute is sufficient for this heuristic regardless of the method or parent name.
             return true;
@@ -240,6 +245,8 @@ final class TestQualityNodeHelper
             'expect',
             'expectexception',
             'expectexceptionmessage',
+            'expectexceptionmessageis',
+            'expectexceptionmessageisorcontains',
             'expectexceptionmessagematches',
             'expectexceptioncode',
             'expectexceptionobject',

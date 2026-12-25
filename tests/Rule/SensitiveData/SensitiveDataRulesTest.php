@@ -24,6 +24,7 @@ use GruffPhp\Engine\Source\SourceDiscovery;
 use GruffPhp\Engine\Source\SourceFile;
 use JsonException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
@@ -172,22 +173,56 @@ final class SensitiveDataRulesTest extends TestCase
     }
 
     /**
-     * Checks fully X-masked AWS key bodies alongside a synthetic key whose body only ends in X.
-     * The fully masked cases are suppressed, while the partly X-filled case remains reportable.
+     * Checks fully X-masked AWS key bodies alongside synthetic keys whose bodies only end in X.
+     * The fully masked cases are suppressed, while the partly X-filled cases remain reportable.
      *
-     * @return void - Asserts only the partly X-filled fixture line is reported.
+     * @return void - Asserts only the partly X-filled fixture lines are reported.
      */
     public function testAwsKeyWhoseWholeBodyIsXIsReadAsMasked(): void
     {
         $masked   = str_repeat('X', 16);
         $source   = "aws_access_key_id = AKIA{$masked}\n"
             . "aws_session_key_id = ASIA{$masked}\n"
-            . 'aws_partly_masked_id = AKIA' . 'IOSFODNN' . str_repeat('X', 8) . "\n";
+            . 'aws_partly_masked_id = AKIA' . 'IOSFODNN' . str_repeat('X', 8) . "\n"
+            . 'aws_mostly_masked_id = AKIA' . 'IOSF' . str_repeat('X', 12) . "\n";
         $unit     = new AnalysisUnit(new SourceFile(__FILE__, 'config.env', SourceFile::TYPE_TEXT), $source, [], [], []);
         $context  = new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry(RuleRegistry::defaults()));
         $findings = (new AwsAccessKeyRule())->analyse($unit, $context);
 
-        self::assertSame([3], array_map(static fn(Finding $finding): ?int => $finding->line, $findings));
+        self::assertSame([3, 4], array_map(static fn(Finding $finding): ?int => $finding->line, $findings));
+    }
+
+    /**
+     * A key is masked only when X fills its whole secret part. One that merely ends in X may be real.
+     *
+     * @param string $prefix - Start of the key, up to its secret part.
+     * @param int    $length - Length of the secret part.
+     *
+     * @return void - Asserts a finding for the real and the partly masked key, and none for the masked one.
+     */
+    #[TestWith(['sk_live_', 24])]
+    #[TestWith(['ghp_', 36])]
+    #[TestWith(['gho_', 36])]
+    #[TestWith(['github_pat_', 82])]
+    #[TestWith(['sk-proj-', 48])]
+    #[TestWith(['sk-ant-', 40])]
+    #[TestWith(['sk-ant-api03-', 95])]
+    #[TestWith(['xoxb-', 24])]
+    #[TestWith(['xoxb-123456789012-', 24])]
+    #[TestWith(['npm_', 36])]
+    #[TestWith(['AIza', 35])]
+    #[TestWith(['glpat-', 20])]
+    #[TestWith(['https://hooks.slack.com/services/T00000000/B00000000/', 24])]
+    #[TestWith(['?sv=2022-11-02&sp=r&sig=', 44])]
+    public function testApiKeyIsMaskedOnlyWhenXFillsItsSecretPart(string $prefix, int $length): void
+    {
+        $secret   = substr(str_repeat('a1B2c3D4e5F6g7H8i9J0', 5), 0, $length);
+        $keys     = [$prefix . $secret, $prefix . substr($secret, 0, -12) . str_repeat('X', 12), $prefix . str_repeat('X', $length)];
+        $unit     = new AnalysisUnit(new SourceFile(__FILE__, 'config.env', SourceFile::TYPE_TEXT), implode("\n", $keys), [], [], []);
+        $context  = new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry(RuleRegistry::defaults()));
+        $findings = (new ApiKeyPatternRule())->analyse($unit, $context);
+
+        self::assertSame([1, 2], array_map(static fn (Finding $finding): ?int => $finding->line, $findings));
     }
 
     /**
@@ -212,6 +247,71 @@ final class SensitiveDataRulesTest extends TestCase
         self::assertNotNull($columns[0]);
         self::assertNotNull($columns[1]);
         self::assertGreaterThan($columns[0], $columns[1]);
+    }
+
+    /**
+     * The header of a PGP key ends in `BLOCK`, unlike the other kinds, and a public key is no secret.
+     *
+     * @return void - Asserts a finding on the line of each private key and none for the public key.
+     */
+    public function testPrivateKeysOfEveryKindAreReported(): void
+    {
+        $kinds    = ['PRIVATE KEY', 'RSA PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PGP PRIVATE KEY BLOCK', 'PGP PUBLIC KEY BLOCK'];
+        $source   = "<?php\n" . implode('', array_map(static fn (string $kind): string => "\$keys[] = '-----BEGIN {$kind}-----';\n", $kinds));
+        $unit     = new AnalysisUnit(new SourceFile(__FILE__, 'src/keys.php', SourceFile::TYPE_TEXT), $source, [], [], []);
+        $context  = new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry(RuleRegistry::defaults()));
+        $findings = (new PrivateKeyRule())->analyse($unit, $context);
+
+        self::assertSame([2, 3, 4, 5, 6], array_map(static fn (Finding $finding): ?int => $finding->line, $findings));
+    }
+
+    /**
+     * Provides text around the markers of a private key, with what FAMILY-CONTRACT.md section 5 says about it.
+     *
+     * @return array<string, array{0: string, 1: int}> - Cases: source, expected number of findings.
+     */
+    public static function privateKeyBodyCases(): array
+    {
+        [$begin, $end] = ['-----BEGIN RSA ' . 'PRIVATE KEY-----', '-----END RSA ' . 'PRIVATE KEY-----'];
+
+        return [
+            'dots in a commented block'      => ["# key: |\n#   {$begin}\n#   ...\n#   {$end}\n", 0],
+            'dots, escaped line breaks'      => ["{\"key\": \"{$begin}\\n........\\n{$end}\"}\n", 0],
+            'asterisks'                      => ["{$begin}\n****************\n{$end}\n", 0],
+            'capital X'                      => ["{$begin}\nXXXXXXXXXXXXXXXX\n{$end}\n", 0],
+            'two dots'                       => ["{$begin}\n..\n{$end}\n", 1],
+            'shortened key'                  => ["{$begin}\nMIIEvQ...\n{$end}\n", 1],
+            'letters of an escape'           => ["{$begin}\n...nrt\n{$end}\n", 1],
+            'key text after the mask'        => ["{$begin}\n...\nMIIEvQIBADANBg\n{$end}\n", 1],
+            'empty body'                     => ["{$begin}\n{$end}\n", 0],
+            'empty body, escaped line break' => ["key: \"{$begin}\\n{$end}\"\n", 0],
+            'empty body, continued line'     => ["b\"{$begin}\\n\\\n    {$end}\"\n", 0],
+            'empty body in a doc comment'    => [" * {$begin}\n *\n * {$end}\n", 0],
+            'placeholder in angle brackets'  => ["/// {$begin}\n/// <Private key data here.>\n/// {$end}\n", 0],
+            'two placeholders'               => ["{$begin}\n<first>\n<second>\n{$end}\n", 1],
+            'key text between tags'          => ["{$begin}\n<key>MIIEvQIBADANBg</key>\n{$end}\n", 1],
+            'key text in angle brackets'     => ["{$begin}\n<" . str_repeat('MIIEvQIB', 8) . ">\n{$end}\n", 1],
+            'empty body, other marker'       => ["{$begin}\n-----END EC " . "PRIVATE KEY-----\n", 1],
+            'no closing marker'              => ["{$begin}\n...\n", 1],
+            'closing marker of another kind' => ["{$begin}\n...\n-----END EC " . "PRIVATE KEY-----\n", 1],
+        ];
+    }
+
+    /**
+     * A mask, a placeholder or nothing between the markers names no credential. Anything else there still might.
+     *
+     * @param string $source        - Text file to scan.
+     * @param int    $findingsCount - Expected number of findings.
+     *
+     * @return void - Asserts the number of private-key findings.
+     */
+    #[DataProvider('privateKeyBodyCases')]
+    public function testPrivateKeyBlocksWithoutKeyAreNotReported(string $source, int $findingsCount): void
+    {
+        $unit    = new AnalysisUnit(new SourceFile(__FILE__, 'config.yml', SourceFile::TYPE_TEXT), $source, [], [], []);
+        $context = new RuleContext(self::PROJECT_ROOT, AnalysisConfig::fromRegistry(RuleRegistry::defaults()));
+
+        self::assertCount($findingsCount, (new PrivateKeyRule())->analyse($unit, $context));
     }
 
     /**

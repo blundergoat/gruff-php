@@ -13,38 +13,73 @@ use Symfony\Component\Process\Process;
 /**
  * Covers temporary snapshots of committed Git trees for branch-review analysis.
  * Checks requested-path selection, dotted absolute paths and snapshots without files for absent paths.
- * Checks invalid-ref cleanup and unsafe-ref rejection.
+ * Checks cleanup after a failure, removal of links, and unsafe-ref rejection.
  */
 final class GitArchiveSnapshotTest extends TestCase
 {
     /**
-     * @param string $function - Disabled function needed to run Git.
+     * Each case runs in its own process with its own temporary folder, so it cannot see or delete the snapshots of other runs.
+     *
+     * @param string $function - Disabled function needed to run Git, or an empty string for none.
+     * @param string $ref      - Git ref to take the snapshot from.
+     * @param string $reason   - Text the error must contain.
      *
      * @return void - Checks the comparison diagnostic and cleanup of temporary snapshot files.
      */
-    #[TestWith(['proc_close'])]
-    #[TestWith(['stream_select'])]
-    #[TestWith(['stream_set_blocking'])]
-    public function testRestrictedPhpLeavesNoSnapshot(string $function): void
+    #[TestWith(['proc_close', 'HEAD', 'proc_close'])]
+    #[TestWith(['stream_select', 'HEAD', 'stream_select'])]
+    #[TestWith(['stream_set_blocking', 'HEAD', 'stream_set_blocking'])]
+    #[TestWith(['', 'does-not-exist', 'does-not-exist'])]
+    public function testFailedCreateLeavesNoSnapshot(string $function, string $ref, string $reason): void
     {
+        $this->skipWhenGitIsUnavailable();
+        $repo          = $this->repoWithBaseFiles();
         $temporaryRoot = $this->tempDir('gruff-snapshot-');
         try {
             $probe = <<<'PHP'
                 require 'vendor/autoload.php';
                 try {
-                    (new GruffPhp\Results\Review\GitArchiveSnapshot())->create(getcwd(), 'HEAD', ['src/Cli/Application.php']);
+                    (new GruffPhp\Results\Review\GitArchiveSnapshot())->create($argv[1], $argv[2], ['src/Target.php']);
                 } catch (GruffPhp\Results\Diff\DiffException $exception) {
                     echo $exception->getMessage();
                 }
                 PHP;
             $process = new Process([
-                PHP_BINARY, '-d', 'disable_functions=' . $function, '-d', 'sys_temp_dir=' . $temporaryRoot, '-r', $probe,
+                PHP_BINARY, '-d', 'disable_functions=' . $function, '-d', 'sys_temp_dir=' . $temporaryRoot, '-r', $probe, $repo, $ref,
             ], dirname(__DIR__, 2));
             $process->mustRun();
-            self::assertStringContainsString($function, $process->getOutput());
+            self::assertStringContainsString($reason, $process->getOutput());
             self::assertSame(['.', '..'], scandir($temporaryRoot));
         } finally {
             $this->removeDir($temporaryRoot);
+            $this->removeDir($repo);
+        }
+    }
+
+    /**
+     * A commit can hold a link to a folder. Removing its snapshot must delete the link and keep the files it leads to.
+     *
+     * @return void - Asserts the snapshot is gone and the file outside it remains.
+     */
+    public function testRemoveDeletesLinkedFolderButKeepsItsFiles(): void
+    {
+        if (DIRECTORY_SEPARATOR !== '/') {
+            self::markTestSkipped('The fixture uses POSIX links.');
+        }
+        $snapshotRoot = $this->tempDir('gruff-snapshot-');
+        $outside      = $this->tempDir('gruff-snapshot-outside-');
+        try {
+            self::assertNotFalse(file_put_contents($outside . '/kept.php', '<?php'));
+            self::assertTrue(mkdir($snapshotRoot . '/src'));
+            self::assertTrue(symlink($outside, $snapshotRoot . '/src/linked'));
+
+            (new GitArchiveSnapshot())->remove($snapshotRoot);
+
+            self::assertDirectoryDoesNotExist($snapshotRoot);
+            self::assertFileExists($outside . '/kept.php');
+        } finally {
+            $this->removeDir($snapshotRoot);
+            $this->removeDir($outside);
         }
     }
 
@@ -124,36 +159,6 @@ final class GitArchiveSnapshotTest extends TestCase
                 $gitArchiveSnapshot->remove($snapshotRoot);
             }
 
-            $this->removeDir($repo);
-        }
-    }
-
-    /**
-     * Verify an invalid base ref leaves no new review snapshot directories.
-     *
-     * @return void - Asserts DiffException names the invalid ref and no new review directories remain.
-     */
-    public function testCreateRemovesTemporarySnapshotWhenBaseRefFails(): void
-    {
-        $this->skipWhenGitIsUnavailable();
-        $repo   = $this->repoWithBaseFiles();
-        $before = $this->reviewTempDirs();
-
-        try {
-            self::expectException(DiffException::class);
-            self::expectExceptionMessageMatches('/does-not-exist/');
-            try {
-                (new GitArchiveSnapshot())->create($repo, 'does-not-exist', ['src/Target.php']);
-            } finally {
-                $created = array_values(array_diff($this->reviewTempDirs(), $before));
-
-                foreach ($created as $path) {
-                    $this->removeDir($path);
-                }
-
-                self::assertSame([], $created);
-            }
-        } finally {
             $this->removeDir($repo);
         }
     }
@@ -246,20 +251,6 @@ final class GitArchiveSnapshotTest extends TestCase
         sort($files, SORT_STRING);
 
         return $files;
-    }
-
-    /**
-     * List directories whose names start with gruff-review- under the system temporary directory.
-     *
-     * @return list<string> - absolute paths to matching gruff-review-* temp dirs, sorted ascending; empty when none exist
-     */
-    private function reviewTempDirs(): array
-    {
-        $paths = glob(sys_get_temp_dir() . '/gruff-review-*', GLOB_ONLYDIR);
-        self::assertIsArray($paths);
-        sort($paths, SORT_STRING);
-
-        return $paths;
     }
 
     /**

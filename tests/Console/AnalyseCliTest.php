@@ -227,7 +227,7 @@ final class AnalyseCliTest extends CliTestCase
     /**
      * Verify analyse command outputs JSON report.
      *
-     * @return void - Asserts golden output, the analysis-v3 schema, four findings, and a warning-severity file-length finding.
+     * @return void - Asserts golden output, the analysis-v3 schema, three findings, and a warning-severity file-length finding.
      * @throws JsonException - If decoding the command's stdout as JSON fails.
      */
     public function testAnalyseCommandOutputsJsonReport(): void
@@ -263,7 +263,7 @@ final class AnalyseCliTest extends CliTestCase
         self::assertSame(1, $summary['discoveredFiles'] ?? null);
         self::assertSame(0, $summary['exitCode'] ?? null);
         self::assertIsArray($findings);
-        self::assertCount(4, $findings);
+        self::assertCount(3, $findings);
 
         $sizeFinding = null;
         foreach ($findings as $finding) {

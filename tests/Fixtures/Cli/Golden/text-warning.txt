@@ -1,6 +1,6 @@
 gruff-php 0.5.2 analyse
-Composite: B (84.13 / 100)
-Findings: 4 total · 0 error · 2 warning · 2 advisory
+Composite: B (84.15 / 100)
+Findings: 3 total · 0 error · 2 warning · 1 advisory
 Format: text
 Fail threshold: error
 
@@ -18,7 +18,7 @@ Score
     size: F (51.22) findings=1
     complexity: A (100.00) findings=0
     dead-code: A (100.00) findings=0
-    naming: F (51.39) findings=2
+    naming: F (51.61) findings=1
     documentation: F (54.55) findings=1
     modernisation: A (100.00) findings=0
     security: A (100.00) findings=0
@@ -29,7 +29,6 @@ Findings
 - [warning] tests/Fixtures/Source/mixed/alpha.php:1 size.file-length - File has 11 substantive lines, above the warning threshold of 3.
 - [warning] tests/Fixtures/Source/mixed/alpha.php:12 naming.class-file-mismatch - Class Alpha does not match file name alpha.php.
 - [advisory] tests/Fixtures/Source/mixed/alpha.php:19 docs.return-comment - Alpha::value() has a bare @return tag; describe what the returned value represents, not just its type.
-- [advisory] tests/Fixtures/Source/mixed/alpha.php:19 naming.identifier-quality - Method name "value" is generic and does not communicate clear intent.
 
 Summary
   Exit code: 0

@@ -161,7 +161,8 @@ final class WasteRulesTest extends TestCase
     {
         $findings = $this->analyseRule('commented-out-code-precision.php', CommentedOutCodeRule::ID);
 
-        self::assertSame([31, 32, 37, 39, 41, 43, 45, 47, 49, 50, 52], array_map(static fn($finding): ?int => $finding->line, $findings));
+        // Lines 50 and 51 form one disabled block, which is reported on its first line.
+        self::assertSame([31, 33, 38, 40, 42, 44, 46, 48, 50, 53], array_map(static fn($finding): ?int => $finding->line, $findings));
     }
 
     /**

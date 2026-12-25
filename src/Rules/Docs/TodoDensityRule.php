@@ -30,6 +30,11 @@ final readonly class TodoDensityRule implements RuleInterface
     public const ID = 'docs.todo-density';
 
     /**
+     * Matches one marker. `XXX` counts only in capitals and on its own, because `xxx.xxx.xxx.xxx` stands for an IP address.
+     */
+    private const MARKER = '/\b(?:(?i:TODO|FIXME|HACK)|(?<![.-])XXX(?![.-]))\b/';
+
+    /**
      * Describes the TODO-density rule for the registry and reports.
      *
      * @return RuleDefinition - Rule metadata and thresholds (default 10 markers per file).
@@ -59,7 +64,7 @@ final readonly class TodoDensityRule implements RuleInterface
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
         // A source-level precheck avoids scanning comment tokens when no deferred-work marker can contribute to the threshold.
-        if (preg_match('/\b(?:TODO|FIXME|HACK|XXX)\b/i', $analysisUnit->source) !== 1) {
+        if (preg_match(self::MARKER, $analysisUnit->source) !== 1) {
             return [];
         }
 
@@ -77,7 +82,7 @@ final readonly class TodoDensityRule implements RuleInterface
             }
 
             // Repeated markers in one comment each contribute to the file-level threshold.
-            $matches = preg_match_all('/\b(TODO|FIXME|HACK|XXX)\b/i', $token->text);
+            $matches = preg_match_all(self::MARKER, $token->text);
 
             if ($matches === 0 || $matches === false) {
                 continue;

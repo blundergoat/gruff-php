@@ -40,6 +40,11 @@ final class PhpUnitStrictFlagsMissingRule implements RuleInterface
     ];
 
     /**
+     * Flag that PHPUnit turns on when the configuration leaves it out.
+     */
+    private const ON_BY_DEFAULT = 'beStrictAboutTestsThatDoNotTestAnything';
+
+    /**
      * Config discovery collaborator cached for repeated project scans.
      */
     private readonly PhpUnitConfigDiscovery $discovery;
@@ -150,7 +155,10 @@ final class PhpUnitStrictFlagsMissingRule implements RuleInterface
 
         foreach (self::STRICT_FLAGS as $flag) {
             $flagValue = $attributes !== null ? $attributes->{$flag} : null;
-            // A flag that is absent, empty, or "false" is not enforced.
+            if ($flagValue === null && $flag === self::ON_BY_DEFAULT) {
+                continue;
+            }
+            // Any other flag that is absent, empty, or "false" is not enforced.
             if ($flagValue === null || $flagValue->__toString() === '' || strtolower($flagValue->__toString()) === 'false') {
                 $missing[] = $flag;
             }

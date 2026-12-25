@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Review;
 
 use JsonException;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
 
 /**
  * Covers rule metadata, display filters, SARIF output, and finding paths through the CLI.
  * Exercises branch-review changes, including line shifts and added or deleted files.
+ * Checks that summary and a branch review release each file after its rules have run.
  * Checks changed-only discovery and the diagnostic returned outside a Git repository.
  */
 final class AgentWorkflowCliTest extends TestCase
@@ -448,6 +451,204 @@ final class AgentWorkflowCliTest extends TestCase
             self::assertNotNull($review['deltaScore'] ?? null);
         } finally {
             $this->removeDir($repo);
+        }
+    }
+
+    /**
+     * Verify that summary and a branch review do not keep every parsed file in memory. A large project would then end without a report.
+     * The files below need well over 64 MB together and only a few MB each. Without ini_get(), Gruff cannot see that limit and leaves it alone.
+     *
+     * @param string $command - Command and options, separated by spaces.
+     *
+     * @return void - Asserts a complete report about all files.
+     * @throws JsonException - If the command's stdout is invalid JSON.
+     */
+    #[TestWith(['summary .'])]
+    #[TestWith(['analyse . --diff-vs=HEAD --no-baseline --fail-on=none'])]
+    public function testProjectLargerThanTheMemoryLimitGetsAReport(string $command): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $repo = $this->tempDir();
+
+        try {
+            foreach (range(1, 16) as $number) {
+                self::assertNotFalse(file_put_contents($repo . '/table' . $number . '.php', "<?php\n\nreturn [\n" . str_repeat('    ' . implode(', ', range(100, 119)) . ",\n", 300) . "];\n"));
+            }
+            $this->runGit($repo, 'init');
+            $this->runGit($repo, 'config', 'user.email', 'test@example.com');
+            $this->runGit($repo, 'config', 'user.name', 'Gruff Test');
+            $this->runGit($repo, 'add', '.');
+            $this->runGit($repo, 'commit', '-m', 'base');
+
+            $process = new Process([PHP_BINARY, '-d', 'memory_limit=64M', '-d', 'disable_functions=ini_get', self::PROJECT_ROOT . '/bin/gruff-php', ...explode(' ', $command), '--no-config', '--format=json'], $repo);
+            $process->run();
+
+            self::assertSame(0, $process->getExitCode(), $process->getOutput() . $process->getErrorOutput());
+            self::assertSame(16, $this->intValue($this->arrayValue($this->decodeJson($process), 'summary'), 'analysedFiles'));
+        } finally {
+            $this->removeDir($repo);
+        }
+    }
+
+    /**
+     * Verify that a branch which only adds comments fixes nothing.
+     * The older copy of the project has no vendor folder, and with `--changed-only` it holds little more than the changed files.
+     * Rules that also read the parent class or phpunit.xml must still answer the same for both sides.
+     *
+     * @return void - Asserts no introduced or removed finding and an unchanged score.
+     * @throws JsonException - If the command's stdout is invalid JSON.
+     */
+    public function testBranchReviewOfAnAddedCommentReportsNoRepairs(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $repo  = $this->tempDir();
+        $files = [
+            '.gitignore'                     => "/vendor/\n",
+            'README.md'                      => "# Shop\n",
+            'composer.json'                  => '{"autoload": {"psr-4": {"App\\\\": "src/"}}}',
+            'phpunit.xml'                    => '<phpunit backupGlobals="true"/>',
+            'tests/OrderTest.php'            => "<?php\n\nclass OrderTest extends \\PHPUnit\\Framework\\TestCase\n{\n    public function testHost(): void { \$_SERVER['HTTP_HOST'] = 'shop'; self::assertSame('shop', host()); }\n}\n",
+            'src/Order.php'                  => "<?php\n\nnamespace App;\n\nclass Order extends \\Base\\Table\n{\n    public string \$name = 'orders';\n}\n",
+            'vendor/base/src/Table.php'      => "<?php\n\nnamespace Base;\n\nclass Table\n{\n    public string \$name = '';\n}\n",
+            'vendor/composer/installed.json' => '{"packages": [{"install-path": "../base", "autoload": {"psr-4": {"Base\\\\": "src/"}}}]}',
+        ];
+
+        try {
+            foreach ($files as $name => $contents) {
+                self::assertTrue(is_dir(dirname($repo . '/' . $name)) || mkdir(dirname($repo . '/' . $name), 0777, true));
+                self::assertNotFalse(file_put_contents($repo . '/' . $name, $contents));
+            }
+            $this->runGit($repo, 'init');
+            $this->runGit($repo, 'config', 'user.email', 'test@example.com');
+            $this->runGit($repo, 'config', 'user.name', 'Gruff Test');
+            $this->runGit($repo, 'add', '.');
+            $this->runGit($repo, 'commit', '-m', 'base');
+            foreach (['src/Order.php', 'tests/OrderTest.php'] as $changedFile) {
+                self::assertNotFalse(file_put_contents($repo . '/' . $changedFile, "// Orders of one shop.\n", FILE_APPEND));
+            }
+
+            $command = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', '--format=json', '--fail-on=none', '--no-config', '--no-baseline', '--diff-vs=HEAD', '--changed-only'];
+            $process = new Process($command, $repo);
+            $process->run();
+
+            self::assertSame(0, $process->getExitCode(), $process->getOutput() . $process->getErrorOutput());
+            $review = $this->phpTopLevelExtension($this->decodeJson($process), 'review');
+            $counts = $this->arrayValue($review, 'counts');
+
+            self::assertSame([0, 0], [$this->intValue($counts, 'introduced'), $this->intValue($counts, 'removed')]);
+            self::assertGreaterThan(0, $this->intValue($counts, 'unchanged'));
+            self::assertEquals(0, $review['deltaScore'] ?? null);
+        } finally {
+            $this->removeDir($repo);
+        }
+    }
+
+    /**
+     * Verify that the older side of a review sees parent classes and the README as they were, although only one other file is scanned.
+     *
+     * @param array<string, string|null> $edits - New contents by file name; null deletes the file.
+     * @param string $ruleId - Rule that reads the edited files.
+     * @param list<int> $expectedCounts - Introduced, removed and unchanged findings.
+     *
+     * @return void - Asserts the review's counts.
+     * @throws JsonException - If the command's stdout is invalid JSON.
+     */
+    #[DataProvider('editsOutsideTheScannedFile')]
+    public function testBranchReviewComparesWithTheOlderParentAndReadme(array $edits, string $ruleId, array $expectedCounts): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $repo  = $this->tempDir();
+        $files = [
+            'README.md'     => "# Shop\n",
+            'composer.json' => '{"autoload": {"psr-4": {"App\\\\": "src/"}}}',
+            'src/Order.php' => "<?php\n\nnamespace App;\n\nclass Order extends Table\n{\n    public string \$name = 'orders';\n    public string \$label = 'Orders';\n}\n",
+            'src/Table.php' => self::tableClass("public string \$name = '';"),
+            ...array_fill_keys(array_keys(self::manyFiles('')), "First version.\n"),
+        ];
+
+        try {
+            $this->writeFiles($repo, $files);
+            $this->runGit($repo, 'init');
+            $this->runGit($repo, 'config', 'user.email', 'test@example.com');
+            $this->runGit($repo, 'config', 'user.name', 'Gruff Test');
+            $this->runGit($repo, 'add', '.');
+            $this->runGit($repo, 'commit', '-m', 'base');
+            $this->writeFiles($repo, $edits);
+
+            $command = [PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'analyse', 'src/Order.php', '--format=json', '--fail-on=none', '--no-config', '--no-baseline', '--no-cache', '--diff-vs=HEAD', '--include-rule=' . $ruleId];
+            $process = new Process($command, $repo);
+            $process->run();
+
+            self::assertSame(0, $process->getExitCode(), $process->getOutput() . $process->getErrorOutput());
+            $counts = $this->arrayValue($this->phpTopLevelExtension($this->decodeJson($process), 'review'), 'counts');
+
+            self::assertSame($expectedCounts, [$this->intValue($counts, 'introduced'), $this->intValue($counts, 'removed'), $this->intValue($counts, 'unchanged')]);
+        } finally {
+            $this->removeDir($repo);
+        }
+    }
+
+    /**
+     * Lists edits that change the answer for `src/Order.php` without touching it.
+     *
+     * The class has two public properties. At the base commit its parent declares only the first, so only the second is a finding.
+     *
+     * @return iterable<string, array{array<string, string|null>, string, list<int>}> - Edits, rule and expected counts by case name.
+     */
+    public static function editsOutsideTheScannedFile(): iterable
+    {
+        $parentLosesBoth = ['src/Table.php' => self::tableClass("protected string \$other = '';")];
+
+        yield 'the parent loses the property' => [$parentLosesBoth, 'modernisation.public-property', [1, 0, 1]];
+        yield 'the parent gets the other property' => [['src/Table.php' => self::tableClass("public string \$name = '', \$label = '';")], 'modernisation.public-property', [0, 1, 0]];
+        // Too many changed files to name one by one, so the older side is the whole project.
+        yield 'many other files change too' => [[...$parentLosesBoth, ...self::manyFiles("Second version.\n")], 'modernisation.public-property', [1, 0, 1]];
+        yield 'the README is renamed' => [['README.md' => null, 'README.rst' => "Shop\n"], 'docs.missing-readme', [0, 0, 0]];
+        yield 'the README is deleted' => [['README.md' => null], 'docs.missing-readme', [1, 0, 0]];
+    }
+
+    /**
+     * Writes the parent class of the review fixture.
+     *
+     * @param string $property - Property declaration for its body.
+     *
+     * @return string - PHP source of `App\Table`.
+     */
+    private static function tableClass(string $property): string
+    {
+        return "<?php\n\nnamespace App;\n\nclass Table\n{\n    " . $property . "\n}\n";
+    }
+
+    /**
+     * Lists more notes than a review names one by one.
+     *
+     * @param string $contents - Text of every note.
+     *
+     * @return array<string, string> - Contents by file name.
+     */
+    private static function manyFiles(string $contents): array
+    {
+        return array_fill_keys(array_map(static fn (int $number): string => 'notes/' . $number . '.txt', range(1, 101)), $contents);
+    }
+
+    /**
+     * Writes or deletes files below a folder.
+     *
+     * @param string $root - Folder that holds them.
+     * @param array<string, string|null> $files - Contents by file name; null deletes the file.
+     *
+     * @return void - Fails the test when a file cannot be written or deleted.
+     */
+    private function writeFiles(string $root, array $files): void
+    {
+        foreach ($files as $name => $contents) {
+            $path = $root . '/' . $name;
+            if ($contents === null) {
+                self::assertTrue(unlink($path));
+                continue;
+            }
+            self::assertTrue(is_dir(dirname($path)) || mkdir(dirname($path), 0777, true));
+            self::assertNotFalse(file_put_contents($path, $contents));
         }
     }
 

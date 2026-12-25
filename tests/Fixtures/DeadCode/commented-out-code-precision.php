@@ -29,6 +29,7 @@ class CommentedOutCodePrecisionFixture
     public function disabledCode(object $service, mixed $input): void
     {
         // $result = $service->process($input);
+        $service->prepare($input);
         //     $canAccess = true; // Admins can view all profiles
     }
 

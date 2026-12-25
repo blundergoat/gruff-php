@@ -11,7 +11,7 @@ use Throwable;
 /**
  * Stores findings per file to speed up repeated analysis and hook runs.
  *
- * An unreadable, malformed, or missing entry prompts a fresh scan of that file.
+ * An unreadable, malformed, or missing entry prompts a fresh scan of that file, and so does a changed parent class.
  * Only redacted findings are stored. After the scan, eviction keeps the cache within its entry cap.
  */
 final readonly class ResultCache
@@ -83,16 +83,22 @@ final readonly class ResultCache
             return null;
         }
 
-        // The payload is not a list at all, so it cannot be a findings array; treat it as a miss.
-        if (!is_array($decoded)) {
-            // The payload decoded to a non-array, so it is not a findings list; discard it as a miss.
+        // Without both parts the payload is not an entry of this version; treat it as a miss.
+        if (!is_array($decoded) || !is_array($decoded['findings'] ?? null) || !is_array($decoded['parentFiles'] ?? null)) {
             return null;
+        }
+
+        // Findings can rest on a parent class in another file. Editing, adding or deleting that file makes them stale.
+        foreach ($decoded['parentFiles'] as $parentPath => $digest) {
+            if (self::fileDigest((string)$parentPath) !== $digest) {
+                return null;
+            }
         }
 
         $findings = [];
 
         // Rebuild every cached finding so the current report never gets a partial file result.
-        foreach ($decoded as $entry) {
+        foreach ($decoded['findings'] as $entry) {
             // One malformed row invalidates the whole entry - a partial rebuild could silently drop findings.
             if (!is_array($entry)) {
 
@@ -112,6 +118,18 @@ final readonly class ResultCache
     }
 
     /**
+     * Identifies the current contents of a file that cached findings can rest on.
+     *
+     * @param string $path - Absolute path.
+     *
+     * @return string|null - Hex digest; null when there is no readable file, so a later file at that path counts as a change.
+     */
+    public static function fileDigest(string $path): ?string
+    {
+        return is_file($path) && is_readable($path) ? hash_file('sha256', $path) ?: null : null;
+    }
+
+    /**
      * Reports whether the discovered working set fits within the default entry cap.
      * Callers skip caching oversized runs to avoid retaining only part of that working set.
      *
@@ -128,12 +146,13 @@ final readonly class ResultCache
      * Stores a file's findings under its key; cache failures leave the analysis result unchanged.
      * Eviction waits for finalizeRun() so per-file writes do not scan the cache directory.
      *
-     * @param string        $key      - Cache key for a file's per-unit findings.
-     * @param list<Finding> $findings - Findings produced for the file.
+     * @param string                     $key         - Cache key for a file's per-unit findings.
+     * @param list<Finding>              $findings    - Findings produced for the file.
+     * @param array<string, string|null> $parentFiles - Digests from fileDigest() of the other files these findings rest on, by path.
      *
      * @return void - Cache failures are not returned to the caller.
      */
-    public function put(string $key, array $findings): void
+    public function put(string $key, array $findings, array $parentFiles = []): void
     {
 
         // If the cache directory cannot be created, keep the scan usable without saved results.
@@ -148,7 +167,10 @@ final readonly class ResultCache
             return;
         }
 
-        $payload = array_map(static fn (Finding $finding): array => $finding->toArray(), $findings);
+        $payload = [
+            'parentFiles' => $parentFiles,
+            'findings'    => array_map(static fn (Finding $finding): array => $finding->toArray(), $findings),
+        ];
 
         try {
             $json = json_encode($payload, JSON_THROW_ON_ERROR);

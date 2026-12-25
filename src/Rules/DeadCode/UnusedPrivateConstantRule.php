@@ -303,6 +303,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
 
     /**
      * Collects own-class constant names read in scope, by fetch or `constant()` lookup, and whether a dynamic name blocks precise findings.
+     * A template loaded with `include` or `require` runs in the same scope, so it can read any of them too.
      *
      * @param Class_|Trait_|Enum_ $classLike         - Declaration whose constant fetches are checked.
      * @param string|null         $ownClassName      - Name for explicit own-class fetches, or null for an anonymous class.
@@ -315,6 +316,11 @@ final class UnusedPrivateConstantRule implements RuleInterface
         $referencedNames     = [];
         $hasDynamicReference = false;
         foreach ($this->ownScopeLookups($classLike->stmts) as $node) {
+            // The `_once` forms load classes and functions, not templates.
+            if ($node instanceof Expr\Include_) {
+                $hasDynamicReference = $hasDynamicReference || in_array($node->type, [Expr\Include_::TYPE_INCLUDE, Expr\Include_::TYPE_REQUIRE], true);
+                continue;
+            }
             if ($node instanceof Expr\FuncCall) {
                 // A computed lookup blocks local warnings, but other calls can still prove a read in an imported trait.
                 if (!$this->recordConstantCall($node, $ownClassName, $referencedNames)) {
@@ -342,12 +348,12 @@ final class UnusedPrivateConstantRule implements RuleInterface
     }
 
     /**
-     * Collects the constant fetches and function calls that run in a declaration's own scope.
+     * Collects the constant fetches, function calls and file includes that run in a declaration's own scope.
      * A nested class has its own `self`, and PHP does not let it read the private constants of the class around it, so its body is skipped.
      *
      * @param array<mixed> $nodes - Sibling nodes or scalar fields from the parser.
      *
-     * @return list<Expr\ClassConstFetch|Expr\FuncCall> - Lookups in source order, including those in closures and arrow functions.
+     * @return list<Expr\ClassConstFetch|Expr\FuncCall|Expr\Include_> - Lookups in source order, including those in closures and arrow functions.
      */
     private function ownScopeLookups(array $nodes): array
     {
@@ -363,7 +369,7 @@ final class UnusedPrivateConstantRule implements RuleInterface
                 continue;
             }
             // A lookup can sit inside another, such as a fetch passed as a call's argument, so keep descending after recording it.
-            if ($node instanceof Expr\ClassConstFetch || $node instanceof Expr\FuncCall) {
+            if ($node instanceof Expr\ClassConstFetch || $node instanceof Expr\FuncCall || $node instanceof Expr\Include_) {
                 $lookups[] = $node;
             }
 

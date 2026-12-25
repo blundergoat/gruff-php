@@ -38,8 +38,8 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --top=3
 
 ```text
 gruff-php 0.8.0 summary
-Composite: B (89.36 / 100)
-Findings: 16 total · 0 error · 5 warning · 11 advisory
+Composite: B (89.51 / 100)
+Findings: 11 total · 0 error · 5 warning · 6 advisory
 
 Paths     tests/Fixtures/Source/mixed
 Config    (none)
@@ -48,20 +48,20 @@ Scope     full-project
 Score note Each pillar scores on the density of its weighted findings per evaluated file, on a curve from 50 to 100, so a larger project is not penalised for its size; correlated size and complexity findings on one symbol share a single weight; the composite is the average of applicable pillar scores. Mutation is omitted when no Infection report is supplied.
 
 Pillars
-  documentation  F  52.70 findings=10    advisory=10    warning=0     error=0
-  naming         F  51.56 findings=6     advisory=1     warning=5     error=0
+  documentation  F  54.00 findings=6     advisory=6     warning=0     error=0
+  naming         F  51.61 findings=5     advisory=0     warning=5     error=0
   size           A 100.00 findings=0     advisory=0     warning=0     error=0
   ...
 
 Top 3 rules by finding count
       5  naming.class-file-mismatch      naming  a=0 w=5 e=0
       4  docs.missing-class-phpdoc       documentation  a=4 w=0 e=0
-      4  docs.missing-file-phpdoc        documentation  a=4 w=0 e=0
+      1  docs.missing-constant-phpdoc    documentation  a=1 w=0 e=0
 
 Top 3 file offenders
-  F   50.89  tests/Fixtures/Source/mixed/nested/beta.php    findings=4    a=3 w=1 e=0
-  F   51.03  tests/Fixtures/Source/mixed/build/ignored.php  findings=3    a=2 w=1 e=0
-  F   51.03  tests/Fixtures/Source/mixed/cache/ignored.php  findings=3    a=2 w=1 e=0
+  F   51.03  tests/Fixtures/Source/mixed/nested/beta.php    findings=3    a=2 w=1 e=0
+  F   51.22  tests/Fixtures/Source/mixed/alpha.php          findings=2    a=1 w=1 e=0
+  F   51.22  tests/Fixtures/Source/mixed/build/ignored.php  findings=2    a=1 w=1 e=0
 
 Baseline  After review, `gruff-php analyse --generate-baseline` records current findings as known debt.
           Use `gruff-php analyse --no-baseline` to audit without a baseline.
@@ -103,11 +103,11 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --format=json 
     "parseErrors": 0,
     "diagnostics": 0,
     "exitCode": 0,
-    "findings": { "advisory": 11, "warning": 5, "error": 0, "total": 16 },
-    "findingsByPillar": { "documentation": 10, "naming": 6 }
+    "findings": { "advisory": 6, "warning": 5, "error": 0, "total": 11 },
+    "findingsByPillar": { "documentation": 6, "naming": 5 }
   },
   "score": {
-    "composite": { "score": 89.36, "grade": "B" },
+    "composite": { "score": 89.51, "grade": "B" },
     "clusters": [],
     "ruleAttribution": [
       { "ruleId": "docs.missing-class-phpdoc", "findings": 4, "weight": 4 },
@@ -120,7 +120,7 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --format=json 
       ...
     ],
     "topOffenders": [
-      { "file": "tests/Fixtures/Source/mixed/nested/beta.php", "score": 50.89, "grade": "F", "findings": 4, "advisory": 3, "warning": 1, "error": 0, "penalty": 5.5 },
+      { "file": "tests/Fixtures/Source/mixed/nested/beta.php", "score": 51.03, "grade": "F", "findings": 3, "advisory": 2, "warning": 1, "error": 0, "penalty": 4.75 },
       ...
     ],
     "complexityDistribution": { "1-5": 0, "6-10": 0, "11-15": 0, "16-20": 0, "21+": 0 },

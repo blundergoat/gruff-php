@@ -6,6 +6,7 @@ namespace GruffPhp\Rules\Naming;
 
 use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Contracts\RuleDefinition;
+use GruffPhp\Rules\Shared\ParentDeclarations;
 
 /**
  * Carries the shared inputs the identifier-quality rules need to evaluate and emit a finding - the rule
@@ -27,6 +28,7 @@ final readonly class IdentifierFindingContext
      * @param list<string>        $genericTokens - Lowercase generic tokens to flag.
      * @param list<string>        $ignoredNames - Lowercase names ignored by this rule.
      * @param list<string>        $acceptedAbbreviations - Lowercase accepted project abbreviations.
+     * @param ParentDeclarations  $parents - Finds parameter names that a parent or interface decides.
      */
     public function __construct(
         public RuleDefinition $definition,
@@ -36,6 +38,7 @@ final readonly class IdentifierFindingContext
         public array $genericTokens,
         public array $ignoredNames,
         public array $acceptedAbbreviations,
+        public ParentDeclarations $parents,
     ) {
     }
 }

@@ -438,7 +438,7 @@ rules:
 
 ## Result cache
 
-A run with no project rule active reuses unchanged files' findings across runs from a content-addressed, gitignored `.gruff-cache/`. The cache is automatic and correctness-safe: it keys on file bytes + the resolved rule settings + the gruff version, so any change is a fresh analysis, and a cold cache or `--no-cache` is byte-identical to a cached run. A project rule observes every unit in the run, so enabling one bypasses the cache; no bundled rule implements `ProjectRuleInterface` today, so the default rule set is cache-eligible. Pass `--no-cache` to force a fresh analysis of every file. Add `.gruff-cache/` to `.gitignore` (gruff already ignores it during discovery).
+A run with no project rule active reuses unchanged files' findings across runs from a content-addressed, gitignored `.gruff-cache/`. The cache is automatic and correctness-safe: it keys on file bytes + the resolved rule settings + the gruff version + the project files that rules read (README names, `composer.json` and the PHPUnit config), so any change is a fresh analysis, and a cold cache or `--no-cache` is byte-identical to a cached run. An entry that relied on a parent class in another file also records that file's digest, so editing the parent refreshes its children. A project rule observes every unit in the run, so enabling one bypasses the cache; no bundled rule implements `ProjectRuleInterface` today, so the default rule set is cache-eligible. Pass `--no-cache` to force a fresh analysis of every file. Add `.gruff-cache/` to `.gitignore` (gruff already ignores it during discovery).
 
 ## Current Gaps to Avoid Assuming
 

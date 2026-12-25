@@ -68,6 +68,29 @@ final class AnalysisUnit
     }
 
     /**
+     * Lists the statements that count toward the file itself, such as its classes, functions and imports.
+     *
+     * @return list<Stmt> - Statements hoisted out of any namespace wrapper, in source order; empty when nothing was parsed.
+     */
+    public function topLevelStatements(): array
+    {
+        $effective = [];
+
+        foreach ($this->statements as $statement) {
+            if ($statement instanceof Stmt\Namespace_) {
+                foreach ($statement->stmts as $inner) {
+                    $effective[] = $inner;
+                }
+                continue;
+            }
+
+            $effective[] = $statement;
+        }
+
+        return $effective;
+    }
+
+    /**
      * Counts the source lines, used by size rules and reporting to describe how big the file is.
      *
      * @return int - Newline-delimited segment count, including a trailing empty segment; zero for empty source.

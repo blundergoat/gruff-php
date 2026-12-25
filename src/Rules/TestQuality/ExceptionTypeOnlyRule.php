@@ -37,6 +37,8 @@ final readonly class ExceptionTypeOnlyRule implements RuleInterface
      */
     private const SUPPLEMENTARY_METHODS = [
         'expectexceptionmessage',
+        'expectexceptionmessageis',
+        'expectexceptionmessageisorcontains',
         'expectexceptionmessagematches',
         'expectexceptioncode',
         'expectexceptionobject',

@@ -21,7 +21,8 @@ use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 
 /**
- * Flags reflection that reads or writes state, invokes members, opens members with setAccessible(true), or bypasses constructors in tests.
+ * Flags reflection that reads or writes state, invokes members or opens members with setAccessible(true) in tests.
+ * Creating an object without its constructor reaches no hidden detail, so `newInstanceWithoutConstructor()` alone is not reported.
  * A literal property read is safe when the test file declares the property public on the known target class.
  * Writes, unknown targets and possible reads of non-public members still trigger a warning.
  *
@@ -36,7 +37,7 @@ final readonly class PrivateReflectionRule implements RuleInterface
 
     /** @var array<string, list<string>> - Operations that can reach implementation details through each reflector. */
     private const ACCESS_METHODS = [
-        'reflectionclass' => ['getconstant', 'getconstants', 'getstaticproperties', 'getstaticpropertyvalue', 'setstaticpropertyvalue', 'getdefaultproperties', 'newinstancewithoutconstructor'],
+        'reflectionclass' => ['getconstant', 'getconstants', 'getstaticproperties', 'getstaticpropertyvalue', 'setstaticpropertyvalue', 'getdefaultproperties'],
         'reflectionmethod' => ['invoke', 'invokeargs', 'getclosure'],
         'reflectionproperty' => ['getvalue', 'setvalue', 'getrawvalue', 'setrawvalue', 'setrawvaluewithoutlazyinitialization'],
         'publicproperty' => ['setvalue', 'setrawvalue', 'setrawvaluewithoutlazyinitialization'],
@@ -368,9 +369,9 @@ final readonly class PrivateReflectionRule implements RuleInterface
     private function isPrivateReflectionNode(Node $node, array $locals, array $classes): bool
     {
         if ($node instanceof Expr\StaticCall && $node->class instanceof Name) {
-            return !$node->isFirstClassCallable()
-                && SecurityNodeHelper::className($node->class) === 'closure'
-                && TestQualityNodeHelper::callName($node) === 'bind';
+            return SecurityNodeHelper::className($node->class) === 'closure'
+                && TestQualityNodeHelper::callName($node) === 'bind'
+                && $this->entersAnotherClass($node, 2);
         }
 
         // A first-class callable such as $method->invoke(...) only creates a closure, so nothing is accessed yet.
@@ -379,8 +380,11 @@ final readonly class PrivateReflectionRule implements RuleInterface
         }
 
         $name = TestQualityNodeHelper::callName($node);
-        // The rule treats bindTo() and setAccessible(true) as signs of private access even when it cannot identify the receiver.
-        if ($name === 'bindto' || ($name === 'setaccessible' && TestQualityNodeHelper::literalValue(TestQualityNodeHelper::firstArgValue($node)) === true)) {
+        if ($name === 'bindto') {
+            return $this->entersAnotherClass($node, 1);
+        }
+        // The rule treats setAccessible(true) as a sign of private access even when it cannot identify the receiver.
+        if ($name === 'setaccessible' && TestQualityNodeHelper::literalValue(TestQualityNodeHelper::firstArgValue($node)) === true) {
             return true;
         }
         // A receiver can have several possible reflector types after a conditional.
@@ -391,6 +395,28 @@ final readonly class PrivateReflectionRule implements RuleInterface
             }
         }
         return false;
+    }
+
+    /**
+     * Tells whether a closure is bound to the scope of a class other than the test's own.
+     * Only the scope argument opens private members. `$handler->bindTo($this)` changes `$this` and nothing else.
+     *
+     * @param Expr\MethodCall|Expr\StaticCall $call       - Call to `bindTo()` or `Closure::bind()`.
+     * @param int                             $scopeIndex - Position of the scope argument in that call.
+     * @return bool - False when the closure keeps its scope, loses it, or gets the test's own class.
+     */
+    private function entersAnotherClass(Expr\MethodCall|Expr\StaticCall $call, int $scopeIndex): bool
+    {
+        $scope = SecurityNodeHelper::argumentValue($call->args, $scopeIndex, ['newScope']);
+
+        return match (true) {
+            $scope === null, $scope instanceof Node\Scalar\MagicConst\Class_ => false,
+            $scope instanceof Expr\Variable => $scope->name !== 'this',
+            $scope instanceof Expr\ConstFetch => $scope->name->toLowerString() !== 'null',
+            $scope instanceof Node\Scalar\String_ => $scope->value !== 'static',
+            $scope instanceof Expr\ClassConstFetch => !$scope->class instanceof Name || !$scope->class->isSpecialClassName(),
+            default => true,
+        };
     }
 
     /**

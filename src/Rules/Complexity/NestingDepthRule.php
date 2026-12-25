@@ -19,7 +19,6 @@ use GruffPhp\Rules\Contracts\RuleInterface;
 use GruffPhp\Rules\Shared\StmtChildBlock;
 use GruffPhp\Rules\Shared\StmtChildVisitor;
 use PhpParser\Node;
-use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Closure;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\ClassMethod;
@@ -168,18 +167,16 @@ final readonly class NestingDepthRule implements RuleInterface
      */
     private static function walkNode(Node $node, int $depth): int
     {
-        if ($node instanceof Stmt\Expression) {
-            // An expression statement only deepens nesting through a closure it may contain.
-            return self::walkExprNesting($node->expr, $depth);
-        }
+        // Any statement can hold a closure, such as one in a condition.
+        $maximumDepth = self::walkClosures($node, $depth);
 
         if (!StmtChildVisitor::isControlFlowStmt($node)) {
-            // A non-control-flow statement adds no nesting, so the depth is unchanged.
-            return $depth;
+            // A non-control-flow statement adds no nesting of its own.
+            return $maximumDepth;
         }
 
         // A switch construct contributes one nesting level even when it has no cases.
-        $maximumDepth = $node instanceof Stmt\Switch_ ? $depth + 1 : $depth;
+        $maximumDepth = max($maximumDepth, $node instanceof Stmt\Switch_ ? $depth + 1 : $depth);
 
         // Each control block adds a level, except try and finally bodies.
         foreach (StmtChildVisitor::childBlocks($node) as $block) {
@@ -194,29 +191,35 @@ final readonly class NestingDepthRule implements RuleInterface
     }
 
     /**
-     * Returns the deepest nesting a closure inside an expression contributes (other expressions add none).
+     * Returns the deepest nesting that closures in a statement reach, outside the blocks of that statement.
+     * Conditions, arguments and array items are searched, so a closure measures the same passed to a call or held in a variable.
      *
-     * @param Expr $expr - Expression to measure; only a closure body adds nesting.
-     * @param int  $depth - Nesting depth this expression sits at.
+     * @param Node $statement - Statement of any kind.
+     * @param int  $depth     - Nesting depth this statement sits at.
      *
-     * @return int - The maximum expression nesting depth.
+     * @return int - The deepest closure body reached, or the given depth when the statement holds no closure.
      */
-    private static function walkExprNesting(Expr $expr, int $depth): int
+    private static function walkClosures(Node $statement, int $depth): int
     {
-        if ($expr instanceof Closure) {
-            // A closure body nests one level below the expression that holds it.
-            return self::walkStatements($expr->stmts ?? [], $depth + 1);
-        }
-
         $maximumDepth = $depth;
+        $pending      = [$statement];
 
-        // Descend into sub-expressions to find any nested closure.
-        foreach ($expr->getSubNodeNames() as $name) {
-            $subExpression = $expr->$name;
+        while (($node = array_pop($pending)) !== null) {
+            if ($node instanceof Closure) {
+                // A closure body nests one level below the statement that holds it.
+                $maximumDepth = max($maximumDepth, self::walkStatements($node->stmts, $depth + 1));
+                continue;
+            }
 
-            // Only recurse into actual expression children.
-            if ($subExpression instanceof Expr) {
-                $maximumDepth = max($maximumDepth, self::walkExprNesting($subExpression, $depth));
+            // Blocks are measured by the statement they belong to, and an anonymous class's methods as methods of their own.
+            foreach (array_diff($node->getSubNodeNames(), ['stmts']) as $field) {
+                $child = $node->{$field};
+                if ($child instanceof Node) {
+                    $pending[] = $child;
+                } elseif (is_array($child)) {
+                    // Flags and other plain values sit in lists as well.
+                    array_push($pending, ...array_filter($child, static fn (mixed $item): bool => $item instanceof Node));
+                }
             }
         }
 

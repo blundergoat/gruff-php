@@ -13,12 +13,13 @@ use Symfony\Component\Process\Process;
 /**
  * Exercises version, command listing and rule-catalogue output through the CLI binary.
  * Checks selected text and JSON fields, guidance, options and threshold maps.
+ * Checks that PHP warnings stay out of a report, that a low memory limit is raised, and that the binary starts when a host disables some PHP functions.
  * Installation fixtures cover help after a production install and init through a consumer's vendor/bin proxy.
  */
 final class ListRulesCliTest extends CliTestCase
 {
     /**
-     * Verify the binary can print its version without probing the terminal when proc_close is disabled.
+     * Verify the binary can print its version when a host disables proc_close, which the terminal probe needs, or the ini functions.
      *
      * @param list<string> $phpArgs - PHP startup options for the CLI process.
      *
@@ -26,6 +27,8 @@ final class ListRulesCliTest extends CliTestCase
      */
     #[TestWith([[]])]
     #[TestWith([['-d', 'disable_functions=proc_close']])]
+    #[TestWith([['-d', 'disable_functions=ini_get']])]
+    #[TestWith([['-d', 'display_errors=1', '-d', 'disable_functions=ini_set']])]
     public function testVersionCommandRunsThroughBinary(array $phpArgs): void
     {
         $process = new Process(
@@ -39,6 +42,65 @@ final class ListRulesCliTest extends CliTestCase
         self::assertSame('', $process->getErrorOutput());
         self::assertStringContainsString('gruff-php', $process->getOutput());
         self::assertStringContainsString(Application::VERSION, $process->getOutput());
+    }
+
+    /**
+     * Without a php.ini, PHP prints its warnings to stdout. A warning during a run must reach stderr and leave the report readable.
+     * Where PHP's messages are switched off, the warning must not appear at all.
+     *
+     * @param string $displayErrors - PHP's display_errors setting for the CLI process.
+     * @param int    $shown         - How often the warning must appear on stderr.
+     *
+     * @return void - Asserts valid JSON on stdout and the expected number of warnings on stderr.
+     * @throws \JsonException - When stdout holds anything besides the report.
+     */
+    #[TestWith(['1', 1])]
+    #[TestWith(['0', 0])]
+    public function testPhpWarningsStayOutOfTheReport(string $displayErrors, int $shown): void
+    {
+        // Raising the warning at the end of the run keeps the test independent of faults in any one command.
+        $probe = <<<'PHP'
+            register_shutdown_function(static fn (): bool => trigger_error('Not part of the report.', E_USER_WARNING));
+            require 'bin/gruff-php';
+            PHP;
+        $process = new Process(
+            // PHP's error log also goes to stderr and would hide a missing message there.
+            [PHP_BINARY, '-d', 'display_errors=' . $displayErrors, '-d', 'log_errors=0', '-d', 'memory_limit=128M', '-r', $probe, 'list-rules', '--format=json'],
+            self::PROJECT_ROOT,
+        );
+        $process->run();
+
+        self::assertArrayHasKey('rules', $this->decodeJsonOutput($process));
+        self::assertSame($shown, substr_count($process->getErrorOutput(), 'Not part of the report.'), $process->getErrorOutput());
+    }
+
+    /**
+     * PHP's built-in limit of 128 MB would end the scan of a large project without a report. A higher limit, or none, must stay.
+     *
+     * @param string $configured - PHP's memory_limit setting for the CLI process.
+     * @param string $effective  - Limit in force at the end of the run.
+     * @param string $ceiling    - PHP's max_memory_limit setting. PHP 8.5 introduced it, and older versions ignore it.
+     *
+     * @return void - Asserts a successful exit, and nothing but the effective limit on stderr.
+     */
+    #[TestWith(['128M', '1G'])]
+    #[TestWith(['2G', '2G'])]
+    #[TestWith(['-1', '-1'])]
+    #[TestWith(['128M', PHP_VERSION_ID < 80500 ? '1G' : '256M', '256M'])]
+    public function testLowMemoryLimitIsRaised(string $configured, string $effective, string $ceiling = '-1'): void
+    {
+        $probe = <<<'PHP'
+            register_shutdown_function(static fn (): int|false => fwrite(STDERR, ini_get('memory_limit')));
+            require 'bin/gruff-php';
+            PHP;
+        $process = new Process([
+            PHP_BINARY, '-d', 'display_errors=1', '-d', 'log_errors=0', '-d', 'max_memory_limit=' . $ceiling, '-d', 'memory_limit=' . $configured,
+            '-r', $probe, 'list',
+        ], self::PROJECT_ROOT);
+        $process->run();
+
+        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertSame($effective, $process->getErrorOutput());
     }
 
     /**

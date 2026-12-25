@@ -10,6 +10,7 @@ use GruffPhp\Results\Finding\Pillar;
 use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Project\ComposerRequirements;
 use GruffPhp\Engine\Project\PhpUnitConfigDiscovery;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
@@ -39,9 +40,12 @@ final class PhpUnitDeprecationsNotFatalRule implements RuleInterface
      * Creates the rule with injectable PHPUnit config discovery for tests.
      *
      * @param PhpUnitConfigDiscovery|null $discovery - Discovery service override for tests, or null to use the default discovery.
+     * @param ComposerRequirements $composerRequirements - Reads the oldest PHPUnit version from composer.json once per project root.
      */
-    public function __construct(?PhpUnitConfigDiscovery $discovery = null)
-    {
+    public function __construct(
+        ?PhpUnitConfigDiscovery $discovery = null,
+        private readonly ComposerRequirements $composerRequirements = new ComposerRequirements(),
+    ) {
         $this->discovery = $discovery ?? new PhpUnitConfigDiscovery();
     }
 
@@ -92,7 +96,13 @@ final class PhpUnitDeprecationsNotFatalRule implements RuleInterface
 
         $this->emittedRoots[$root] = true;
 
-        $attributes     = $config->root->attributes();
+        $attributes    = $config->root->attributes();
+        $oldestPhpUnit = $this->composerRequirements->lowestVersion($root, 'phpunit/phpunit');
+        // PHPUnit 9 has no failOnDeprecation. It fails the test through this older setting instead, which PHPUnit 10 ignores.
+        if ($oldestPhpUnit !== null && $oldestPhpUnit < 10.0 && (string)$attributes?->convertDeprecationsToExceptions === 'true') {
+            return [];
+        }
+
         $attributeValue = $attributes !== null ? $attributes->failOnDeprecation : null;
 
         if ($attributeValue !== null && strtolower($attributeValue->__toString()) !== 'false' && $attributeValue->__toString() !== '') {

@@ -257,7 +257,7 @@ final class AnalyseCliRuleSelectionTest extends CliTestCase
         $project = $this->tempDir();
 
         try {
-            file_put_contents($project . '/Sample.php', "<?php\nfinal class Sample {}\n");
+            file_put_contents($project . '/Sample.php', "<?php\nfinal class Sample {}\nfinal class Second {}\n");
 
             $process = new Process([
                 PHP_BINARY,
@@ -291,7 +291,7 @@ final class AnalyseCliRuleSelectionTest extends CliTestCase
 
             $displayFilter = $report['displayFilter'] ?? null;
             self::assertIsArray($displayFilter);
-            self::assertSame(1, $displayFilter['hiddenFindings'] ?? null);
+            self::assertSame(2, $displayFilter['hiddenFindings'] ?? null);
         } finally {
             $this->removeDir($project);
         }

@@ -104,7 +104,8 @@ final readonly class ClassFileMismatchRule implements RuleInterface
         }
 
 
-        if ($fileStem === $typeName) {
+        // Names from before namespaces spell out their folder, as in `Cache_Driver_Redis` in `Redis.php`.
+        if ($fileStem === $typeName || str_ends_with($typeName, '_' . $fileStem)) {
             return [];
         }
 

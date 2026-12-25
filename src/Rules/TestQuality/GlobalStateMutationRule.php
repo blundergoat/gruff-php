@@ -10,6 +10,7 @@ use GruffPhp\Results\Finding\Pillar;
 use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Project\PhpUnitConfigDiscovery;
 use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
@@ -17,10 +18,12 @@ use GruffPhp\Rules\Contracts\RuleInterface;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 
 /**
  * Flags indexed superglobal writes and listed state-function calls in PHPUnit tests without inferred cleanup.
  * Hooks are not checked for restoration, so findings identify possible leaks rather than proving them.
+ * State restored in a `finally` of the same test, or isolated by PHPUnit, cannot reach the next test and is not reported.
  * Pest scopes are skipped. Findings are warnings with medium confidence.
  */
 final readonly class GlobalStateMutationRule implements RuleInterface
@@ -39,6 +42,20 @@ final readonly class GlobalStateMutationRule implements RuleInterface
      * Functions that mutate PHP process or environment state.
      */
     private const STATE_FUNCTIONS = ['putenv', 'ini_set', 'error_reporting', 'date_default_timezone_set'];
+
+    /**
+     * PHPUnit settings that run a test in a process of its own, as attribute or annotation names.
+     */
+    private const OWN_PROCESS = ['RunInSeparateProcess', 'RunTestsInSeparateProcesses', 'RunClassInSeparateProcess'];
+
+    /**
+     * Takes the reader for the project's PHPUnit configuration.
+     *
+     * @param PhpUnitConfigDiscovery $discovery - Finds and caches phpunit.xml per project root.
+     */
+    public function __construct(private PhpUnitConfigDiscovery $discovery = new PhpUnitConfigDiscovery())
+    {
+    }
 
     /**
      * Describes the global-state-mutation rule for the registry and reports.
@@ -67,7 +84,7 @@ final readonly class GlobalStateMutationRule implements RuleInterface
      * Reports test scopes with tracked indexed superglobal assignments or function-call names when cleanup inference does not suppress scanning.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
-     * @param RuleContext  $ruleContext - Unused; the rule interface requires it, and this rule reads no options or project root.
+     * @param RuleContext  $ruleContext - Supplies the project root that holds the PHPUnit configuration.
      *
      * @return list<Finding> - Findings for tracked mutation syntax in scopes not suppressed by cleanup inference.
      */
@@ -84,14 +101,118 @@ final readonly class GlobalStateMutationRule implements RuleInterface
                 continue;
             }
 
-            $findings = array_merge(
-                $findings,
-                $this->superglobalFindings($analysisUnit, $scope),
-                $this->stateFunctionFindings($analysisUnit, $scope),
-            );
+            $superglobals = $this->superglobalFindings($analysisUnit, $scope);
+            $functions    = $this->stateFunctionFindings($analysisUnit, $scope);
+            // Most tests change nothing global, so only the others are checked for something that undoes the change.
+            if (($superglobals === [] && $functions === []) || $this->phpUnitSetting($scope->node, self::OWN_PROCESS) === true) {
+                continue;
+            }
+
+            // PHPUnit can copy the superglobals before each test and put them back afterwards.
+            if ($superglobals !== [] && $this->backsUpGlobals($scope->node, $ruleContext->projectRoot)) {
+                $superglobals = [];
+            }
+
+            $restored = $this->restoredInFinally($scope);
+            foreach ([...$superglobals, ...$functions] as $finding) {
+                if (!in_array($finding->metadata['name'], $restored, true)) {
+                    $findings[] = $finding;
+                }
+            }
         }
 
         return $findings;
+    }
+
+    /**
+     * Lists the superglobals and state functions that a `finally` in the test writes again.
+     *
+     * @param TestQualityScope $scope - Test whose `finally` blocks are read.
+     *
+     * @return list<string> - Names as used in finding metadata, such as `_SERVER` or `ini_set`.
+     */
+    private function restoredInFinally(TestQualityScope $scope): array
+    {
+        $restored   = [];
+        $nodeFinder = new NodeFinder();
+
+        foreach ($nodeFinder->findInstanceOf($scope->statements, Stmt\Finally_::class) as $finally) {
+            foreach ($nodeFinder->findInstanceOf($finally->stmts, Expr\FuncCall::class) as $call) {
+                $function = TestQualityNodeHelper::functionName($call);
+                // `ini_restore()` undoes `ini_set()`. The other functions undo themselves with the old value.
+                $restored[] = $function === 'ini_restore' ? 'ini_set' : $function;
+            }
+            foreach ($nodeFinder->findInstanceOf($finally->stmts, Expr\Assign::class) as $assign) {
+                $restored[] = $this->baseVariableName($assign->var);
+            }
+            foreach ($nodeFinder->findInstanceOf($finally->stmts, Stmt\Unset_::class) as $unset) {
+                array_push($restored, ...array_map($this->baseVariableName(...), array_values($unset->vars)));
+            }
+        }
+
+        return array_values(array_filter($restored, is_string(...)));
+    }
+
+    /**
+     * Returns the variable that an element or a whole array belongs to, such as `_SERVER` for `$_SERVER['HTTP_HOST']`.
+     *
+     * @param Expr $target - Assigned or unset expression.
+     *
+     * @return string|null - Variable name without the dollar sign; null for a property or a dynamic name.
+     */
+    private function baseVariableName(Expr $target): ?string
+    {
+        while ($target instanceof Expr\ArrayDimFetch) {
+            $target = $target->var;
+        }
+
+        return $target instanceof Expr\Variable && is_string($target->name) ? $target->name : null;
+    }
+
+    /**
+     * Reports whether PHPUnit restores the superglobals after this test.
+     *
+     * @param Node   $test        - Test method; its own setting and its class's setting are read.
+     * @param string $projectRoot - Directory that holds the PHPUnit configuration.
+     *
+     * @return bool - True when an attribute, an annotation or phpunit.xml turns the backup on.
+     */
+    private function backsUpGlobals(Node $test, string $projectRoot): bool
+    {
+        $config = $this->discovery->discover($projectRoot)?->root->attributes();
+
+        return $this->phpUnitSetting($test, ['BackupGlobals']) ?? (string)$config?->backupGlobals === 'true';
+    }
+
+    /**
+     * Looks for a PHPUnit setting on the test method, then on its class.
+     *
+     * @param Node         $test  - Test method whose class is read as well.
+     * @param list<string> $names - Attribute names; the older annotations use the same words.
+     *
+     * @return bool|null - False when it is switched off with `false` or `disabled`; null when neither place mentions it.
+     */
+    private function phpUnitSetting(Node $test, array $names): ?bool
+    {
+        foreach ([$test, $test->getAttribute('parent')] as $owner) {
+            if (!$owner instanceof Stmt\ClassMethod && !$owner instanceof Stmt\Class_) {
+                continue;
+            }
+
+            $annotation = '/^[\s*\/]*@(?:' . implode('|', $names) . ')\b(\s+disabled)?/im';
+            // An annotation can stand on any docblock line, as in `@backupGlobals enabled`.
+            if (preg_match($annotation, $owner->getDocComment()?->getText() ?? '', $match) === 1) {
+                return !isset($match[1]);
+            }
+
+            foreach (array_merge(...array_column($owner->attrGroups, 'attrs')) as $attribute) {
+                if (in_array($attribute->name->getLast(), $names, true)) {
+                    return TestQualityNodeHelper::literalValue($attribute->args[0]->value ?? null) !== false;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -208,18 +329,9 @@ final readonly class GlobalStateMutationRule implements RuleInterface
             return null;
         }
 
-        $variable = $target->var;
+        $name = $this->baseVariableName($target);
 
-        while ($variable instanceof Expr\ArrayDimFetch) {
-            $variable = $variable->var;
-        }
-
-        if (!$variable instanceof Expr\Variable || !is_string($variable->name)) {
-            // A dynamic or non-variable base ($$x[...]) cannot be resolved to a known superglobal name.
-            return null;
-        }
-
-        return in_array($variable->name, self::SUPERGLOBALS, true) ? $variable->name : null;
+        return in_array($name, self::SUPERGLOBALS, true) ? $name : null;
     }
 
     /**

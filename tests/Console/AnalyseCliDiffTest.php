@@ -1015,9 +1015,10 @@ selection:
         - size.method-length
         - size.parameter-count
 rules:
+    # An error, because a warning would repeat the class-length finding and stay silent.
     size.file-length:
         threshold: 5
-        severity:  warning
+        severity:  error
     size.method-length:
         threshold: 3
         severity:  warning

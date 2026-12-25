@@ -7,6 +7,7 @@ namespace GruffPhp\Engine\Parser;
 use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Rules\RuleRegistry;
 use PhpParser\Error;
+use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\NodeVisitor\ParentConnectingVisitor;
@@ -19,7 +20,7 @@ use Throwable;
  * Reads source files into analysis units containing raw text, AST statements, retained tokens, and diagnostics.
  *
  * PHP parsing resolves names and connects parents; non-PHP and over-budget files retain text without an AST or tokens.
- * Read failures and caught parser failures become diagnostics so callers can report unusable files.
+ * Read failures, caught parser failures and code nested too deeply to walk become diagnostics so callers can report unusable files.
  */
 final readonly class PhpFileParser
 {
@@ -27,6 +28,12 @@ final readonly class PhpFileParser
      * Initial target size for lexing suppression comments in an over-budget file. A piece can extend to a safe line boundary.
      */
     private const DIRECTIVE_PIECE_BYTES = 262_144;
+
+    /**
+     * Levels of nodes inside nodes that a walk can follow. An array inside an array takes two, and each further term of a sum takes one.
+     * With a coverage extension loaded, PHP can crash at twice this depth and leave no report.
+     */
+    private const MAX_NODE_DEPTH = 10_000;
 
     /**
      * Parser instance reused across files in a parsing pass.
@@ -105,7 +112,11 @@ final readonly class PhpFileParser
 
         try {
 
-            $statements = array_values($this->parser->parse($source) ?? []);
+            $statements  = array_values($this->parser->parse($source) ?? []);
+            $tooDeepLine = self::lineBelowMaxDepth($statements);
+            if ($tooDeepLine !== null) {
+                throw new Error('Source nests too deeply to analyse', ['startLine' => $tooDeepLine]);
+            }
 
             $nodeTraverser = new NodeTraverser();
             $nodeTraverser->addVisitor(new NameResolver(null, ['preserveOriginalNames' => true, 'replaceNodes' => false]));
@@ -150,6 +161,42 @@ final readonly class PhpFileParser
                 [new ParseDiagnostic($throwable->getMessage(), 1), ...$directiveDiagnostics],
             );
         }
+    }
+
+    /**
+     * Looks for code that is nested deeper than a walk can follow, such as 12,000 arrays inside each other.
+     * Everything below the limit is taken out of the tree, so a caller must not use a tree that this method refused.
+     *
+     * @param list<Node> $statements - Parsed file that no visitor has walked yet.
+     *
+     * @return int|null - Line of the first code below the limit; null when a walk is safe.
+     */
+    private static function lineBelowMaxDepth(array $statements): ?int
+    {
+        $level = $statements;
+        $line  = null;
+
+        // Go down one level at a time instead of recursing, because recursion is what runs out of room.
+        for ($levelsLeft = self::MAX_NODE_DEPTH; $level !== []; $levelsLeft--) {
+            $line ??= $levelsLeft === 0 ? $level[0]->getStartLine() : null;
+            $below  = [];
+            foreach ($level as $node) {
+                foreach ($node->getSubNodeNames() as $name) {
+                    // Each level takes a token, so code with fewer tokens than levels left cannot reach the limit. That skips nearly all real code.
+                    array_push($below, ...array_values(array_filter(
+                        is_array($node->{$name}) ? $node->{$name} : [$node->{$name}],
+                        static fn (mixed $child): bool => $child instanceof Node && $child->getEndTokenPos() - $child->getStartTokenPos() >= $levelsLeft,
+                    )));
+                    if ($line !== null) {
+                        // PHP recurses to free a tree too, and crashes at about five times this depth.
+                        unset($node->{$name});
+                    }
+                }
+            }
+            $level = $below;
+        }
+
+        return $line;
     }
 
     /**

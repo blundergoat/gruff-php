@@ -124,7 +124,8 @@ final readonly class GitArchiveSnapshot
 
             $pathname = $file->getPathname();
 
-            if ($file->isDir()) {
+            // isDir() is also true for a link to a folder. Only Windows deletes such a link with rmdir().
+            if ($file->isDir() && (!$file->isLink() || PHP_OS_FAMILY === 'Windows')) {
                 rmdir($pathname);
                 continue;
             }

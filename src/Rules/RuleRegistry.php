@@ -59,6 +59,7 @@ use GruffPhp\Rules\Security\SilentCatchRule;
 use GruffPhp\Rules\Security\UnsafeArchiveExtractionRule;
 use GruffPhp\Rules\Security\UnsafeXmlLoadingRule;
 use GruffPhp\Rules\Shared\NodeIndex;
+use GruffPhp\Rules\Shared\ParentDeclarations;
 use GruffPhp\Rules\Size\SubstantiveLineCounter;
 use GruffPhp\Rules\SensitiveData\ApiKeyPatternRule;
 use GruffPhp\Rules\SensitiveData\AwsAccessKeyRule;
@@ -99,6 +100,7 @@ use GruffPhp\Rules\Waste\EmptyMethodRule;
 use GruffPhp\Rules\Waste\UnreachableCodeRule;
 use GruffPhp\Rules\Waste\UnusedImportRule;
 use InvalidArgumentException;
+use PhpParser\Node\Stmt\ClassLike;
 use WeakMap;
 
 /**
@@ -124,6 +126,15 @@ final class RuleRegistry
         'naming.identifier-quality' => 4,
         'naming.short-variable' => 7,
         'naming.abbreviation-allowlist' => 8,
+    ];
+
+    /**
+     * Rules about a file that stay silent when the rule about its only class, given as the key, asks for the same edit.
+     * FAMILY-CONTRACT.md section 13c owns this list (search: `One class, one finding`).
+     */
+    private const FILE_RULE_BY_CLASS_RULE = [
+        MissingClassPhpdocRule::ID => MissingFilePhpdocRule::ID,
+        ClassLengthRule::ID => FileLengthRule::ID,
     ];
 
     /**
@@ -577,7 +588,7 @@ final class RuleRegistry
      * @param RuleContext             $ruleContext        - Supplies config and state to each selected per-unit rule.
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Optional per-rule timing hook.
      *
-     * @return list<Finding> - findings from per-unit rules in rule-execution order, not yet deduped or final-sorted
+     * @return list<Finding> - findings from per-unit rules in rule-execution order, without repeated file findings, not yet deduped or final-sorted
      */
     private function runPerUnitRules(
         AnalysisUnit        $analysisUnit,
@@ -625,7 +636,45 @@ final class RuleRegistry
             array_push($findings, ...$ruleFindings);
         }
 
-        return $findings;
+        return $this->withoutRepeatedFileFindings($analysisUnit, $findings);
+    }
+
+    /**
+     * Drops a finding about the file when a finding about its only class asks for the same edit.
+     * One docblock above the class settles both, and so does splitting the class. Findings with different severities both stay.
+     * A class inside an `if` or a function keeps both, because `docs.missing-file-phpdoc` does not accept its docblock.
+     *
+     * @param AnalysisUnit  $analysisUnit - File whose declarations are counted.
+     * @param list<Finding> $findings     - Findings of all per-unit rules for that file.
+     *
+     * @return list<Finding> - The other findings in their order; all of them unless the file declares exactly one class.
+     */
+    private function withoutRepeatedFileFindings(AnalysisUnit $analysisUnit, array $findings): array
+    {
+        $declarations = array_values(array_filter(
+            NodeIndex::nodesOf($analysisUnit, ClassLike::class),
+            static fn(ClassLike $classLike): bool => $classLike->name !== null,
+        ));
+
+        if (count($declarations) !== 1 || !in_array($declarations[0], $analysisUnit->topLevelStatements(), true)) {
+            return $findings;
+        }
+
+        $className = (string)$declarations[0]->name;
+        $repeated  = [];
+
+        foreach ($findings as $finding) {
+            $fileRuleId = self::FILE_RULE_BY_CLASS_RULE[$finding->ruleId] ?? null;
+            // An anonymous class can be too long as well, and splitting it does not settle the file.
+            if ($fileRuleId !== null && $finding->symbol === $className) {
+                $repeated[$fileRuleId] = $finding->severity;
+            }
+        }
+
+        return array_values(array_filter(
+            $findings,
+            static fn(Finding $finding): bool => ($repeated[$finding->ruleId] ?? null) !== $finding->severity,
+        ));
     }
 
     /**
@@ -772,7 +821,8 @@ final class RuleRegistry
 
         // Only target files contribute trait references. Extra files supplied for project rules cannot clear a warning in a scoped scan.
         $traitUsage  = new TraitMemberUsage();
-        $fileContext = new RuleContext($ruleContext->projectRoot, $ruleContext->config, $traitUsage);
+        $parents     = $ruleContext->parents ?? new ParentDeclarations($ruleContext->projectRoot);
+        $fileContext = new RuleContext($ruleContext->projectRoot, $ruleContext->config, $traitUsage, $parents);
         $findings    = [];
         // Run per-unit rules on every target unit, streaming into accumulators and freeing memory when safe.
         foreach ($units as $unit) {

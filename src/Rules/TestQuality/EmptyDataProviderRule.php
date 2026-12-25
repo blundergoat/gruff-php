@@ -191,6 +191,12 @@ final readonly class EmptyDataProviderRule implements RuleInterface
                     continue;
                 }
 
+                // `skipWhenEmpty: true` tells PHPUnit that the provider may have no rows.
+                $options = array_map(static fn (Arg $argument): string => (string)$argument->name?->toString(), $attr->args);
+                if (in_array('skipWhenEmpty', $options, true)) {
+                    continue;
+                }
+
                 $first = $attr->args[0] ?? null;
 
                 if ($first instanceof Arg && $first->value instanceof Scalar\String_) {
@@ -224,10 +230,14 @@ final readonly class EmptyDataProviderRule implements RuleInterface
      */
     private function isProvablyEmpty(Stmt\ClassMethod $classMethod): bool
     {
-        $stmts = $classMethod->stmts ?? [];
+        $stmts = $classMethod->stmts;
+
+        if ($stmts === null) {
+            // Each subclass supplies the rows of an abstract provider.
+            return false;
+        }
 
         if ($stmts === []) {
-            // Abstract or interface providers have no body to inspect; an empty body can yield nothing.
             return true;
         }
 
@@ -242,8 +252,9 @@ final readonly class EmptyDataProviderRule implements RuleInterface
         $returns = $nodeFinder->find($stmts, static fn (Node $node): bool => $node instanceof Stmt\Return_);
 
         if ($returns === []) {
-            // No yields and no returns means control falls off the end returning null: a provider yielding nothing.
-            return true;
+            // Falling off the end returns null, a provider yielding nothing. A throw or skip is reported by PHPUnit itself.
+            return $nodeFinder->findFirst($stmts, static fn (Node $node): bool => $node instanceof Expr\Throw_
+                || ($node instanceof Expr\StaticCall && str_starts_with((string)TestQualityNodeHelper::callName($node), 'marktest'))) === null;
         }
 
 

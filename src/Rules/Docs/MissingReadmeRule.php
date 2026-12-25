@@ -54,10 +54,10 @@ final class MissingReadmeRule implements RuleInterface
     }
 
     /**
-     * Emits a single finding when the project root has no README.md file.
+     * Emits a single finding when the project root has no README file.
      *
      * @param AnalysisUnit $analysisUnit - Unused; README presence depends only on the project root.
-     * @param RuleContext  $ruleContext - Supplies the project root that is checked once for a README.md file.
+     * @param RuleContext  $ruleContext - Supplies the project root that is checked once for a README file.
      *
      * @return list<Finding> - Missing README finding, or an empty list.
      */
@@ -70,7 +70,7 @@ final class MissingReadmeRule implements RuleInterface
 
         $root          = $ruleContext->projectRoot;
         $readmePresent = $this->readmePresenceByRoot[$root]
-            ??= file_exists($root . '/README.md');
+            ??= self::readmeNames($root) !== [];
 
 
         if ($readmePresent) {
@@ -93,5 +93,28 @@ final class MissingReadmeRule implements RuleInterface
                 remediation: 'Add a README.md describing the project.',
             ),
         ];
+    }
+
+    /**
+     * Lists the README files in a project root, in any letter case and with the usual text extensions.
+     *
+     * @param string $projectRoot - Directory to list.
+     *
+     * @return list<string> - Matching file names, such as `README.rst`; empty when there is none.
+     */
+    public static function readmeNames(string $projectRoot): array
+    {
+        $names = [];
+
+        // An iterator still works on hosts that disable scandir().
+        foreach (is_readable($projectRoot) ? new \DirectoryIterator($projectRoot) : [] as $entry) {
+            // Match `README` alone or with a text extension, so `readme.rst` counts and `readme-old.php` or a folder does not.
+            if ($entry->isFile() && preg_match('/^readme(?:\.(?:md|markdown|rst|adoc|txt|html?))?$/i', $entry->getFilename()) === 1) {
+                $names[] = $entry->getFilename();
+            }
+        }
+        sort($names);
+
+        return $names;
     }
 }

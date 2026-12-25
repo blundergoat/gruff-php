@@ -10,12 +10,14 @@ use GruffPhp\Engine\Cache\ResultCache;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Parser\ParseDiagnostic;
 use GruffPhp\Engine\Parser\PhpFileParser;
+use GruffPhp\Engine\Source\SourceDiscoveryResult;
 use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\DeadCode\TraitMemberUsage;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Rules\Shared\NodeIndex;
+use GruffPhp\Rules\Shared\ParentDeclarations;
 use GruffPhp\Rules\Shared\RuleRunnerObserver;
 use GruffPhp\Rules\Size\SubstantiveLineCounter;
 
@@ -26,10 +28,16 @@ use GruffPhp\Rules\Size\SubstantiveLineCounter;
  * Files that contribute trait references or candidate warnings bypass cache writes because the cache stores only findings.
  *
  * @phpstan-import-type MemberFact from TraitMemberUsage
+ * @phpstan-type DiscoveredFiles array{discovery: SourceDiscoveryResult, diagnostics: list<RunDiagnostic>}
  * @phpstan-type FileScanOutcome array{findings: list<Finding>, diagnostics: list<RunDiagnostic>, parsed: int, evaluated: int, traitMembers?: list<MemberFact>}
  */
 final readonly class StreamedFileScanner
 {
+    /**
+     * Parent classes read so far, shared by every file this process scans.
+     */
+    private ParentDeclarations $parents;
+
     /**
      * Collects what every file of one run is analysed with.
      *
@@ -48,6 +56,40 @@ final readonly class StreamedFileScanner
         private ?ResultCache         $cache,
         private ?AnalysisFingerprint $fingerprint,
     ) {
+        $this->parents = $ruleContext->parents ?? new ParentDeclarations($ruleContext->projectRoot);
+    }
+
+    /**
+     * Runs the rules on every file. The result is the same however many workers share the files.
+     * Each file is released after its rules have run. Keeping them all takes gigabytes for a large project.
+     *
+     * @param DiscoveredFiles         $discovery          - Files to scan, with the notes from finding them.
+     * @param FileScanWorkers         $fileScanWorkers    - Scans the files in this process or in forked workers.
+     * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing sink; null when this run isn't collecting per-rule timings.
+     *
+     * @return array{sources: AnalysisSourceSet, findings: list<Finding>} - Files without their syntax trees, and the findings before suppression.
+     */
+    public function scanAll(
+        array               $discovery,
+        FileScanWorkers     $fileScanWorkers = new FileScanWorkers(),
+        ?RuleRunnerObserver $ruleRunnerObserver = null,
+    ): array {
+        $this->registry->beginStreaming($this->ruleContext);
+        // A worker cannot hand back what a project rule collects from its files, so those runs stay in this process.
+        $canSplit = !$this->registry->hasEnabledProjectRules($this->config);
+        $scan     = $fileScanWorkers->scan($discovery['discovery']->files, $this->scan(...), $ruleRunnerObserver, $canSplit);
+
+        // Trim once after all writes to avoid scanning the cache directory for every stored file.
+        $this->cache?->finalizeRun();
+
+        $findings = [...$scan['findings'], ...$this->registry->endStreaming($this->ruleContext, $ruleRunnerObserver)];
+        // Discovery notes come first, then each file's notes in input order.
+        $diagnostics = [...$discovery['diagnostics'], ...$scan['diagnostics']];
+
+        return [
+            'sources' => new AnalysisSourceSet($discovery['discovery'], [], $diagnostics, $scan['parsedPaths'], $scan['evaluatedCount']),
+            'findings' => $this->registry->finalizeFindings($findings),
+        ];
     }
 
     /**
@@ -87,12 +129,13 @@ final readonly class StreamedFileScanner
         }
 
         $traitUsage  = new TraitMemberUsage();
-        $fileContext = new RuleContext($this->ruleContext->projectRoot, $this->ruleContext->config, $traitUsage);
+        $fileContext = new RuleContext($this->ruleContext->projectRoot, $this->ruleContext->config, $traitUsage, $this->parents);
         $findings    = $this->registry->analyseUnit($unit, $fileContext, $ruleRunnerObserver);
+        $parentFiles = $this->parents->takeFilesUsed();
 
         // Removing the only read of `Totals::LIMIT` can change the warning even if the trait file is unchanged.
         if ($this->cache instanceof ResultCache && $cached['key'] !== null && $isParsed && $traitUsage->facts() === []) {
-            $this->cache->put($cached['key'], $findings);
+            $this->cache->put($cached['key'], $findings, $parentFiles);
         }
 
         NodeIndex::evictUnit($unit);

@@ -11,6 +11,7 @@ use GruffPhp\Engine\Analysis\AnalysisReport;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
+use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Cli\Application;
 use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Finding\Finding;
@@ -366,18 +367,11 @@ final class SummaryCommand extends Command
         RuleRegistry   $registry,
         int            $topLimit,
     ): SummaryReportData {
-        $sources = (new AnalysisSourceLoader($registry))->load(
-            $projectRoot,
-            $paths,
-            $shouldIncludeIgnored,
-            $config->ignoredPathPatterns(),
-            $config->deepScanBudget(),
-        );
-        $findings = $registry->analyse(
-                                             $sources->analysisUnits,
-                                             new RuleContext($projectRoot, $config),
-            shouldReleaseUnitsAfterAnalysis: true,
-        );
+        $discovery = (new AnalysisSourceLoader())->discover($projectRoot, $paths, $shouldIncludeIgnored, $config->ignoredPathPatterns());
+        // A summary leaves no files in the project, so it scans without the result cache.
+        $scanner = new StreamedFileScanner($registry, new PhpFileParser(registry: $registry), $config, new RuleContext($projectRoot, $config), null, null);
+
+        ['sources' => $sources, 'findings' => $findings] = $scanner->scanAll($discovery);
 
         // Apply the same exclusions and inline suppression rules as analyse before counting or scoring findings.
         // Keep the audit rows so the summary can explain which findings it removed.

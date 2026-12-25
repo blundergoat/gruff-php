@@ -87,21 +87,15 @@ final readonly class HookFindingPresenter
      */
     public function sort(array $findings): array
     {
+        $text = static fn (array $finding, string $field): string => is_string($finding[$field] ?? null) ? $finding[$field] : '';
+        $line = static fn (array $finding): int => is_int($finding['line'] ?? null) ? $finding['line'] : PHP_INT_MAX;
+
         usort(
             $findings,
-            static function (array $left, array $right): int {
-                $leftSeverity  = is_string($left['severity'] ?? null) ? $left['severity'] : '';
-                $rightSeverity = is_string($right['severity'] ?? null) ? $right['severity'] : '';
-                $leftFile      = is_string($left['file'] ?? null) ? $left['file'] : '';
-                $rightFile     = is_string($right['file'] ?? null) ? $right['file'] : '';
-                $leftLine      = is_int($left['line'] ?? null) ? $left['line'] : PHP_INT_MAX;
-                $rightLine     = is_int($right['line'] ?? null) ? $right['line'] : PHP_INT_MAX;
-
-                return self::severityRank($rightSeverity) <=> self::severityRank($leftSeverity)
-                    ?: strcmp($leftFile, $rightFile)
-                        ?: $leftLine <=> $rightLine
-                            ?: strcmp(is_string($left['ruleId'] ?? null) ? $left['ruleId'] : '', is_string($right['ruleId'] ?? null) ? $right['ruleId'] : '');
-            },
+            static fn (array $left, array $right): int => self::severityRank($text($right, 'severity')) <=> self::severityRank($text($left, 'severity'))
+                ?: strcmp($text($left, 'file'), $text($right, 'file'))
+                    ?: $line($left) <=> $line($right)
+                        ?: strcmp($text($left, 'ruleId'), $text($right, 'ruleId')),
         );
 
         return $findings;

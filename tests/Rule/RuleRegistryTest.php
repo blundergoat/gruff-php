@@ -239,6 +239,22 @@ final class RuleRegistryTest extends TestCase
     }
 
     /**
+     * Verify that no bundled rule needs all files of a project at once.
+     * The summary command gives the rules one file at a time, so it would skip such a rule without a message.
+     *
+     * @return void - Asserts that a bundled project rule, if there is one, collects what it needs file by file.
+     */
+    public function testBundledRulesCanRunOnOneFileAtATime(): void
+    {
+        $needsAllFiles = array_filter(
+            RuleRegistry::defaults()->all(),
+            static fn(RuleInterface|ProjectRuleInterface $rule): bool => $rule instanceof ProjectRuleInterface && !$rule instanceof ProjectRuleAccumulator,
+        );
+
+        self::assertSame([], $needsAllFiles);
+    }
+
+    /**
      * Verify that duplicate rule IDs are rejected.
      *
      * @return void - Expects InvalidArgumentException with the duplicate rule ID in its message.

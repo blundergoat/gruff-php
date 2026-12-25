@@ -194,18 +194,19 @@ final readonly class CognitiveComplexityRule implements RuleInterface
     private static function walkNode(Node $node, int $nesting): int
     {
         return match (true) {
+            $node instanceof Expr => self::walkExprCognitive($node, $nesting),
             $node instanceof Stmt\If_ => self::walkIf($node, $nesting),
             $node instanceof Stmt\Switch_ => self::walkSwitch($node, $nesting),
-            $node instanceof Stmt\For_ => self::walkLoop($node->stmts, null, $nesting),
-            $node instanceof Stmt\Foreach_ => self::walkLoop($node->stmts, null, $nesting),
-            $node instanceof Stmt\While_ => self::walkLoop($node->stmts, $node->cond, $nesting),
-            $node instanceof Stmt\Do_ => self::walkLoop($node->stmts, $node->cond, $nesting),
+            $node instanceof Stmt\For_ => self::walkLoop($node, null, $nesting),
+            $node instanceof Stmt\Foreach_ => self::walkLoop($node, null, $nesting),
+            $node instanceof Stmt\While_ => self::walkLoop($node, $node->cond, $nesting),
+            $node instanceof Stmt\Do_ => self::walkLoop($node, $node->cond, $nesting),
             $node instanceof Stmt\TryCatch => self::walkTryCatch($node, $nesting),
             $node instanceof Stmt\Break_ => self::walkJump($node),
             $node instanceof Stmt\Continue_ => self::walkJump($node),
             $node instanceof Stmt\Goto_ => 1,
-            $node instanceof Stmt\Expression => self::walkExprCognitive($node->expr, $nesting),
-            $node instanceof Stmt\Return_ => $node->expr instanceof Expr ? self::walkExprCognitive($node->expr, $nesting) : 0,
+            // An anonymous class's methods are measured as methods of their own.
+            $node instanceof Stmt\ClassLike => 0,
             default => self::walkChildNodes($node, $nesting),
         };
     }
@@ -234,14 +235,14 @@ final readonly class CognitiveComplexityRule implements RuleInterface
     {
         // The syntactic single-exit shape gets no nesting penalty under this rule's guard-clause treatment.
         $penalty = self::isEarlyExitGuard($node) ? 0 : $nesting;
-        $total   = 1 + $penalty + self::walkBooleanOperators($node->cond);
+        $total   = 1 + $penalty + self::walkBooleanOperators($node->cond) + self::walkChildNodes($node, $nesting, Expr::class);
 
         foreach (StmtChildVisitor::childBlocks($node) as $block) {
             if ($block->kind === StmtChildBlock::KIND_ELSEIF_BODY) {
                 $total += 1;
                 /** @var Stmt\ElseIf_ $owner - Block kind discriminator narrows the owner so ->cond is accessible. */
                 $owner = $block->owner;
-                $total += self::walkBooleanOperators($owner->cond);
+                $total += self::walkBooleanOperators($owner->cond) + self::walkChildNodes($owner, $nesting, Expr::class);
             }
 
             if ($block->kind === StmtChildBlock::KIND_ELSE_BODY) {
@@ -255,16 +256,16 @@ final readonly class CognitiveComplexityRule implements RuleInterface
     }
 
     /**
-     * Scores a switch: +1 plus nesting for the construct, plus each case body at the switch's own level.
+     * Scores a switch: +1 plus nesting for the construct, plus its subject and each case body at the switch's own level.
      *
-     * @param Stmt\Switch_ $node    - Switch construct whose case bodies are scored.
+     * @param Stmt\Switch_ $node    - Switch construct whose subject and case bodies are scored.
      * @param int          $nesting - Current nesting depth; the switch increment grows with it.
      *
-     * @return int - The switch increment plus each case body scored at the switch's own nesting level.
+     * @return int - The switch increment plus the subject and each case body scored at the switch's own nesting level.
      */
     private static function walkSwitch(Stmt\Switch_ $node, int $nesting): int
     {
-        $total = 1 + $nesting;
+        $total = 1 + $nesting + self::walkChildNodes($node, $nesting, Expr::class);
 
         // Cases are siblings of one dispatch, so their bodies keep the switch's own nesting level.
         foreach (StmtChildVisitor::childBlocks($node) as $block) {
@@ -296,24 +297,24 @@ final readonly class CognitiveComplexityRule implements RuleInterface
     }
 
     /**
-     * Scores a loop: +1 plus nesting, its condition's boolean cost, and the body one level deeper.
+     * Scores a loop: +1 plus nesting, the expressions in its head, its condition's boolean cost, and the body one level deeper.
      *
-     * @param array<Node> $statements - Loop body statements, scored one level deeper than the loop.
-     * @param Expr|null   $condition  - Loop condition whose boolean operators add cost; null is used for for and foreach loops.
-     * @param int         $nesting    - Current nesting depth; the loop increment grows with it.
+     * @param Stmt\For_|Stmt\Foreach_|Stmt\While_|Stmt\Do_ $loop      - Loop whose body is scored one level deeper than its head.
+     * @param Expr|null                                     $condition - Loop condition whose boolean operators add cost; null is used for for and foreach loops.
+     * @param int                                           $nesting   - Current nesting depth; the loop increment grows with it.
      *
-     * @return int - Loop increment, condition cost, and body score at one level deeper.
+     * @return int - Loop increment, head cost, and body score at one level deeper.
      */
-    private static function walkLoop(array $statements, ?Expr $condition, int $nesting): int
+    private static function walkLoop(Stmt\For_|Stmt\Foreach_|Stmt\While_|Stmt\Do_ $loop, ?Expr $condition, int $nesting): int
     {
-        $total = 1 + $nesting;
+        $total = 1 + $nesting + self::walkChildNodes($loop, $nesting, Expr::class);
 
         // Only while and do-while conditions contribute boolean-chain cost here.
         if ($condition instanceof Expr) {
             $total += self::walkBooleanOperators($condition);
         }
 
-        return $total + self::walkStatements($statements, $nesting + 1);
+        return $total + self::walkStatements($loop->stmts, $nesting + 1);
     }
 
     /**
@@ -344,27 +345,22 @@ final readonly class CognitiveComplexityRule implements RuleInterface
     }
 
     /**
-     * Fallback scorer that descends into every child node of a construct with no dedicated handler.
+     * Descends into the children of a construct with no dedicated handler, or only into the expressions in a statement's head.
      *
-     * @param Node $node    - Node with no dedicated scorer; its children are walked structurally.
-     * @param int  $nesting - Current nesting depth carried unchanged into each child.
+     * @param Node               $node    - Node whose children are walked structurally.
+     * @param int                $nesting - Current nesting depth carried unchanged into each child.
+     * @param class-string<Node> $kind    - Children to score; `Expr` leaves out the blocks that a dedicated handler scores itself.
      *
      * @return int - Combined score of every child node reached by the descent.
      */
-    private static function walkChildNodes(Node $node, int $nesting): int
+    private static function walkChildNodes(Node $node, int $nesting, string $kind = Node::class): int
     {
         $total = 0;
 
         foreach ($node->getSubNodeNames() as $name) {
-            $subNode = $node->$name;
-
-            if ($subNode instanceof Node) {
-                $total += self::walkNode($subNode, $nesting);
-            } elseif (is_array($subNode)) {
-                foreach ($subNode as $child) {
-                    if ($child instanceof Node) {
-                        $total += self::walkNode($child, $nesting);
-                    }
+            foreach (is_array($node->$name) ? $node->$name : [$node->$name] as $child) {
+                if ($child instanceof $kind) {
+                    $total += self::walkNode($child, $nesting);
                 }
             }
         }
@@ -410,23 +406,8 @@ final readonly class CognitiveComplexityRule implements RuleInterface
             return self::walkExprCognitive($expr->expr, $nesting + 1);
         }
 
-        $total = 0;
-
-        foreach ($expr->getSubNodeNames() as $name) {
-            $subNode = $expr->$name;
-
-            if ($subNode instanceof Expr) {
-                $total += self::walkExprCognitive($subNode, $nesting);
-            } elseif (is_array($subNode)) {
-                foreach ($subNode as $child) {
-                    if ($child instanceof Expr) {
-                        $total += self::walkExprCognitive($child, $nesting);
-                    }
-                }
-            }
-        }
-
-        return $total;
+        // Arguments and array items count too, so a closure scores the same passed to a call or held in a variable.
+        return self::walkChildNodes($expr, $nesting);
     }
 
     /**
@@ -441,7 +422,6 @@ final readonly class CognitiveComplexityRule implements RuleInterface
     private static function walkMatch(Expr\Match_ $match, int $nesting): int
     {
         $total = 1 + $nesting;
-        // Unlike switch subjects, match subjects are expressions inside a value-producing expression tree.
         $total += self::walkExprCognitive($match->cond, $nesting);
 
         foreach ($match->arms as $arm) {

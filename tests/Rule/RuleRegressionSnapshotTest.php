@@ -132,7 +132,11 @@ final class RuleRegressionSnapshotTest extends TestCase
         // security.timing-safe-comparison (-1), and the deleted Security/reflected-xss.php unit takes one
         // naming.identifier-quality finding with it (-1 -> 1992). The three opt-in rules deleted next report nothing
         // under the default config, but their deleted fixtures held 54 docs and naming findings (-54 -> 1938).
-        self::assertCount(1938, $findings);
+        // After 0.8.0 a block of disabled code gives one finding (-3), an empty private constructor gives none (-1),
+        // and neither does a generic name that its key, its method, its object or an interface explains (-15 -> 1919).
+        // A file and its only class then ask once for a docblock (-49), and naming.test-naming-consistency alone reports mixed test
+        // styles (-2). A second class and a poor test name in two edited fixtures add one finding each (+2 -> 1870).
+        self::assertCount(1870, $findings);
 
         if ($update) {
             $json = json_encode($hashes, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";

@@ -114,9 +114,16 @@ Scan workers inherit the scanning process's stdout and stderr. Worker setup disa
 
 On 2026-12-07 the first cached scans with workers printed `Warning: mkdir(): File exists` in 211 of 300 cold runs. Each worker found the cache directory missing and tried to create it, and all but one lost. The warning went to stdout under `display_errors=1`, where it breaks a JSON report, and to stderr otherwise. The return-value check was already right; only the warning escaped. `src/Engine/Cache/ResultCache.php` (search: `private function createCacheDir`) now handles it, and 300 further cold runs printed nothing.
 
-**Evidence:** `tests/Cache/ResultCacheTest.php` (search: `testPutStaysQuietWhenTheCacheDirectoryCannotBeCreated`) fails on any warning from a store. `tests/Console/AnalyseCliWorkersTest.php` (search: `testFourWorkersFillACacheThatReplaysTheSameReport`) requires empty stderr from a cold cached scan with four workers.
+On 2026-12-25 the main process did the same. A branch review of a project with a link to a folder called `rmdir()` on that link. The warnings came out before the JSON, and the exit code was 0.
+The fault first looked harmless, because the `php.ini` on the development machine turns `display_errors` off. PHP's built-in value is on.
+`src/Results/Review/GitArchiveSnapshot.php` (search: `$file->isLink()`) now deletes such a link like a file.
+An unreadable baseline or settings file broke a JSON report the same way. Since that day `bin/gruff-php` (search: `ini_set('display_errors', 'stderr')`) sends PHP's messages to stderr, so they no longer reach a report.
+Two cases remain: a host that disables `ini_get` or `ini_set`, and a message from PHP's own startup, such as a missing extension.
+
+**Evidence:** `tests/Cache/ResultCacheTest.php` (search: `testPutStaysQuietWhenTheCacheDirectoryCannotBeCreated`) fails on any warning from a store. `tests/Console/AnalyseCliWorkersTest.php` (search: `testFourWorkersFillACacheThatReplaysTheSameReport`) requires empty stderr from a cold cached scan with four workers. `tests/Console/ListRulesCliTest.php` (search: `testPhpWarningsStayOutOfTheReport`) requires readable JSON when a warning is raised in the main process.
 
 **Prevention:** When per-file code gains a file write, a directory or file created on first use, or a call that warns on failure (`mkdir`, `unserialize`, `stream_socket_pair`, `fwrite` to a closed socket), assume several workers reach it together. Handle the warning as `FileScanWorkers` does (search: `private static function withoutWarnings`). Prove it with a few hundred cold runs under `php -d display_errors=1`: one clean run shows nothing about a race.
+Use that setting for every check of a report, also outside the workers. Add `-d log_errors=0` and read stderr: the development machine's `php.ini` also logs there, and the log line can stand in for a message that is missing.
 
 ## Footgun: Nested finding metadata loses values on cache and worker reads
 
