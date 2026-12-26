@@ -2,6 +2,13 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
+## Unreleased
+
+### Fixed
+
+- `--diff-base` now includes files marked `export-ignore`, so `--fail-on-new` can report fewer new findings on unchanged code.
+- `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
+
 ## 0.8.0 - 2026-12-24
 
 ### Added

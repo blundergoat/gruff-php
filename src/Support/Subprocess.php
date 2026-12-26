@@ -39,22 +39,28 @@ final class Subprocess
     /**
      * Runs a command with separate output and error streams after checking that PHP can manage the process.
      *
-     * @param list<string> $command   - Executable and arguments passed directly to the child.
-     * @param string|null  $directory - Working directory, or null to inherit the current directory.
-     * @param string|null  $input     - Data to send on stdin, or null for no input.
-     * @param float|null   $timeout   - Maximum seconds to wait, or null for an unlimited run.
+     * @param list<string>         $command     - Executable and arguments passed directly to the child.
+     * @param string|null          $directory   - Working directory, or null to inherit the current directory.
+     * @param string|null          $input       - Data to send on stdin, or null for no input.
+     * @param float|null           $timeout     - Maximum seconds to wait, or null for an unlimited run.
+     * @param array<string,string> $environment - Environment overrides scoped to this child process.
      *
      * @return Process - Completed process, including nonzero exits that the caller interprets.
      * @throws ExceptionInterface - When PHP cannot launch or monitor the command, or the command times out.
      */
-    public static function run(array $command, ?string $directory = null, ?string $input = null, ?float $timeout = 60.0): Process
-    {
+    public static function run(
+        array $command,
+        ?string $directory = null,
+        ?string $input = null,
+        ?float $timeout = 60.0,
+        array $environment = [],
+    ): Process {
         $reason = self::unavailableReason($timeout !== null);
         if ($reason !== null) {
             throw new RuntimeException($reason);
         }
 
-        $process = new Process($command, $directory, input: $input, timeout: $timeout);
+        $process = new Process($command, $directory, env: $environment, input: $input, timeout: $timeout);
         $process->run();
 
         return $process;

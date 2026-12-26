@@ -11,91 +11,89 @@ use RuntimeException;
 use Symfony\Component\Process\Exception\ExceptionInterface;
 
 /**
- * Extracts a Git ref into a temporary tree for branch-review analysis without checking out that ref.
- * Rejects empty refs, leading dashes, and unsupported characters; requested paths may restrict the archive.
- * Attempts to remove the intermediate tar on success or failure; callers own removal of successfully returned trees.
+ * Makes a temporary checkout for branch review, including files excluded from release archives.
+ * The caller removes the returned package with remove() after the comparison.
  */
 final readonly class GitArchiveSnapshot
 {
     /**
-     * Builds a temp snapshot of the ref's tree for the review to analyse, tidying up the intermediate
-     * archive whether the run succeeds or fails.
+     * Checks out the base files with Git's line endings and filters, leaving staged edits alone.
      *
-     * @param string       $projectRoot - Git working tree the archive is taken from.
-     * @param string       $ref - Git ref to snapshot (validated against a safe-character allowlist first).
-     * @param list<string> $paths - Optional path filters to include; empty archives the whole tree.
+     * @param string       $projectRoot - Package directory in the working tree.
+     * @param string       $ref         - Base ref to snapshot.
+     * @param list<string> $paths       - Optional path filters. An empty list selects the whole package.
      *
-     * @return string - Path to the extracted snapshot tree; an empty directory when path filters match nothing at the ref.
-     * @throws RuntimeException - When the temporary snapshot directory cannot be created.
-     * @throws DiffException - When the ref is unsafe or git/tar cannot produce the snapshot.
+     * @return string - Snapshot directory, empty when no requested path exists at the base ref.
+     * @throws RuntimeException - When the temporary directories cannot be created or moved.
+     * @throws DiffException - When the ref is unsafe or Git cannot produce the snapshot.
      */
     public function create(string $projectRoot, string $ref, array $paths = []): string
     {
         $ref      = $this->validatedRef($ref);
         $tempRoot = rtrim(sys_get_temp_dir(), '/') . '/gruff-review-' . bin2hex(random_bytes(6));
 
-        if (!mkdir($tempRoot, 0700, true) && !is_dir($tempRoot)) {
+        if (!mkdir($tempRoot, 0700)) {
             throw new RuntimeException(sprintf('Unable to create review snapshot directory "%s".', $tempRoot));
         }
 
-        $archivePath = $tempRoot . '.tar';
-
         try {
-
-            $hasPathFilter = $paths !== [];
-            $archivePaths  = $hasPathFilter ? $this->existingPathsInRef($projectRoot, $ref, $paths) : [];
-
-            // The user asked for paths, but none exist at this ref, so archiving would error - hand back an empty snapshot instead.
-            if ($hasPathFilter && $archivePaths === []) {
-
-                return $tempRoot;
+            // Mirror the package's location so Git can apply attributes from its parent directories.
+            $prefix   = rtrim($this->git($projectRoot, ['rev-parse', '--show-prefix']), "\n");
+            $checkout = $tempRoot . '/tree/';
+            $package  = $checkout . $prefix;
+            if (!mkdir($package, 0700, true)) {
+                throw new RuntimeException(sprintf('Unable to create review package directory "%s".', $package));
             }
 
-            $archiveCommand = ['git', 'archive', '--format=tar', '--output', $archivePath, $ref];
-
-            if ($archivePaths !== []) {
-                $archiveCommand[] = '--';
-                array_push($archiveCommand, ...$archivePaths);
+            // A destination prefix alone lets unstaged .gitattributes override the base ref's line endings and filters.
+            $environment = [
+                'GIT_DIR' => rtrim($this->git($projectRoot, ['rev-parse', '--absolute-git-dir']), "\n"),
+                'GIT_WORK_TREE' => $checkout,
+                'GIT_INDEX_FILE' => $tempRoot . '/index',
+            ];
+            $this->git($package, ['-c', 'core.splitIndex=false', 'read-tree', '--no-sparse-checkout', $ref], $environment);
+            if ($paths === []) {
+                $this->git($package, ['checkout-index', '--all'], $environment);
+            } else {
+                $files = $this->existingPathsInRef($projectRoot, $ref, $paths);
+                $this->git($package, ['checkout-index', '-z', '--stdin'], $environment, $files);
             }
 
-            $archiveProcess = Subprocess::run($archiveCommand, $projectRoot);
-
-
-            if (!$archiveProcess->isSuccessful()) {
-                throw new DiffException(trim($archiveProcess->getErrorOutput()) !== ''
-                                            ? trim($archiveProcess->getErrorOutput())
-                                            : sprintf('Unable to archive base ref "%s".', $ref));
+            // Move only the finished package out of the directory that owns the index and any lock file.
+            $snapshot = $tempRoot . '-snapshot';
+            if (!rename($package, $snapshot)) {
+                throw new RuntimeException(sprintf('Unable to move review snapshot to "%s".', $snapshot));
             }
 
-            $extractProcess = Subprocess::run(['tar', '-xf', $archivePath, '-C', $tempRoot]);
-
-
-            if (!$extractProcess->isSuccessful()) {
-                throw new DiffException(trim($extractProcess->getErrorOutput()) !== ''
-                                            ? trim($extractProcess->getErrorOutput())
-                                            : sprintf('Unable to extract base ref "%s".', $ref));
-            }
-
-
-            return $tempRoot;
-        } catch (\Throwable $throwable) {
-            // Extraction can fail after creating files. Remove the incomplete snapshot and let the review report the original error.
-            if (is_file($archivePath)) {
-                unlink($archivePath);
-            }
-            $this->remove($tempRoot);
-
-            if ($throwable instanceof ExceptionInterface) {
-                throw new DiffException('Git snapshot failed. ' . $throwable->getMessage(), previous: $throwable);
-            }
-
-            throw $throwable;
+            return $snapshot;
+        } catch (ExceptionInterface $exception) {
+            throw new DiffException('Git snapshot failed. ' . $exception->getMessage(), previous: $exception);
         } finally {
-            // The extracted tree is what we return; the intermediate .tar is always removed, success or not.
-            if (is_file($archivePath)) {
-                unlink($archivePath);
-            }
+            $this->remove($tempRoot);
         }
+    }
+
+    /**
+     * Runs a snapshot command and preserves Git's diagnostic for an unavailable comparison.
+     *
+     * @param string               $projectRoot - Package where Git resolves relative paths.
+     * @param list<string>         $arguments   - Git subcommand and options.
+     * @param array<string,string> $environment - Overrides for commands using the private index.
+     * @param string|null          $input       - NUL-separated file names for a filtered checkout.
+     *
+     * @return string - Git output with path separators and whitespace preserved.
+     * @throws DiffException - When Git exits unsuccessfully.
+     * @throws ExceptionInterface - When PHP cannot complete the command.
+     */
+    private function git(string $projectRoot, array $arguments, array $environment = [], ?string $input = null): string
+    {
+        $process = Subprocess::run(['git', ...$arguments], $projectRoot, $input, environment: $environment);
+        if (!$process->isSuccessful()) {
+            $error = trim($process->getErrorOutput());
+            throw new DiffException($error !== '' ? $error : 'Unable to check out the base ref for review.');
+        }
+
+        return $process->getOutput();
     }
 
     /**
@@ -137,47 +135,24 @@ final readonly class GitArchiveSnapshot
     }
 
     /**
-     * Limits the archive to files that exist at the requested ref, since a new file may exist only in the working tree.
+     * Selects tracked files at the base ref so newly added paths leave an empty snapshot.
      *
-     * @param string       $projectRoot - Working tree the git ls-tree runs in.
-     * @param string       $ref - Git ref whose tree is queried for the requested paths.
-     * @param list<string> $paths - Path filters normalised for Git before the query; escaping relative paths remain for Git to reject.
+     * @param string       $projectRoot - Working directory for the Git query.
+     * @param string       $ref         - Base ref to query.
+     * @param list<string> $paths       - Requested paths, which may include directories.
      *
-     * @return list<string> - Sorted, unique root-relative paths. Empty when no requested path matches a tracked file.
+     * @return string - NUL-separated package paths for checkout-index, empty if nothing matches.
      * @throws DiffException - When Git rejects the tree query.
-     * @throws ExceptionInterface - When PHP cannot complete the query. The caller removes the temporary snapshot before reporting the failure.
+     * @throws ExceptionInterface - When PHP cannot complete the query.
      */
-    private function existingPathsInRef(string $projectRoot, string $ref, array $paths): array
+    private function existingPathsInRef(string $projectRoot, string $ref, array $paths): string
     {
-        $candidatePaths = $this->normaliseArchivePaths($projectRoot, $paths);
-
-        if ($candidatePaths === []) {
-
-            return [];
+        $candidates = $this->normaliseSnapshotPaths($projectRoot, $paths);
+        if ($candidates === []) {
+            return '';
         }
 
-        $process = Subprocess::run(
-            array_merge(['git', 'ls-tree', '-r', '-z', '--name-only', $ref, '--'], $candidatePaths),
-            $projectRoot,
-        );
-
-
-        if (!$process->isSuccessful()) {
-            throw new DiffException(trim($process->getErrorOutput()) !== ''
-                                        ? trim($process->getErrorOutput())
-                                        : sprintf('Unable to list files for base ref "%s".', $ref));
-        }
-
-        $paths = array_values(array_filter(
-                                  explode("\0", $process->getOutput()),
-                                  // Drop the empty trailing entry the NUL-separated output leaves behind.
-                                  static fn(string $path): bool => $path !== '',
-                              ));
-        $paths = array_values(array_unique($paths));
-        sort($paths, SORT_STRING);
-
-        // No requested path matched a tracked file, so the caller archives nothing rather than reporting an error.
-        return $paths;
+        return $this->git($projectRoot, ['ls-tree', '-r', '-z', '--name-only', $ref, '--', ...$candidates]);
     }
 
     /**
@@ -189,7 +164,7 @@ final readonly class GitArchiveSnapshot
      *
      * @return list<string> - Sorted, de-duplicated filters; empty when every input was blank or an absolute path outside the tree.
      */
-    private function normaliseArchivePaths(string $projectRoot, array $paths): array
+    private function normaliseSnapshotPaths(string $projectRoot, array $paths): array
     {
         $root       = rtrim(PathHelper::canonical($projectRoot), '/');
         $normalised = [];
@@ -240,7 +215,7 @@ final readonly class GitArchiveSnapshot
      */
     private function validatedRef(string $ref): string
     {
-        // Restrict untrusted refs to a conservative character set and reject option-like values before invoking git archive.
+        // Reject option-like values before passing the ref to Git.
         if ($ref === '' || str_starts_with($ref, '-') || preg_match('/^[A-Za-z0-9._\/@^~+-]+$/', $ref) !== 1) {
             throw new DiffException(sprintf('Git archive base ref "%s" is not a safe git ref name.', $ref));
         }

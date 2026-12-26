@@ -30,12 +30,24 @@ final class GitArchiveSnapshotTest extends TestCase
     #[TestWith(['stream_select', 'HEAD', 'stream_select'])]
     #[TestWith(['stream_set_blocking', 'HEAD', 'stream_set_blocking'])]
     #[TestWith(['', 'does-not-exist', 'does-not-exist'])]
+    #[TestWith(['', 'HEAD', 'smudge'])]
     public function testFailedCreateLeavesNoSnapshot(string $function, string $ref, string $reason): void
     {
         $this->skipWhenGitIsUnavailable();
         $repo          = $this->repoWithBaseFiles();
         $temporaryRoot = $this->tempDir('gruff-snapshot-');
         try {
+            if ($reason === 'smudge') {
+                // Fail during checkout, after read-tree has created the private index.
+                if (!is_dir($repo . '/.git/info')) {
+                    mkdir($repo . '/.git/info');
+                }
+                file_put_contents($repo . '/.git/info/attributes', "src/Target.php filter=broken\n");
+                $this->runGit($repo, 'config', 'filter.broken.smudge', 'false');
+                $this->runGit($repo, 'config', 'filter.broken.required', 'true');
+            }
+            $index = file_get_contents($repo . '/.git/index');
+            self::assertNotFalse($index);
             $probe = <<<'PHP'
                 require 'vendor/autoload.php';
                 try {
@@ -49,6 +61,7 @@ final class GitArchiveSnapshotTest extends TestCase
             ], dirname(__DIR__, 2));
             $process->mustRun();
             self::assertStringContainsString($reason, $process->getOutput());
+            self::assertSame($index, file_get_contents($repo . '/.git/index'));
             self::assertSame(['.', '..'], scandir($temporaryRoot));
         } finally {
             $this->removeDir($temporaryRoot);
@@ -84,7 +97,69 @@ final class GitArchiveSnapshotTest extends TestCase
     }
 
     /**
-     * Verify create archives only requested base paths.
+     * Files left out of release archives still contribute findings on the base branch.
+     *
+     * @return void - Checks a single excluded file and a file under an excluded directory.
+     */
+    public function testCreateIncludesFilesAndDirectoriesMarkedExportIgnore(): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $repo      = $this->repoWithBaseFiles();
+        $snapshots = new GitArchiveSnapshot();
+
+        try {
+            $snapshot = $snapshots->create($repo, 'HEAD');
+            self::assertFileExists($snapshot . '/src/Unrelated.php');
+            self::assertFileExists($snapshot . '/big/Unrelated.txt');
+        } finally {
+            if (isset($snapshot)) {
+                $snapshots->remove($snapshot);
+            }
+            $this->removeDir($repo);
+        }
+    }
+
+    /**
+     * A nested package needs paths relative to its own root and the parent attributes from the base ref.
+     *
+     * @param list<string> $paths - Optional package-relative paths from the review.
+     *
+     * @return void - Checks package contents, checkout line endings and separate staged and unstaged edits.
+     */
+    #[TestWith([[]])]
+    #[TestWith([['Target.php', 'Added.php']])]
+    public function testCreatePreservesNestedPackageAndProjectIndex(array $paths): void
+    {
+        $this->skipWhenGitIsUnavailable();
+        $repo      = $this->repoWithBaseFiles();
+        $snapshots = new GitArchiveSnapshot();
+
+        try {
+            $target = $repo . '/src/Target.php';
+            file_put_contents($target, "<?php\nstaged();\n");
+            $this->runGit($repo, 'add', 'src/Target.php');
+            file_put_contents($target, "<?php\nunstaged();\n");
+            // Only the checkout of HEAD should still use CRLF.
+            file_put_contents($repo . '/.gitattributes', "src/Target.php text eol=lf\n");
+            $index = file_get_contents($repo . '/.git/index');
+            self::assertNotFalse($index);
+
+            $snapshot = $snapshots->create($repo . '/src', 'HEAD', $paths);
+
+            self::assertSame($index, file_get_contents($repo . '/.git/index'));
+            self::assertSame("<?php\nunstaged();\n", file_get_contents($target));
+            self::assertSame($paths === [] ? ['Target.php', 'Unrelated.php'] : ['Target.php'], $this->filesBelow($snapshot));
+            self::assertSame("<?php\r\nfinal class Target {}\r\n", file_get_contents($snapshot . '/Target.php'));
+        } finally {
+            if (isset($snapshot)) {
+                $snapshots->remove($snapshot);
+            }
+            $this->removeDir($repo);
+        }
+    }
+
+    /**
+     * Verify create copies only requested base paths.
      *
      * @return void - Asserts the target exists and the unrelated file and directory are absent.
      */
@@ -220,7 +295,8 @@ final class GitArchiveSnapshotTest extends TestCase
         file_put_contents($repo . '/src/Unrelated.php', "<?php\nfinal class Unrelated {}\n");
         file_put_contents($repo . '/big/Unrelated.txt', "not php\n");
 
-        $this->runGit($repo, ...['add', 'src/Target.php', 'src/Unrelated.php', 'big/Unrelated.txt']);
+        file_put_contents($repo . '/.gitattributes', "src/Unrelated.php export-ignore\nbig export-ignore\nsrc/Target.php text eol=crlf\n");
+        $this->runGit($repo, 'add', '.gitattributes', 'src/Target.php', 'src/Unrelated.php', 'big/Unrelated.txt');
         $this->runGit($repo, 'commit', '-m', 'base');
 
         return $repo;

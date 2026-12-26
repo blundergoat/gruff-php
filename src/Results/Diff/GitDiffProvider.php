@@ -18,9 +18,11 @@ use Symfony\Component\Process\Process;
 final readonly class GitDiffProvider
 {
     /**
-     * The parser needs plain hunk headers and predictable a/ and b/ prefixes even when Git uses colours or mnemonic prefixes.
+     * Match line numbers to the source even when Git uses a text converter, colours or mnemonic prefixes.
      */
-    public const PATCH_OPTIONS = ['--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--unified=0', '--no-ext-diff', '--find-renames'];
+    public const PATCH_OPTIONS = [
+        '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--unified=0', '--no-ext-diff', '--no-textconv', '--find-renames',
+    ];
 
     /**
      * Selects the changed paths and line ranges in the scanned package.

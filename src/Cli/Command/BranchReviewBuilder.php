@@ -27,7 +27,7 @@ use RuntimeException;
 /**
  * Powers `gruff-php analyse --diff-vs=<ref>`, which shows users what their branch changed against a base ref.
  *
- * It scans a git-archive snapshot and compares findings as introduced, removed, or unchanged.
+ * It scans a temporary checkout of the base ref and compares findings as introduced, removed, or unchanged.
  * Missing review input returns null and a failed comparison becomes a diagnostic, preserving the user's ordinary scan.
  */
 final readonly class BranchReviewBuilder
@@ -126,7 +126,7 @@ final readonly class BranchReviewBuilder
                 deltaScore:    $this->deltaVersusBase($scoreContext->currentScore, $baseScore->composite?->score),
             );
         } catch (DiffException | RuntimeException $exception) {
-            // A missing base ref or unreadable git archive can block comparison; keep the ordinary scan and report review mode as unavailable.
+            // If Git cannot produce the base snapshot, keep the ordinary scan and report review mode as unavailable.
             $diagnostics[] = new RunDiagnostic(
                 type:    'review-mode-error',
                 message: $exception->getMessage(),
@@ -290,8 +290,7 @@ final readonly class BranchReviewBuilder
     }
 
     /**
-     * Decides which files the base-ref snapshot must contain so the copy from `git archive` is no
-     * wider than the comparison actually needs. Drives how much of the base ref gets checked out.
+     * Limits the base checkout to the files the comparison needs.
      *
      * @param string                $projectRoot              - Project root the requested paths resolve to.
      * @param AnalyseCommandOptions $options                  - Effective CLI options; sets changed-only scope.
