@@ -2,6 +2,12 @@
 
 gruff-php reads YAML configuration and applies it before rule analysis.
 
+## Starting a project
+
+Run `vendor/bin/gruff-php init` to create `.gruff-php.yaml`. The starter lists ignored paths and the 16 accepted abbreviations. Rules inherit the installed defaults. Uncomment the `size.file-length` example to set a limit and severity together.
+
+For an existing project, [review the upgrade instructions](../UPGRADING.md#refresh-your-config-after-upgrading) before running `init --force`. It keeps local ignores and settings that differ from current defaults, then lists each redundant setting it removed.
+
 ## Discovery
 
 Default discovery checks the project root in this order:

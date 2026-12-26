@@ -5,7 +5,15 @@ Every break below is the one this port's own `CHANGELOG.md` records; nothing her
 
 ## Refresh your config after upgrading
 
-After upgrading `gruff-php` with Composer, save a copy of `.gruff-php.yaml` and run `vendor/bin/gruff-php init --force` from the project root. The command keeps ignored paths and resets rule settings to the shipped defaults. Review the config diff and reapply any rule overrides you still need before committing it.
+Save a copy of `.gruff-php.yaml` before running `vendor/bin/gruff-php init --force`. Review the diff and the list of removed settings. The command keeps your ignored paths and settings that differ from the installed defaults. It removes matching values, including any you pinned deliberately. Add those pins back if you want to keep them across future upgrades.
+
+When the file uses `extends`, `init --force` keeps the local settings. A value that matches a built-in default can still override the parent file.
+
+A 0.6.0 starter can still disable `security.debug-mode-enabled`, `security.disabled-ssl-verification` and `security.header-injection`. Remove their `enabled: false` settings to use the current defaults. Keep any disable you still need.
+
+Older starters can still pin a previous default. To adopt a changed default, delete the old override and run `vendor/bin/gruff-php analyse .` to review the effect. If the rule has no other settings, delete its whole entry.
+
+For legacy YAML, run `vendor/bin/gruff-php migrate-config --config .gruff-php.yaml --output gruff-php.migrated.yaml` first. Review the new file before replacing the original. To roll back, restore the original file and the version of Gruff that read it.
 
 ## What is stable within a minor line, such as `0.8.x`
 
@@ -78,9 +86,8 @@ Upgrade with `composer require --dev blundergoat/gruff-php:^0.8`.
    (or `--dry-run` first). Migration moves legacy `minimumSeverity` command maps to `failOn`,
    drops `allowlists.secretPreviews`, removes verified retired rule IDs across `rules:` and
    `selection`, renames `docs.missing-public-phpdoc` to `docs.missing-phpdoc`, and leaves the
-   original file untouched. Review the migrated file and move it into place, or run
-   `gruff-php init --force` to regenerate registry defaults while preserving `paths.ignore` and
-   valid `failOn` settings.
+   original file untouched. Review the migrated file and move it into place. To remove redundant
+   settings on the current release, see [Refresh your config after upgrading](#refresh-your-config-after-upgrading).
 4. Carry a `0.5` (`gruff.baseline.v2`) baseline forward rather than regenerating it, so previously
    reviewed findings stay reviewed. A 0.5 config no longer loads, so either run this after the
    migrated config is in place, or point `--config` at it as shown:
