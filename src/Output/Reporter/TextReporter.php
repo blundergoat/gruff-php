@@ -7,6 +7,8 @@ namespace GruffPhp\Output\Reporter;
 use GruffPhp\Engine\Analysis\AnalysisReport;
 use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Engine\Analysis\SensitiveExclusionSummary;
+use GruffPhp\Results\Baseline\BaselineReport;
+use GruffPhp\Results\Finding\BaselineIdentity;
 use GruffPhp\Results\Baseline\BaselineStore;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Results\Mutation\MutationAnalysisResult;
@@ -19,6 +21,33 @@ use GruffPhp\Results\Mutation\MutationAnalysisResult;
  */
 final readonly class TextReporter
 {
+    /**
+     * Print accepted and unsaved counts, then list only findings that still need attention.
+     *
+     * @param AnalysisReport $report    - Scan results after a successful write.
+     * @param BaselineReport $baseline  - Saved counts before presentation filters.
+     * @param string|null    $requested - Destination typed from the launch directory.
+     * @return string - Receipt and reload instructions for a non-default destination.
+     */
+    public function writeReceipt(AnalysisReport $report, BaselineReport $baseline, ?string $requested): string
+    {
+        $path  = $requested ?? BaselineStore::DEFAULT_FILENAME;
+        $lines = [sprintf('Baseline saved to %s (%d accepted, %d sensitive, %d with #).', $path, $baseline->accepted, $baseline->sensitiveCounted, $baseline->separatorCount)];
+        if ($baseline->path !== BaselineStore::DEFAULT_FILENAME) {
+            // Shell-safe names stay readable. Quote the rest as a single reload argument.
+            $argument = preg_match('~^[A-Za-z0-9_@%+=:,./-]+$~D', $path) === 1 ? $path : escapeshellarg($path);
+            $lines[]  = sprintf('Load this file with --baseline %s.', $argument);
+        }
+        $this->appendDiagnostics($lines, $report->diagnostics);
+        foreach ($report->findings as $item) {
+            if (!BaselineIdentity::hasIdentity($item)) {
+                $lines[] = sprintf('- [%s] %s %s', $item->severity->value, $item->filePath, $item->ruleId);
+            }
+        }
+
+        return implode(PHP_EOL, $lines) . PHP_EOL;
+    }
+
     /**
      * Minimum displayed finding count that adds a `summary` hint to the text report.
      */
@@ -97,7 +126,7 @@ final readonly class TextReporter
      * Makes suppressed findings visible through their counts and configured or contract-provided reasons.
      * Appends the suppression summary supplied by the exclusion audit.
      *
-     * @param list<string>   $lines - Output buffer appended in place; untouched when nothing was suppressed.
+     * @param list<string>   $lines  - Output buffer appended in place; untouched when nothing was suppressed.
      * @param AnalysisReport $report - Report whose sensitive-exclusion audit rows are summarised.
      *
      * @return void - Appends one suppression line when the total is nonzero; otherwise leaves the buffer unchanged.
@@ -118,7 +147,7 @@ final readonly class TextReporter
     /**
      * Appends a summary command hint when the displayed finding count reaches the volume threshold.
      *
-     * @param list<string> $lines - Output buffer; receives the hint at or above the threshold.
+     * @param list<string> $lines        - Output buffer; receives the hint at or above the threshold.
      * @param int          $findingCount - Total finding count this report rendered; gates whether the hint appears.
      *
      * @return void - Adds a blank line, explanatory hint, and suggested command when the threshold is reached.
@@ -141,7 +170,7 @@ final readonly class TextReporter
     /**
      * Lists up to five rules with the largest count reductions and up to five with the largest increases.
      *
-     * @param list<string>   $lines - Output buffer appended in place; left untouched when no review is attached.
+     * @param list<string>   $lines  - Output buffer appended in place; left untouched when no review is attached.
      * @param AnalysisReport $report - Report whose attached branch-review supplies the per-rule deltas, if any.
      *
      * @return void - Appends a rule-delta section only when the review has nonzero rule changes.
@@ -203,7 +232,7 @@ final readonly class TextReporter
      * Prints the branch-review block: the base ref, the introduced/removed/unchanged tallies, the
      * available score delta, and each newly introduced finding - the "what did my change do" view.
      *
-     * @param list<string>   $lines - Output buffer appended in place; left untouched when no review is attached.
+     * @param list<string>   $lines  - Output buffer appended in place; left untouched when no review is attached.
      * @param AnalysisReport $report - Report whose attached branch-review supplies the base ref and finding sets.
      *
      * @return void - Appends review totals, an available score delta, and any introduced findings.
@@ -254,7 +283,7 @@ final readonly class TextReporter
      * Prints the Score block a user scans to judge overall health: scope, the drivers behind the
      * grade, any diff context, then a per-pillar grade line for naming, complexity, security, and so on.
      *
-     * @param list<string>   $lines - Output buffer appended in place; left untouched when the report has no score.
+     * @param list<string>   $lines  - Output buffer appended in place; left untouched when the report has no score.
      * @param AnalysisReport $report - Report supplying the composite score, per-pillar grades, and diff context.
      *
      * @return void - Appends score, diff/filter context, and pillar grades when a score is available.
@@ -306,7 +335,7 @@ final readonly class TextReporter
      * Prints the Baseline block: where the accepted-debt file lives, how many findings it
      * suppressed this run, how the recorded set moved, and tips for committing or refreshing it.
      *
-     * @param list<string>   $lines - Output buffer appended in place; left untouched when the report has no baseline.
+     * @param list<string>   $lines  - Output buffer appended in place; left untouched when the report has no baseline.
      * @param AnalysisReport $report - Report supplying baseline movement counts and the stale-entry resolution flag.
      *
      * @return void - Appends baseline details and tips; generated baselines stop before resolved-entry listing.
@@ -378,7 +407,7 @@ final readonly class TextReporter
      * Prints the Mutation block when a mutation run is in scope: the MSI scores, surviving-mutant
      * counts, status breakdown, any baseline delta and budget verdict, and a per-file table.
      *
-     * @param list<string> $lines - Output buffer appended in place.
+     * @param list<string>                $lines    - Output buffer appended in place.
      * @param MutationAnalysisResult|null $mutation - Result to render; null leaves the buffer unchanged.
      *
      * @return void - Appends mutation totals and available context, comparison, budget, and file details.
@@ -534,7 +563,7 @@ final readonly class TextReporter
      * Renders run diagnostics, using a file location when known and otherwise the supplied path.
      * A diagnostic without either location still renders its type and message.
      *
-     * @param list<string>        $lines - Output buffer appended in place after the Diagnostics heading.
+     * @param list<string>        $lines       - Output buffer appended in place after the Diagnostics heading.
      * @param list<RunDiagnostic> $diagnostics - Run diagnostics to render; empty suppresses the whole section.
      *
      * @return void - Appends the Diagnostics section when the supplied list is nonempty.
@@ -563,7 +592,7 @@ final readonly class TextReporter
                 $location = $diagnostic->path;
             }
 
-            $prefix  = strtoupper(str_replace('-', '-', $diagnostic->type));
+            $prefix = strtoupper(str_replace('-', '-', $diagnostic->type));
 
             $lines[] = $location === null
                 ? sprintf('  [%s] %s', $prefix, $diagnostic->message)

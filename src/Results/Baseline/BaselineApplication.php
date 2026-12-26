@@ -6,6 +6,7 @@ namespace GruffPhp\Results\Baseline;
 
 use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Results\Diff\DiffResult;
+use GruffPhp\Results\Finding\BaselineIdentity;
 use GruffPhp\Results\Finding\DeclarationInventory;
 use GruffPhp\Results\Finding\Finding;
 
@@ -23,10 +24,10 @@ final readonly class BaselineApplication
     /**
      * Reads a baseline and hands back only the findings it does not already cover, with none of the report accounting.
      *
-     * @param string        $projectRoot - Project root used to resolve the baseline path.
-     * @param string        $baselinePath - Baseline path to read, relative to the project root when not absolute.
-     * @param list<Finding> $findings - Live findings to test against the baseline before reporting.
-     * @param DeclarationInventory|null $inventory - Scanned occurrences used for ordinals; null ranks only the supplied findings.
+     * @param string                    $projectRoot  - Project root used to resolve the baseline path.
+     * @param string                    $baselinePath - Baseline path to read, relative to the project root when not absolute.
+     * @param list<Finding>             $findings     - Live findings to test against the baseline before reporting.
+     * @param DeclarationInventory|null $inventory    - Scanned occurrences used for ordinals; null ranks only the supplied findings.
      *
      * @return list<Finding> - The gated findings; empty when the baseline covered every one of them.
      * @throws BaselineException - If the file is unreadable or invalid, belongs to another port, or a finding cannot be identified.
@@ -41,13 +42,14 @@ final readonly class BaselineApplication
     /**
      * Picks the one baseline action the user's flags asked for and reshapes the findings list to match before reporting.
      *
-     * @param string $projectRoot - Root used to resolve baseline paths.
-     * @param BaselineApplicationOptions $options - Generation, migration, and application options; generation takes precedence.
-     * @param list<Finding> $findings - Replaced with unsuppressed findings when an existing baseline is applied.
-     * @param DiffResult|null $diff - Active diff skips resolved-entry checks; null or inactive does not.
-     * @param list<RunDiagnostic> $diagnostics - Receives baseline errors and collision warnings.
-     * @param bool $hasPartialScope - True to skip resolved-entry checks for an incomplete scan.
-     * @param bool $hasPathScope - True when the requested paths cover part of the project, which also skips resolved-entry checks.
+     * @param string                     $projectRoot     - Root used to resolve baseline paths.
+     * @param BaselineApplicationOptions $options         - Generation, migration, and application options; generation takes precedence.
+     * @param list<Finding>              $findings        - Replaced with unsuppressed findings when an existing baseline is applied.
+     * @param DiffResult|null            $diff            - Active diff skips resolved-entry checks; null or inactive does not.
+     * @param list<RunDiagnostic>        $diagnostics     - Receives baseline errors and collision warnings.
+     * @param bool                       $hasPartialScope - True to skip resolved-entry checks for an incomplete scan.
+     * @param bool                       $hasPathScope    - A partial scan skips resolved-entry checks.
+     * @param BaselineCoverage|null      $coverage        - File and rule coverage for an ordinary save.
      *
      * @return BaselineReport|null - Report for a successful action; null if skipped or if a baseline error is recorded.
      */
@@ -59,6 +61,7 @@ final readonly class BaselineApplication
         array &$diagnostics,
         bool $hasPartialScope = false,
         bool $hasPathScope = false,
+        ?BaselineCoverage $coverage = null,
     ): ?BaselineReport {
         $baselineStore = new BaselineStore($projectRoot);
 
@@ -71,7 +74,7 @@ final readonly class BaselineApplication
                 }
             }
 
-            return $this->generate($baselineStore, $options, $findings, $diagnostics, DeclarationInventory::forFindings($projectRoot, $findings));
+            return $this->generate($baselineStore, $options, $findings, $diagnostics, DeclarationInventory::forFindings($projectRoot, $findings), $coverage);
         }
 
         // No baseline in play, so every finding stands and the run carries no baseline section at all.
@@ -104,12 +107,13 @@ final readonly class BaselineApplication
     /**
      * Writes a new baseline, from the current findings alone or carried across from a 0.5 file the user is migrating.
      *
-     * @param BaselineStore $store - Store that writes and locates the baseline file.
-     * @param BaselineApplicationOptions $options - Output path and optional 0.5 migration input.
-     * @param list<Finding> $findings - Findings to record; migration retains only those covered by the 0.5 rows.
-     * @param list<RunDiagnostic> $diagnostics - Receives a baseline-error entry when validation, migration, or writing fails.
-     * @param DeclarationInventory|null $inventory - Scanned occurrences used for ordinals; null ranks only the supplied findings.
+     * @param BaselineStore              $store       - Store that writes and locates the baseline file.
+     * @param BaselineApplicationOptions $options     - Output path and optional 0.5 migration input.
+     * @param list<Finding>              $findings    - Findings to record; migration retains only those covered by the 0.5 rows.
+     * @param list<RunDiagnostic>        $diagnostics - Receives a baseline-error entry when validation, migration, or writing fails.
+     * @param DeclarationInventory|null  $inventory   - Scanned occurrences used for ordinals; null ranks only the supplied findings.
      *
+     * @param BaselineCoverage|null $coverage - Protects existing unchecked entries.
      * @return BaselineReport|null - Written-baseline report; null when a caught baseline error is recorded as a diagnostic.
      */
     private function generate(
@@ -118,6 +122,7 @@ final readonly class BaselineApplication
         array $findings,
         array &$diagnostics,
         ?DeclarationInventory $inventory,
+        ?BaselineCoverage $coverage,
     ): ?BaselineReport {
         $outputPath = $options->generateBaselinePath ?? BaselineStore::DEFAULT_FILENAME;
 
@@ -125,13 +130,14 @@ final readonly class BaselineApplication
             // Generation protects older schemas at the default filename unless --force authorizes overwriting them.
             $store->requireOverwritableDefaultPath($outputPath, $options->shouldForceBaselineOverwrite);
 
+            $coverage = $options->shouldForceBaselineOverwrite ? null : $coverage;
             // A migration re-identifies the 0.5 reviews from this scan and writes them beside the original, which stays byte-identical.
             if ($options->migrateBaselinePath !== null) {
-                $migration       = $store->migrate($options->migrateBaselinePath, $outputPath, $findings, $inventory);
+                $migration       = $store->migrate($options->migrateBaselinePath, $outputPath, $findings, $inventory, $coverage);
                 $baseline        = $migration->writtenBaseline;
                 $staleEvaluation = 'migrated';
             } else {
-                $baseline        = $store->write($outputPath, $findings, $inventory);
+                $baseline        = $store->write($outputPath, $findings, $inventory, $coverage);
                 $staleEvaluation = 'generated';
             }
         } catch (BaselineException $exception) {
@@ -154,20 +160,22 @@ final readonly class BaselineApplication
             staleEvaluation:    $staleEvaluation,
             source:             $outputPath === BaselineStore::DEFAULT_FILENAME ? BaselineReport::SOURCE_DEFAULT : BaselineReport::SOURCE_EXPLICIT,
             sensitiveCounted:   $baseline->sensitiveTotal(),
+            accepted:           array_sum(array_column($baseline->entries, 'count')),
+            separatorCount:     count(array_filter($findings, static fn(Finding $item): bool => BaselineIdentity::isEligible($item) && !BaselineIdentity::hasIdentity($item))),
         );
     }
 
     /**
      * Applies an already-recorded baseline: reads it, hides the findings the user previously reviewed, and reports what moved.
      *
-     * @param BaselineStore $store - Store that reads the baseline file from disk.
-     * @param BaselineApplicationOptions $options - Baseline path and its explicit or default source classification.
-     * @param list<Finding> $findings - Replaced with the unsuppressed findings after successful application.
-     * @param DiffResult|null $diff - Active diff skips resolved-entry checks; null or inactive does not.
-     * @param list<RunDiagnostic> $diagnostics - Receives baseline read/matching errors and collision warnings.
-     * @param bool $hasPartialScope - True to skip resolved-entry checks for an incomplete scan.
-     * @param bool $hasPathScope - True when the requested paths cover part of the project, which also skips resolved-entry checks.
-     * @param DeclarationInventory|null $inventory - Scanned occurrences used for ordinals; null ranks only the supplied findings.
+     * @param BaselineStore              $store           - Store that reads the baseline file from disk.
+     * @param BaselineApplicationOptions $options         - Baseline path and its explicit or default source classification.
+     * @param list<Finding>              $findings        - Replaced with the unsuppressed findings after successful application.
+     * @param DiffResult|null            $diff            - Active diff skips resolved-entry checks; null or inactive does not.
+     * @param list<RunDiagnostic>        $diagnostics     - Receives baseline read/matching errors and collision warnings.
+     * @param bool                       $hasPartialScope - True to skip resolved-entry checks for an incomplete scan.
+     * @param bool                       $hasPathScope    - A partial scan skips resolved-entry checks.
+     * @param DeclarationInventory|null  $inventory       - Scanned occurrences used for ordinals; null ranks only the supplied findings.
      *
      * @return BaselineReport|null - Applied-baseline report; null when a caught baseline error is recorded as a diagnostic.
      */
@@ -197,12 +205,12 @@ final readonly class BaselineApplication
 
         // Every collision is reported by name so the user can see which identity could not separate two declarations; none is hidden.
         foreach ($application['collisions'] as $collision) {
-            $declarationCount = count($collision['subjects']);
-            $collidingSubjects      = implode(', ', $collision['subjects']);
+            $declarationCount  = count($collision['subjects']);
+            $collidingSubjects = implode(', ', $collision['subjects']);
 
             $diagnostics[] = new RunDiagnostic(
-                type:     'baseline-collision',
-                message:  "collision: identity {$collision['identity']} covers {$declarationCount} declarations of {$collidingSubjects}"
+                type:    'baseline-collision',
+                message: "collision: identity {$collision['identity']} covers {$declarationCount} declarations of {$collidingSubjects}"
                     . " for rule {$collision['ruleId']} in {$collision['path']}; none is suppressed",
                 filePath: $collision['path'],
                 isFatal:  false,

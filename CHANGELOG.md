@@ -4,6 +4,11 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ## Unreleased
 
+### Changed
+
+- `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
+- A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
+
 ### Fixed
 
 - `--diff-base` now includes files marked `export-ignore`, so `--fail-on-new` can report fewer new findings on unchanged code.

@@ -64,8 +64,12 @@ in `.gruff-php.yaml`.
 Generate an adoption baseline after reviewing current findings:
 
 ```sh
-vendor/bin/gruff-php analyse src --generate-baseline --fail-on none
+vendor/bin/gruff-php analyse src --generate-baseline
 ```
+
+Refresh the baseline with the same paths and settings used to create it. A file filter, a rule selection, a different config or a deep scan limit can leave old reviews unchecked. If a refresh would lose any of them, it exits `2` without changing the file. Use `--force` only after reviewing what will be discarded. Keep changed-line checks separate from baseline generation.
+
+A successful save exits `0` when it accepts every finding. Check the receipt for sensitive findings and symbols containing `#`. They remain subject to the gate. Use `--baseline gruff-php-baseline.json` to load a file saved with `--generate-baseline gruff-php-baseline.json` when several Gruff tools share a folder.
 
 Future scans auto-apply `gruff-baseline.json` when present. Use
 `--no-baseline` to audit the full unsuppressed result.

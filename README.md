@@ -77,7 +77,7 @@ vendor/bin/gruff-php analyse --fail-on warning
 vendor/bin/gruff-php analyse --format sarif --fail-on none > gruff-php.sarif
 
 # Generate a fresh-start baseline.
-vendor/bin/gruff-php analyse --generate-baseline --fail-on none
+vendor/bin/gruff-php analyse --generate-baseline
 
 # Start the local dashboard.
 vendor/bin/gruff-php dashboard
@@ -162,7 +162,7 @@ A security-only gate can skip the adoption baseline:
 vendor/bin/gruff-php analyse --profile security --no-baseline --fail-on warning
 ```
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. If a filtered save would discard unchecked reviews, it exits `2` and preserves the baseline. Use a separate filename for the filtered scan, or pass `--force` to discard those reviews.
 
 ## Configuration
 
@@ -229,14 +229,19 @@ Baselines suppress reviewed findings by counted identity, so a team can freeze k
 - **Except unnamed declarations:** A finding inside an unnamed closure or arrow function, or on an anonymous class itself, carries that declaration's line in its symbol (such as `closure@31`), so lines added above it make the finding look new.
 - **No baselining secrets:** Sensitive-data findings are never baseline-eligible. Generated baselines count them under `sensitive.counts` with no rows, so secrets stay visible until fixed or recorded with a reason under `sensitiveExclusions`.
 - **Legacy baselines fail closed (exit `2`):** Carry a `gruff.baseline.v2` file forward once with `analyse --migrate-baseline <old> --generate-baseline <new>`, after migrating any 0.5 config or pointing `--config` at the migrated file (the original stays untouched). A `gruff.baseline.v1` file cannot be migrated (`--migrate-baseline` refuses it); regenerate it from a reviewed scan with `analyse --generate-baseline <new path>`, or in place with `--force` at the default `gruff-baseline.json`.
-- **Save from a full run:** `--generate-baseline` records only what the run checked. It exits with code `2` with `--diff`, `--since`, `--changed-ranges` or `--changed-only`, and does not replace another Gruff tool's `gruff-baseline.json` without `--force`.
 - **Known blind spot:** Because rows match by `count`, fixing one instance while adding another under the same identity stays within budget and looks unchanged.
 
 ```bash
-vendor/bin/gruff-php analyse --generate-baseline --fail-on none
+vendor/bin/gruff-php analyse --generate-baseline
 vendor/bin/gruff-php analyse --baseline=gruff-baseline.json --fail-on warning
 vendor/bin/gruff-php analyse --no-baseline --fail-on none
 ```
+
+Run `analyse . --generate-baseline` to save `gruff-baseline.json` at the project root. The next scan loads it automatically. In a folder shared with another Gruff tool, use a separate filename for each tool. For example, save with `--generate-baseline gruff-php-baseline.json` and load with `--baseline gruff-php-baseline.json`. Both paths start in the directory where you run the command.
+
+The receipt counts accepted occurrences. Sensitive findings and findings whose symbol contains `#` stay visible and count towards the exit status. Only these unsaved findings can trip `--fail-on` during a successful save.
+
+A narrower scan that would drop unchecked reviews exits `2` and leaves the file unchanged. Rerun the original scan or use `--force` if you intend to discard those reviews. Changed-line scans cannot save a baseline, even with `--force`.
 
 Changed-code scans narrow findings to edited regions and report how many findings were filtered out:
 

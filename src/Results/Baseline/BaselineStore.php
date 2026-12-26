@@ -215,12 +215,12 @@ final readonly class BaselineStore
      */
     public function requireOverwritableDefaultPath(string $outputPath, bool $shouldForce): void
     {
-        // Custom filenames and explicit force leave overwrite responsibility with the caller.
-        if ($shouldForce || basename($outputPath) !== self::DEFAULT_FILENAME) {
+        $absolutePath = $this->absolutePath($outputPath);
+        // A custom alias can still write through to the shared default.
+        if ($shouldForce || (basename($outputPath) !== self::DEFAULT_FILENAME
+            && basename(realpath($absolutePath) ?: $absolutePath) !== self::DEFAULT_FILENAME)) {
             return;
         }
-
-        $absolutePath = $this->absolutePath($outputPath);
 
 
         // A new default destination has no earlier review file to protect.
@@ -308,17 +308,37 @@ final readonly class BaselineStore
      * @param list<Finding>             $findings  - Findings to record. Sensitive findings contribute to counts only.
      * @param DeclarationInventory|null $inventory - Scanned variable positions for stable ordinals; null ranks only the supplied findings.
      *
+     * @param BaselineCoverage|null $coverage - Checks lost occurrences before replacement unless explicitly forced.
      * @return BaselineData - The baseline exactly as persisted, so callers can report what was written without re-reading the file.
      * @throws BaselineException - When a finding cannot be identified or the file cannot be encoded or written.
      */
-    public function write(string $path, array $findings, ?DeclarationInventory $inventory = null): BaselineData
+    public function write(string $path, array $findings, ?DeclarationInventory $inventory = null, ?BaselineCoverage $coverage = null): BaselineData
     {
-        $document        = $this->documentFromFindings($findings, $inventory);
-        $writtenBaseline = new BaselineData($path, BaselineIdentity::TOOL_LANGUAGE, $document['entries'], $document['sensitiveByRule']);
-
+        $writtenBaseline = $this->prepare($path, $findings, $inventory);
+        if ($coverage !== null && is_file($this->absolutePath($path))) {
+            $previous = $this->read($path);
+            if ($previous->toolLanguage === BaselineIdentity::TOOL_LANGUAGE) {
+                $coverage->check($previous, $writtenBaseline);
+            }
+        }
         $this->persist($path, $writtenBaseline);
 
         return $writtenBaseline;
+    }
+
+    /**
+     * Build the same occurrence counts for a write and for checking a configuration override.
+     *
+     * @param string                    $path      - Label for the baseline.
+     * @param list<Finding>             $findings  - Findings from one complete scan.
+     * @param DeclarationInventory|null $inventory - Declaration positions for line-free ordinals.
+     * @return BaselineData - Counts ready to compare or save.
+     */
+    public function prepare(string $path, array $findings, ?DeclarationInventory $inventory): BaselineData
+    {
+        $document = $this->documentFromFindings($findings, $inventory);
+
+        return new BaselineData($path, BaselineIdentity::TOOL_LANGUAGE, $document['entries'], $document['sensitiveByRule']);
     }
 
     /**
@@ -332,10 +352,11 @@ final readonly class BaselineStore
      * @param list<Finding>             $findings   - Current findings to match by file, rule, and message up to the legacy count.
      * @param DeclarationInventory|null $inventory  - Scanned variable positions for stable ordinals; null ranks only the supplied findings.
      *
+     * @param BaselineCoverage|null $coverage - Checks the migrated counts before replacing earlier reviews.
      * @return BaselineMigration - The written baseline plus how many findings were carried and how many were sensitive.
      * @throws BaselineException - When the paths are not distinct, the input is not a 0.5 file, or the input changed during the migration.
      */
-    public function migrate(string $legacyPath, string $outputPath, array $findings, ?DeclarationInventory $inventory = null): BaselineMigration
+    public function migrate(string $legacyPath, string $outputPath, array $findings, ?DeclarationInventory $inventory = null, ?BaselineCoverage $coverage = null): BaselineMigration
     {
         $legacyAbsolute = $this->absolutePath($legacyPath);
         $outputAbsolute = $this->absolutePath($outputPath);
@@ -378,7 +399,7 @@ final readonly class BaselineStore
             throw new BaselineException(sprintf('Migration changed the 0.5 input %s; the retreat path is no longer intact.', $legacyPath));
         }
 
-        $writtenBaseline = $this->write($outputPath, $accepted, $inventory);
+        $writtenBaseline = $this->write($outputPath, $accepted, $inventory, $coverage);
 
         // Re-verify after persistence so any write-through to the legacy file fails loudly instead of returning success.
         if (file_get_contents($legacyAbsolute) !== $before) {
@@ -605,6 +626,25 @@ final readonly class BaselineStore
      */
     private function persist(string $path, BaselineData $writtenBaseline): void
     {
+        // All file operations below check their return values. Keep PHP from exposing temporary paths.
+        set_error_handler(static fn (): bool => true, E_WARNING | E_NOTICE);
+        try {
+            $this->writeDocument($path, $writtenBaseline);
+        } finally {
+            restore_error_handler();
+        }
+    }
+
+    /**
+     * Encode and atomically replace a checked baseline.
+     *
+     * @param string       $path            - Output path to replace.
+     * @param BaselineData $writtenBaseline - Reviewed occurrences and counts.
+     * @return void
+     * @throws BaselineException On a failed write.
+     */
+    private function writeDocument(string $path, BaselineData $writtenBaseline): void
+    {
         $absolutePath = $this->absolutePath($path);
         $directory    = dirname($absolutePath);
 
@@ -662,34 +702,61 @@ final readonly class BaselineStore
             return;
         }
 
-        $legacyReal = realpath($legacyAbsolute);
-        $outputReal = realpath($outputAbsolute);
-
-        // A link that resolves to the input, or two names for one inode, is the same file under another spelling.
-        $legacyStat = stat($legacyAbsolute);
-        $outputStat = stat($outputAbsolute);
-        $sameInode  = $legacyStat !== false && $outputStat !== false
-            && $legacyStat['dev'] === $outputStat['dev'] && $legacyStat['ino'] === $outputStat['ino'];
-        // Different spellings and hard links can still target the same original file.
-        if (($legacyReal !== false && $legacyReal === $outputReal) || $sameInode) {
+        if (self::sameFile($legacyAbsolute, $outputAbsolute)) {
             throw new BaselineException(sprintf('Migration output path resolves to the input path: %s. Choose a separate output path.', $outputPath));
         }
     }
 
     /**
-     * Writes a baseline payload crash-safely, streaming it to a temp file and renaming that into place.
+     * Tell whether two existing paths refer to one file, including through hard links.
      *
-     * @param string $absolutePath - Final on-disk destination the temporary file is renamed onto.
+     * @param string $first  - First file to compare.
+     * @param string $second - Other file, which may be missing.
+     * @return bool - True when both paths resolve to the same file.
+     */
+    public static function sameFile(string $first, string $second): bool
+    {
+        if (!file_exists($first) || !file_exists($second)) {
+            return false;
+        }
+        $resolved = realpath($first);
+        if ($resolved !== false && $resolved === realpath($second)) {
+            return true;
+        }
+        $left  = stat($first);
+        $right = stat($second);
+
+        return $left !== false && $right !== false && $left['ino'] !== 0 && $left['dev'] === $right['dev'] && $left['ino'] === $right['ino'];
+    }
+
+    /**
+     * Stage the complete baseline beside its target, then rename it into place.
+     * A refresh through a symlink updates the writable target and keeps its permission bits.
+     *
+     * @param string $absolutePath - Requested destination, resolved to its target for an existing symlink.
      * @param string $payload      - Exact bytes to persist, written in full before the rename; partial writes raise.
      * @param string $displayPath  - Project-relative path used only in error messages, never for filesystem access.
      *
      * @return void
-     * @throws BaselineException When the temp file cannot be created, written, flushed, or renamed.
+     * @throws BaselineException When the target cannot be refreshed or the staged file cannot be created, written, flushed, or renamed.
      */
     private function writeAtomically(string $absolutePath, string $payload, string $displayPath): void
     {
+        $mode = null;
+        if (file_exists($absolutePath) || is_link($absolutePath)) {
+            $target = realpath($absolutePath);
+            if ($target === false || !is_file($target) || !is_writable($target)) {
+                throw new BaselineException(sprintf('Unable to write baseline file: %s', $displayPath));
+            }
+            $absolutePath = $target;
+            $mode         = fileperms($target);
+            if ($mode === false) {
+                throw new BaselineException(sprintf('Unable to inspect baseline permissions: %s', $displayPath));
+            }
+        }
         $directory = dirname($absolutePath);
-        $tempPath  = tempnam($directory, 'gruff-baseline-');
+        // tempnam otherwise falls back to the system temp folder and warns with the host path.
+        $tempPath = is_writable($directory) ? tempnam($directory, 'gruff-baseline-') : false;
 
         // `tempnam` hands back false when the directory cannot take a new file; stop before touching the real baseline.
         if (!is_string($tempPath)) {
@@ -720,6 +787,9 @@ final readonly class BaselineStore
                 $offset += $written;
             }
 
+            if ($mode !== null && !chmod($tempPath, $mode & 0777)) {
+                throw new BaselineException(sprintf('Unable to preserve baseline permissions: %s', $displayPath));
+            }
             // Treat a failed disk flush as incomplete so a partial baseline cannot replace the current one.
             if (fflush($handle) === false) {
                 throw new BaselineException(sprintf('Unable to write baseline file: %s', $displayPath));
