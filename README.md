@@ -98,7 +98,7 @@ vendor/bin/gruff-php dashboard
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
 | `hook [paths...]` | Run gruff-php using the cross-analyzer agent-hook contract; emits `gruff.hook.v2` JSON. |
 | `dashboard` | Serve the local browser dashboard. |
-| `init` | Write a compact [`.gruff-php.yaml`](docs/configuration.md) that inherits rule defaults. |
+| `init` | Write a compact [`.gruff-php.yaml`](https://github.com/blundergoat/gruff-php/blob/main/docs/configuration.md) that inherits rule defaults. |
 | `migrate-config` | Rewrite a 0.5 config for the current schema, writing the result to a different file. |
 | `check-ignore <paths...>` | Report whether gruff would ignore each path, with the matching source and pattern. |
 | `list-rules [rule-id]` | Print rule metadata as a table or JSON, or show one rule's detail view. |

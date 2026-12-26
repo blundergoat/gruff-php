@@ -129,6 +129,34 @@ final readonly class MethodLengthRule implements RuleInterface
     }
 
     /**
+     * Places each method and named function among those in the file that share its symbol, including the ones below the limit.
+     * A name can repeat inside separate conditions or anonymous classes. Closures have no name, so they are left out.
+     *
+     * @param AnalysisUnit $analysisUnit - Parsed file whose callables are counted.
+     *
+     * @return array<string, array<int, array{int, int}>> - Position and total by symbol and start line. Two of one name on a line get none.
+     */
+    public function namesakePositions(AnalysisUnit $analysisUnit): array
+    {
+        $linesBySymbol = [];
+        foreach (NodeIndex::nodesOfAny($analysisUnit, [ClassMethod::class, Function_::class]) as $node) {
+            $linesBySymbol[$this->resolveSymbol($node)][] = $node->getStartLine();
+        }
+
+        $positions = [];
+        foreach ($linesBySymbol as $symbol => $lines) {
+            sort($lines);
+            foreach ($lines as $index => $line) {
+                if (count(array_keys($lines, $line, true)) === 1) {
+                    $positions[$symbol][$line] = [$index + 1, count($lines)];
+                }
+            }
+        }
+
+        return $positions;
+    }
+
+    /**
      * Builds a display symbol for a callable node (Class::method(), function(), or Closure@line).
      *
      * @param Node $node - Callable node (method, function, or closure) to render as a finding symbol.

@@ -11,11 +11,15 @@ Notable user-facing changes to `gruff-php` are listed here.
 - `summary` now uses the project baseline. Totals and grades can change, and its JSON includes the applied baseline. Old baselines and files from another tool cause exit 2. Pass `--no-baseline` for the previous view or `--baseline PATH` to select a file.
 - `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
 - A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
+- `hook --diff -` now reports whole-file findings, such as `size.file-length`, for files that the patch adds, renames or copies, so `--fail-on` can stop on them. For files that the patch only edits, they stay hidden.
 
 ### Fixed
 
 - `--diff-base` now includes files marked `export-ignore`, so `--fail-on-new` can report fewer new findings on unchanged code.
 - `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
+- While merge conflicts remain, the error from `--diff staged` now says so and names the files. It used to mention only unstaged edits. A conflict elsewhere in the repository no longer stops a run in a subfolder.
+- `--diff unstaged` no longer skips conflicted files when you run it in a subfolder, or files that only one side of the merge added, changed or deleted.
+- `hook --report-size-crossings` now compares functions that share a name in the order they appear, and only if both versions have the same number of them.
 - `gruff-php --help` now lists Gruff's commands. It used to describe only the `list` command.
 - Scans no longer add `.gruff-cache/` to `git status`. Each new cache folder has its own `.gitignore`, and your project's file stays unchanged. To get this for an existing cache, delete the folder and scan again.
 - The text report and the dashboard show commands as `gruff-php ...`. They used to show `php bin/gruff-php`, which works only in a source checkout.

@@ -97,6 +97,15 @@ php bin/gruff-php analyse src --diff=<base-ref> --format json --fail-on none > /
 
 `--diff=<base>` semantics use Git diff filtering against that ref. It is still a changed-line/file filter, not base/current finding subtraction.
 
+While merge conflicts remain, `--diff unstaged` checks each conflicted file in
+full. `--diff staged` exits with code 2 and names the files, because Git has no
+single staged version of them. Both apply to `analyse` and `hook`.
+
+With `hook --diff -`, whole-file findings such as `size.file-length` appear for
+files that the patch adds, renames or copies. They stay hidden for files that it
+only edits, because a patch cannot show whether such a finding is new.
+`--changed-scope file` shows them for those files too.
+
 ## Report size crossings
 
 Check `hook --capabilities` for `supports.sizeBandCrossings` and use the
@@ -110,7 +119,9 @@ This compares the working tree with `HEAD`. Use `--diff <ref>` to select a
 single commit. The hook reports an already oversized method once when
 its length moves from below 1.5 times the `size.method-length` limit
 to that boundary or above. Both measurements must use the same limit
-and uniquely match the same declaration in the changed scope.
+and match the same declaration in the changed scope. Methods that share a
+name in one file are matched in order, but only if both versions have the same
+number of them. Otherwise the flag adds no crossing for that name.
 The flag keeps crossings that PHP already reports without duplicating them.
 Growth within a band adds no finding. First violations follow the usual rules.
 

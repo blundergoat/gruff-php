@@ -264,6 +264,7 @@ final class HookCommand extends Command
             $hasNewOnlySource,
             $sources->analysisUnits,
             $changedScope,
+            $crossings ? HookFindingIdentity::sizePairs($projectRoot, $analysis['findings']) : [],
         );
         $inventory      = DeclarationInventory::forFindings($projectRoot, $filterResult->findings);
         $baselineResult = $this->applyBaseline($input, $projectRoot, $filterResult->findings, $inventory);
@@ -767,12 +768,13 @@ final class HookCommand extends Command
             $parsed = (new GitDiffProvider())->parseStdinPatch($projectRoot, $patch);
 
             return new DiffResult(
-                active:       true,
-                mode:         'stdin',
-                base:         null,
-                changedLines: $parsed['lines'],
-                changedFiles: $parsed['files'],
-                message:      'Hook mode filters findings to changed regions from unified diff stdin.',
+                active:          true,
+                mode:            'stdin',
+                base:            null,
+                changedLines:    $parsed['lines'],
+                changedFiles:    $parsed['files'],
+                message:         'Hook mode filters findings to changed regions from unified diff stdin.',
+                introducedFiles: $parsed['introduced'],
             );
         }
 
@@ -930,6 +932,11 @@ final class HookCommand extends Command
             // Keep the identities from the comparison so familiar findings can be recognized in the current tree.
             foreach (HookFindingIdentity::forFindings($analysis['findings']) as $identity) {
                 $identities[$identity] = true;
+            }
+            // A size comparison also needs each method's own position and band, because the identities above number only the findings.
+            foreach ($crossings ? HookFindingIdentity::sizePairs($snapshotRoot, $analysis['findings']) : [] as [$sizeGroup, $sizePair]) {
+                $identities[$sizeGroup] = true;
+                $identities[$sizePair]  = true;
             }
 
             return $identities;
