@@ -67,13 +67,9 @@ final readonly class TextReporter
         $lines  = [sprintf('%s %s analyse', AnalysisReport::TOOL_NAME, $report->toolVersion)];
 
 
-        if ($report->score !== null) {
-            // An unevaluated run has no grade; showing 100.00 would misrepresent it as a perfect score.
-
-            $lines[] = $report->score->composite === null
-                ? 'Composite: n/a (nothing evaluated)'
-                : sprintf('Composite: %s (%.2f / 100)', $report->score->composite->letter, $report->score->composite->score);
-        }
+        $lines[] = $report->score?->composite === null || TerminalReport::status($report) === 'failed'
+            ? 'Composite: n/a (nothing evaluated)'
+            : sprintf('Composite: %s (%.2f / 100)', $report->score->composite->letter, $report->score->composite->score);
 
         $lines[] = sprintf(
             'Findings: %d total · %d error · %d warning · %d advisory',
@@ -82,6 +78,7 @@ final readonly class TextReporter
             $counts['warning'],
             $counts['advisory'],
         );
+        array_push($lines, ...TerminalReport::coverage($report));
         $lines[] = sprintf('Format: %s', $report->format);
         $lines[] = sprintf('Fail threshold: %s', $report->failOn);
         $lines[] = '';
@@ -118,6 +115,7 @@ final readonly class TextReporter
         }
 
         $this->appendOutputVolumeHint($lines, $counts['total']);
+        array_push($lines, ...TerminalReport::footer($report));
 
         return implode(PHP_EOL, $lines) . PHP_EOL;
     }
@@ -621,7 +619,8 @@ final readonly class TextReporter
         }
 
 
-        foreach ($findings as $finding) {
+        [$visible, $omitted] = TerminalReport::examples($findings);
+        foreach ($visible as $finding) {
             $location = $finding->filePath;
 
 
@@ -634,6 +633,9 @@ final readonly class TextReporter
 
 
             $lines[] = sprintf('- [%s] %s %s - %s', $finding->severity->value, $location, $finding->ruleId, $finding->message);
+        }
+        foreach ($omitted as $id => $count) {
+            $lines[] = sprintf('Omitted: %s · %d more. Full list: analyse --format json', $id, $count);
         }
     }
 }

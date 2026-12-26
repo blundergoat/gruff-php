@@ -1,6 +1,9 @@
 gruff-php 0.5.2 analyse
 Composite: B (84.15 / 100)
 Findings: 3 total · 0 error · 2 warning · 1 advisory
+Status: complete
+Files: 1 checked · 0 skipped · list: paths.extensions.php.paths.scanned
+Review: 3 active · 0 baselined
 Format: text
 Fail threshold: error
 

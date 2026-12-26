@@ -12,6 +12,7 @@ use GruffPhp\Results\Finding\Pillar;
 use GruffPhp\Results\Finding\RemediationAction;
 use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
+use GruffPhp\Output\Reporter\TerminalReport;
 use GruffPhp\Output\Reporter\TextReporter;
 use PHPUnit\Framework\TestCase;
 
@@ -22,6 +23,43 @@ use PHPUnit\Framework\TestCase;
  */
 final class TextReporterTest extends TestCase
 {
+    /** Check per-rule limits without altering the source report.
+     *
+     * @return void - Compares retained examples with the original counts.
+     */
+    public function testExampleLimit(): void
+    {
+        foreach ([0, 9, 10, 11] as $count) {
+            $report            = $this->reportWithFindings($count);
+            [$shown, $omitted] = TerminalReport::examples($report->findings);
+            self::assertCount(min(10, $count), $shown);
+            self::assertSame($count > 10 ? ['docs.missing-phpdoc' => 1] : [], $omitted);
+            self::assertCount($count, $report->findings);
+        }
+    }
+
+    /** Keep equal rows stable and order security above other errors.
+     *
+     * @return void - Asserts stable priority and rejects unknown ranks.
+     */
+    public function testPriorityAndTies(): void
+    {
+        $makeFinding = static fn(Pillar $pillar, Severity $severity, string $path): Finding =>
+            new Finding(ruleId: $pillar->value, message: 'Example', filePath: $path, line: 1,
+                severity: $severity, pillar: $pillar, tier: RuleTier::V01, confidence: Confidence::High);
+        $security = $makeFinding(Pillar::Security, Severity::Warning, 'z.php');
+        $size     = $makeFinding(Pillar::Size, Severity::Error, 'b.php');
+        $test     = $makeFinding(Pillar::TestQuality, Severity::Warning, 'a.php');
+        $tie      = clone $test;
+        $later    = $makeFinding(Pillar::TestQuality, Severity::Warning, 'b.php');
+        $mutation = $makeFinding(Pillar::Mutation, Severity::Warning, 'a.php');
+        [$shown]  = TerminalReport::examples([$later, $test, $tie, $size, $security, $mutation]);
+        self::assertSame([$security, $size, $mutation, $test, $tie, $later], $shown);
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Unranked pillar: coupling');
+        TerminalReport::examples([$test, $makeFinding(Pillar::Coupling, Severity::Warning, 'a.php')]);
+    }
+
     /**
      * Verify the hint is suppressed when finding count is below the threshold.
      *
@@ -118,8 +156,8 @@ final class TextReporterTest extends TestCase
     /**
      * Build an advisory-only report for one discovered and parsed file.
      *
-     * @param int                  $findingCount - Requested finding count; zero or negative produces no findings.
-     * @param array<string, bool|float|int|string|null|array<array-key, bool|float|int|string|null>> $metadata - Shared fields; empty adds none.
+     * @param int                                                                                    $findingCount - Requested finding count; zero or negative produces no findings.
+     * @param array<string, bool|float|int|string|null|array<array-key, bool|float|int|string|null>> $metadata     - Shared fields; empty adds none.
      *
      * @return AnalysisReport - Report for one file with max(0, $findingCount) advisory findings and exit code 0.
      */

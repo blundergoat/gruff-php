@@ -14,6 +14,10 @@ use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Cli\Application;
 use GruffPhp\Results\Diff\DiffResult;
+use GruffPhp\Results\Baseline\BaselineApplication;
+use GruffPhp\Results\Baseline\BaselineApplicationOptions;
+use GruffPhp\Results\Baseline\BaselineStore;
+use GruffPhp\Output\Reporter\TerminalReport;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
@@ -58,6 +62,8 @@ final class SummaryCommand extends Command
             ->addOption('no-config', null, InputOption::VALUE_NONE, 'Skip auto-applying the default .gruff-php.yaml file for this run.')
             ->addOption('deep-scan-budget', null, InputOption::VALUE_REQUIRED, 'Bound structural analysis as <lines>:<bytes>, or disable it with off.')
             ->addOption('format', null, InputOption::VALUE_REQUIRED, 'Output format: text or json.', default: 'text')
+            ->addOption('baseline', null, InputOption::VALUE_REQUIRED, 'Apply the named baseline instead of the project default.')
+            ->addOption('no-baseline', null, InputOption::VALUE_NONE, 'Skip the project baseline.')
             ->addOption('top', null, InputOption::VALUE_REQUIRED, 'How many top rules and file offenders to list.', default: (string)self::DEFAULT_TOP)
             ->addOption('include-ignored', null, InputOption::VALUE_NONE, 'Scan ignored files by using filesystem traversal instead of Git/default ignores.');
     }
@@ -140,18 +146,23 @@ final class SummaryCommand extends Command
             return Command::INVALID;
         }
 
+        if ($input->getOption('no-baseline') && is_string($input->getOption('baseline'))) {
+            $output->writeln('<error>--no-baseline cannot be combined with --baseline.</error>');
+
+            return Command::INVALID;
+        }
+
         return $this->writeSummary(
-            output:               $output,
-            format:               $format,
-            summaryReportData:    $this->summaryData(
-                                   projectRoot:          $projectRoot,
-                                   paths:                $this->paths($input),
-                                   shouldIncludeIgnored: (bool)$input->getOption('include-ignored'),
-                                   effectiveConfigPath:  $noConfig ? null : ($configPath ?? $configLoader->resolveConfigPath(null)),
-                                   format:               $format,
-                                   config:               $config,
-                                   registry:             $registry,
-                                   topLimit:             $topLimit,
+            output:              $output,
+            format:              $format,
+            summaryReportData:   $this->summaryData(
+                                   projectRoot:         $projectRoot,
+                                   input:               $input,
+                                   effectiveConfigPath: $noConfig ? null : ($configPath ?? $configLoader->resolveConfigPath(null)),
+                                   format:              $format,
+                                   config:              $config,
+                                   registry:            $registry,
+                                   topLimit:            $topLimit,
                                ),
         );
     }
@@ -185,6 +196,11 @@ final class SummaryCommand extends Command
         }
 
         $input->setArgument('paths', AnalyseCommandSetupBuilder::targetsForRoot($launchDirectory, $projectRoot, $this->paths($input)));
+
+        $path = $input->getOption('baseline');
+        if (is_string($path)) {
+            $input->setOption('baseline', AnalyseCommandSetupBuilder::pathForRoot($launchDirectory, $projectRoot, $path));
+        }
 
         return $projectRoot;
     }
@@ -346,27 +362,31 @@ final class SummaryCommand extends Command
      * Loads the requested sources, runs enabled analysis rules, and applies exclusions before scoring.
      * Builds the canonical machine report and the text renderer's aggregates from the surviving findings.
      *
-     * @param string         $projectRoot          - Absolute project root that anchors source discovery.
-     * @param list<string>   $paths                - Scan operands, with relative paths resolved against the project root.
-     * @param bool           $shouldIncludeIgnored - Include ignored files through filesystem traversal.
-     * @param string|null    $effectiveConfigPath  - Config path recorded in the report, or null when running without config.
-     * @param string         $format               - Output format recorded in canonical run metadata.
-     * @param AnalysisConfig $config               - Resolved configuration driving rule selection and ignore patterns.
-     * @param RuleRegistry   $registry             - Available rules selected for execution by the configuration.
-     * @param int            $topLimit             - Maximum rows kept for the top-rules and top-offenders lists.
+     * @param string         $projectRoot         - Absolute project root that anchors source discovery.
+     * @param InputInterface $input               - Paths, ignore and baseline choices for this scan.
+     * @param string|null    $effectiveConfigPath - Config path recorded in the report, or null when running without config.
+     * @param string         $format              - Output format recorded in canonical run metadata.
+     * @param AnalysisConfig $config              - Resolved configuration driving rule selection and ignore patterns.
+     * @param RuleRegistry   $registry            - Available rules selected for execution by the configuration.
+     * @param int            $topLimit            - Maximum rows kept for the top-rules and top-offenders lists.
      *
      * @return SummaryReportData - Source, score, and aggregate finding data.
      */
     private function summaryData(
         string         $projectRoot,
-        array          $paths,
-        bool           $shouldIncludeIgnored,
+        InputInterface $input,
         ?string        $effectiveConfigPath,
         string         $format,
         AnalysisConfig $config,
         RuleRegistry   $registry,
         int            $topLimit,
     ): SummaryReportData {
+        $paths                = $this->paths($input);
+        $shouldIncludeIgnored = (bool)$input->getOption('include-ignored');
+        $path                 = $input->getOption('baseline');
+        $default              = !$input->getOption('no-baseline') && is_file($projectRoot . '/' . BaselineStore::DEFAULT_FILENAME)
+            ? BaselineStore::DEFAULT_FILENAME : null;
+        $baseline  = new BaselineApplicationOptions(is_string($path) ? $path : $default, is_string($path), null);
         $discovery = (new AnalysisSourceLoader())->discover($projectRoot, $paths, $shouldIncludeIgnored, $config->ignoredPathPatterns());
         // A summary leaves no files in the project, so it scans without the result cache.
         $scanner = new StreamedFileScanner($registry, new PhpFileParser(registry: $registry), $config, new RuleContext($projectRoot, $config), null, null);
@@ -377,6 +397,11 @@ final class SummaryCommand extends Command
         // Keep the audit rows so the summary can explain which findings it removed.
         $exclusionResult = (new SensitiveExclusionFilter())->apply($findings, $config->sensitiveExclusions(), InlineSuppressionFilter::forFiles($sources->discovery->files));
         $findings        = $exclusionResult->findings;
+        $diagnostics     = $sources->diagnostics;
+        $review          = (new BaselineApplication())->apply(
+            $projectRoot, $baseline, $findings, null, $diagnostics,
+            hasPathScope: !(new AnalysisFindingSupport())->coversWholeProject($projectRoot, $paths),
+        );
 
         $scorePillars    = $registry->enabledStaticPillars($config);
         $score           = (new ScoreCalculator())->calculate($findings, $sources->evaluatedFileCount(), null, DiffResult::inactive(), $topLimit, scorePillars: $scorePillars, analysisConfig: $config);
@@ -390,9 +415,10 @@ final class SummaryCommand extends Command
             filesParsed:         $sources->parsedFileCount(),
             ignoredPaths:        $sources->discovery->ignoredPaths,
             missingPaths:        $sources->discovery->missingPaths,
-            diagnostics:         $sources->diagnostics,
+            diagnostics:         $diagnostics,
+            baseline:            $review,
             findings:            $findings,
-            exitCode:            $this->summaryExitCode($sources->diagnostics),
+            exitCode:            $this->summaryExitCode($diagnostics),
             configPath:          $effectiveConfigPath,
             score:               $filesDiscovered === 0 ? null : $score,
             sensitiveExclusions: $exclusionResult->summaries,
@@ -419,7 +445,7 @@ final class SummaryCommand extends Command
             topRules:            array_slice($this->aggregateByRule($findings, $this->pillarLookup($registry)), 0, $topLimit),
             topOffenders:        array_slice($score->topOffenders, 0, $topLimit),
             sensitiveExclusions: $exclusionResult->summaries,
-            diagnostics:         $sources->diagnostics,
+            diagnostics:         $diagnostics,
         );
     }
 
@@ -604,7 +630,7 @@ final class SummaryCommand extends Command
         $lines   = [];
         $lines[] = sprintf('%s %s summary', Application::NAME, Application::VERSION);
         // A run that evaluated nothing has no composite, and printing 100.00 would call it perfect.
-        $lines[] = $summaryReportData->score->composite === null
+        $lines[] = $summaryReportData->score->composite === null || TerminalReport::status($summaryReportData->analysisReport) === 'failed'
             ? 'Composite: n/a (nothing evaluated)'
             : sprintf('Composite: %s (%.2f / 100)', $summaryReportData->score->composite->letter, $summaryReportData->score->composite->score);
         $lines[] = sprintf(
@@ -614,6 +640,7 @@ final class SummaryCommand extends Command
             $summaryReportData->totals['warning'],
             $summaryReportData->totals['advisory'],
         );
+        array_push($lines, ...TerminalReport::coverage($summaryReportData->analysisReport));
         $lines[] = '';
         // Show the paths the user scanned, or "(none)" to signal the default whole-project run.
         $lines[] = sprintf('Paths     %s', $summaryReportData->paths === [] ? '(none)' : implode(', ', $summaryReportData->paths));
@@ -637,7 +664,7 @@ final class SummaryCommand extends Command
         array_push($lines, ...$this->topOffenderLines($summaryReportData));
 
         // With findings on the board, point the user at the baseline workflow for accepting known debt.
-        if ($summaryReportData->totals['total'] > 0) {
+        if ($summaryReportData->totals['total'] > 0 && $summaryReportData->analysisReport->baseline === null) {
             $lines[] = '';
             $lines[] = 'Baseline  After review, `gruff-php analyse --generate-baseline` records current findings as known debt.';
             $lines[] = '          Use `gruff-php analyse --no-baseline` to audit without a baseline.';
@@ -650,6 +677,8 @@ final class SummaryCommand extends Command
             $lines[] = '';
             $lines[] = $suppressionLine;
         }
+
+        array_push($lines, ...TerminalReport::footer($summaryReportData->analysisReport));
 
         return implode(PHP_EOL, $lines) . PHP_EOL;
     }

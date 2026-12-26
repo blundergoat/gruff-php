@@ -24,6 +24,8 @@ Pass paths to narrow the scan, or omit them to discover files from the project r
 | `--config=PATH` | auto-discover `.gruff-php.yaml` (legacy `.gruff.yaml`) | Use a specific config file. |
 | `--no-config` | off | Skip the auto-discovered config for this run; built-in defaults only. Cannot combine with `--config`. |
 | `--format=text\|json` | `text` | `text` is the human digest, `json` is `gruff.summary.v3` for tooling. |
+| `--baseline=PATH` | `gruff-baseline.json` at the project root | Use a specific baseline. |
+| `--no-baseline` | off | Include reviewed findings in totals and grades. |
 | `--top=N` | `10` | Cap the "Top N rules" and "Top N file offenders" sections. |
 | `--deep-scan-budget=LINES:BYTES\|off` | config, else `20000:2000000` | Bound structural analysis of oversized files, or turn the bound off. |
 | `--include-ignored` | off | Scan ignored files by using filesystem traversal instead of Git/default ignores. |
@@ -40,6 +42,9 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --top=3
 gruff-php 0.8.0 summary
 Composite: B (89.51 / 100)
 Findings: 11 total · 0 error · 5 warning · 6 advisory
+Status: complete
+Files: 6 checked · 1 skipped · dependency: 1 · list: paths.extensions.php.paths.scanned
+Review: 11 active · 0 baselined
 
 Paths     tests/Fixtures/Source/mixed
 Config    (none)
@@ -149,7 +154,7 @@ without bumping the schema version.
 
 ## What this is *not*
 
-- Not an `analyse` replacement - there's no per-finding list, no remediation hints, no diff/baseline interaction, no mutation analysis, no HTML rendering. Use `analyse` (with `--min-severity`, `--include-rule`, etc.) when you need full findings.
+- Use `analyse` for individual findings, remediation hints, diffs, mutation analysis and HTML. Use `analyse` (with `--min-severity`, `--include-rule`, etc.) when you need full findings.
 - Not faster scanning - it runs the full rule registry. The "speed" is in reading the output, not the scan.
 - Not dashboard-server cached - every invocation rescans. Pipe it into a script if you want repeated lookups.
 
@@ -159,7 +164,7 @@ without bumping the schema version.
 |---|---|
 | `0` | Summary printed successfully. |
 | `1` | Reserved for future "failure on threshold" support if added. Today the command never returns `1`. |
-| `2` | Usage error or fatal scan failure: bad `--format`, non-integer `--top`, `--config` combined with `--no-config`, config load failure, or parse errors (in both text and JSON modes). |
+| `2` | Usage error or fatal scan failure: bad `--format`, non-integer `--top`, `--config` combined with `--no-config`, config load failure, an incompatible baseline or parse errors (in both text and JSON modes). |
 
 `summary` deliberately does **not** honour `--fail-on`. It is a read-only digest; use `analyse --fail-on=warning` if you want CI to fail on the same data.
 

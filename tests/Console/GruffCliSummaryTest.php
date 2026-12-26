@@ -23,6 +23,62 @@ final class GruffCliSummaryTest extends CliTestCase
      */
     private const MIXED_FIXTURE_FILES = 6;
 
+    /** Exercise real scan status, baseline discovery and uncapped hook output.
+     *
+     * @return void - Checks both commands in a temporary project.
+     */
+    public function testTerminalScanStatesAndReview(): void
+    {
+        $project = $this->tempDir();
+        $scan    = static function (int $exit, string ...$args) use ($project): string {
+            $process = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', ...$args], $project);
+            $process->setInput('');
+            $process->run();
+            self::assertSame($exit, $process->getExitCode(), $process->getErrorOutput() . $process->getOutput());
+
+            return $process->getOutput();
+        };
+
+        try {
+            self::assertStringContainsString('Empty patch: no files checked.', $scan(0, 'analyse', '--diff', '-'));
+            self::assertStringContainsString('Status: empty selection', $scan(0, 'summary', '.'));
+            file_put_contents($project . '/broken.php', '<?php function broken( {');
+            foreach (['analyse', 'summary'] as $command) {
+                $failed = $scan(2, $command, '.');
+                self::assertStringContainsString('Composite: n/a', $failed);
+                self::assertStringContainsString('Status: failed', $failed);
+            }
+            $source = "<?php\n";
+            for ($index = 0; $index < 11; ++$index) {
+                $source .= 'function sample' . $index . "(int \$value): int { return \$value; }\n";
+            }
+            file_put_contents($project . '/valid.php', $source);
+            foreach (['analyse', 'summary'] as $command) {
+                $partial = $scan(2, $command, '.');
+                self::assertStringContainsString('Status: partial', $partial);
+                self::assertStringContainsString('docs.missing-phpdoc', $partial);
+            }
+            unlink($project . '/broken.php');
+            /** @var array{findings: list<array{ruleId: string}>} $hook - The hook contract identifies each delivered finding by rule ID. */
+            $hook = json_decode($scan(0, 'hook', '.'), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame(11, array_count_values(array_column($hook['findings'], 'ruleId'))['docs.missing-phpdoc']);
+            self::assertStringContainsString('Omitted: docs.missing-phpdoc · 1 more', $scan(1, 'analyse', '.'));
+            $scan(0, 'analyse', '--generate-baseline');
+            foreach (['analyse', 'summary'] as $command) {
+                $reviewed = $scan(0, $command, '.');
+                self::assertStringContainsString('Status: complete', $reviewed);
+                self::assertMatchesRegularExpression('/Review: 0 active · (\d+) baselined \(grade excludes \1 /', $reviewed);
+            }
+            self::assertStringContainsString('0 baselined', $scan(0, 'summary', '--no-baseline', '.'));
+            rename($project . '/gruff-baseline.json', $project . '/reviews.json');
+            self::assertStringContainsString('grade excludes', $scan(0, 'summary', '--baseline', 'reviews.json', '.'));
+            file_put_contents($project . '/gruff-baseline.json', '{"schemaVersion":"gruff.baseline.v1"}');
+            $scan(2, 'summary', '.');
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
     /**
      * Verify summary runs and shows digest sections.
      *
