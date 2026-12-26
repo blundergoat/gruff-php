@@ -17,9 +17,14 @@ use Throwable;
 final readonly class ResultCache
 {
     /**
-     * Project-local cache directory name (gitignored, ignored by discovery).
+     * Project-local cache directory name, ignored by discovery.
      */
     public const DIRECTORY = '.gruff-cache';
+
+    /**
+     * Git ignore file written into each cache directory that Gruff creates, so a scan leaves the user's `git status` unchanged.
+     */
+    public const IGNORE_FILE = '.gitignore';
 
     /**
      * Entry cap used by finalizeRun() and canHoldRun().
@@ -39,7 +44,7 @@ final readonly class ResultCache
     }
 
     /**
-     * Builds the cache rooted at the project's gitignored cache directory.
+     * Builds the cache rooted at the project's cache directory.
      *
      * @param string $projectRoot - Project root the cache lives under.
      *
@@ -183,8 +188,9 @@ final readonly class ResultCache
     }
 
     /**
-     * Creates the cache directory, accepting that another process may create it first.
+     * Creates the cache directory with its own ignore file, accepting that another process may create it first.
      *
+     * A directory that already exists gets no ignore file, so Gruff never replaces or adds to rules its owner chose.
      * Workers can race on the first cache write. If another worker creates the directory first, the cache write can proceed quietly.
      *
      * @return bool - True when the directory exists afterwards, whoever created it.
@@ -194,7 +200,13 @@ final readonly class ResultCache
         set_error_handler(static fn (): bool => true);
 
         try {
-            return mkdir($this->cacheDir, 0775, true) || is_dir($this->cacheDir);
+            if (!mkdir($this->cacheDir, 0775, true)) {
+                return is_dir($this->cacheDir);
+            }
+            // The pattern also covers the ignore file itself. If this write fails, the scan still works and `git status` lists the cache.
+            file_put_contents($this->cacheDir . '/' . self::IGNORE_FILE, "*\n");
+
+            return true;
         } finally {
             restore_error_handler();
         }

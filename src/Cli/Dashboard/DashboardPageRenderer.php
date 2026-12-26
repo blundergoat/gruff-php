@@ -221,7 +221,7 @@ JS;
     }
 
     /**
-     * Formats scan argv for display, replacing its first two entries with php bin/gruff-php.
+     * Formats scan argv for display, replacing its first two entries with gruff-php.
      * Arguments outside the simple token character set are quoted with escapeshellarg().
      *
      * @param list<string> $command - Raw scan argv; only entries after the first two are retained.
@@ -230,7 +230,7 @@ JS;
      */
     private function displayCommand(array $command): string
     {
-        $display = ['php', 'bin/gruff-php', ...array_slice($command, 2)];
+        $display = ['gruff-php', ...array_slice($command, 2)];
 
         return implode(' ', array_map(
             // Keep the display token set bare; quote other arguments so their boundaries remain visible.

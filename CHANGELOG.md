@@ -16,6 +16,9 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 - `--diff-base` now includes files marked `export-ignore`, so `--fail-on-new` can report fewer new findings on unchanged code.
 - `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
+- `gruff-php --help` now lists Gruff's commands. It used to describe only the `list` command.
+- Scans no longer add `.gruff-cache/` to `git status`. Each new cache folder has its own `.gitignore`, and your project's file stays unchanged. To get this for an existing cache, delete the folder and scan again.
+- The text report and the dashboard show commands as `gruff-php ...`. They used to show `php bin/gruff-php`, which works only in a source checkout.
 
 ## 0.8.0 - 2026-12-24
 

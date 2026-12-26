@@ -87,7 +87,7 @@ final class TextReporterTest extends TestCase
         $output = (new TextReporter())->render($report);
 
         self::assertStringContainsString('Hint: 60 findings is a lot to read flat.', $output);
-        self::assertStringContainsString('php bin/gruff-php summary <paths>', $output);
+        self::assertStringContainsString("\n  gruff-php summary <paths>", $output);
     }
 
     /**

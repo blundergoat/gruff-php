@@ -104,16 +104,22 @@ final class ListRulesCliTest extends CliTestCase
     }
 
     /**
-     * Check that the installed command list includes the scan and reporting commands.
+     * Check that the command list, and a bare help request, name the scan and reporting commands.
+     *
+     * @param string $request - Argument a first-time user types to see what the tool can do.
      *
      * @return void - Asserts a successful exit and analyse, dashboard and report in the command list.
      */
-    public function testListCommandRunsThroughBinary(): void
+    #[TestWith(['list'])]
+    #[TestWith(['--help'])]
+    #[TestWith(['-h'])]
+    public function testListCommandRunsThroughBinary(string $request): void
     {
-        $process = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'list']);
+        $process = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', $request]);
         $process->run();
 
         self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertStringContainsString('Available commands:', $process->getOutput());
         self::assertStringContainsString('analyse', $process->getOutput());
         self::assertStringContainsString('dashboard', $process->getOutput());
         self::assertStringContainsString('report', $process->getOutput());
@@ -379,7 +385,7 @@ final class ListRulesCliTest extends CliTestCase
     /**
      * Verifies that a package copy runs CLI help after installing dependencies without development packages.
      *
-     * @return void - Checks that installation succeeds and the help output includes the description heading.
+     * @return void - Checks that installation succeeds and the help output lists the available commands.
      */
     public function testCleanCheckoutInstallRunsCliHelp(): void
     {
@@ -410,7 +416,7 @@ final class ListRulesCliTest extends CliTestCase
             $helpProcess->run();
 
             self::assertSame(0, $helpProcess->getExitCode(), $helpProcess->getErrorOutput());
-            self::assertStringContainsString('Description:', $helpProcess->getOutput());
+            self::assertStringContainsString('Available commands:', $helpProcess->getOutput());
         } finally {
             $this->removeDir($tempDir);
         }

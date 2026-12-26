@@ -16,6 +16,7 @@ use GruffPhp\Cli\Command\SummaryCommand;
 use Symfony\Component\Console\Application as SymfonyApplication;
 use Symfony\Component\Console\Exception\ExceptionInterface as ConsoleException;
 use Symfony\Component\Console\Exception\RuntimeException as ConsoleRuntimeException;
+use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -78,7 +79,7 @@ final class Application extends SymfonyApplication
     }
 
     /**
-     * Keeps Symfony's error message and the original exception when a command or option is invalid.
+     * Lists the Gruff commands for a bare --help, and keeps Symfony's error message and the original exception when a command or option is invalid.
      *
      * @param InputInterface $input - Command line passed to Symfony for command selection and execution.
      * @param OutputInterface $output - Destination passed to Symfony for command output.
@@ -88,6 +89,13 @@ final class Application extends SymfonyApplication
      */
     public function doRun(InputInterface $input, OutputInterface $output): int
     {
+        // Symfony answers a bare --help with help for its own list command, which names no Gruff command. Print the command list itself.
+        if ($this->getCommandName($input) === null
+            && $input->hasParameterOption(['--help', '-h'], true)
+            && !$input->hasParameterOption(['--version', '-V'], true)) {
+            $input = new ArrayInput(['command' => 'list']);
+        }
+
         try {
             return parent::doRun($input, $output);
         } catch (ConsoleException $usageError) {

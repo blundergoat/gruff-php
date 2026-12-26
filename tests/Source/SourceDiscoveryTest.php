@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Source;
 
 use GruffPhp\Engine\Source\SourceDiscovery;
+use GruffPhp\Engine\Source\SourceFile;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Process\Process;
@@ -61,13 +62,25 @@ final class SourceDiscoveryTest extends TestCase
         foreach ([2, 3] as $scanNumber) {
             self::assertSame($cold, (new Process($command, $root))->mustRun()->getOutput(), 'JSON changed on scan ' . $scanNumber);
         }
+        if ($withGit) {
+            $status = (new Process(['git', 'status', '--porcelain'], $root))->mustRun()->getOutput();
+            self::assertSame("?? app.php\n", $status, 'A scan must not add its cache to the user\'s Git status.');
+        }
 
         $discovery = new SourceDiscovery($root);
         $cachePath = '.gruff-cache/' . basename($entries[0]);
         self::assertSame(['.gruff-cache'], $discovery->discover(['.gruff-cache'])->ignoredPaths);
         self::assertSame($cachePath, $discovery->discover([$cachePath])->files[0]->displayPath);
-        self::assertSame($cachePath, $discovery->discover(['.gruff-cache'], true)->files[0]->displayPath);
-        self::assertSame('config', $discovery->discover([], false, ['.gruff-cache'])->ignoredPathDetails[0]->source);
+        // The cache's own ignore file must not hide its entries from someone who asks to inspect them.
+        self::assertSame(
+            ['.gruff-cache/.gitignore', $cachePath],
+            array_map(static fn (SourceFile $file): string => $file->displayPath, $discovery->discover(['.gruff-cache'], true)->files),
+        );
+        // Git already hides the folder, so a configured ignore has nothing left to report. A directory walk still credits the config.
+        self::assertSame(
+            $withGit ? [] : ['config'],
+            array_column($discovery->discover([], false, ['.gruff-cache'])->ignoredPathDetails, 'source'),
+        );
 
         if (!$withGit) {
             // Only regular files count as internal cache entries, even when a directory has a matching name.
@@ -75,11 +88,11 @@ final class SourceDiscoveryTest extends TestCase
             self::assertSame(['.gruff-cache'], $discovery->discover([])->ignoredPaths);
         }
 
-        // A directory walk reports the whole excluded tree, while Git reports each unrelated file by name.
+        // A directory walk reports the whole excluded tree. Git skips what the cache's ignore file covers and names files in other folders.
         $this->writeFile($root, '.gruff-cache/manual.php', "<?php\n");
         $this->writeFile($root, 'lib/' . $cachePath, '{}');
         self::assertSame(
-            $withGit ? ['.gruff-cache/manual.php', 'lib/' . $cachePath] : ['.gruff-cache', 'lib/.gruff-cache'],
+            $withGit ? ['lib/' . $cachePath] : ['.gruff-cache', 'lib/.gruff-cache'],
             $discovery->discover([])->ignoredPaths,
         );
     }

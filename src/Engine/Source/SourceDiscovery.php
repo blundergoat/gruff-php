@@ -366,12 +366,12 @@ final readonly class SourceDiscovery
     /**
      * @param string $name - Filename directly under the project result cache.
      *
-     * @return bool - Whether ResultCache uses this name for eviction or per-file findings.
+     * @return bool - Whether ResultCache uses this name for eviction, its ignore file or per-file findings.
      */
     private function isResultCacheEntry(string $name): bool
     {
         // AnalysisFingerprint supplies exactly 64 lowercase hex digits before the JSON suffix.
-        return $name === '.eviction.lock' || preg_match('/^[a-f0-9]{64}\.json$/D', $name) === 1;
+        return $name === '.eviction.lock' || $name === ResultCache::IGNORE_FILE || preg_match('/^[a-f0-9]{64}\.json$/D', $name) === 1;
     }
 
     /**

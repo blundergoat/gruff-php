@@ -162,7 +162,7 @@ final readonly class TextReporter
             'Hint: %d findings is a lot to read flat. For a rule-grouped overview, try:',
             $findingCount,
         );
-        $lines[] = '  php bin/gruff-php summary <paths>';
+        $lines[] = '  gruff-php summary <paths>';
     }
 
     /**

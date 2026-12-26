@@ -73,6 +73,12 @@ vendor/bin/gruff-php analyse --fail-on none
 # Gate on warning and error findings.
 vendor/bin/gruff-php analyse --fail-on warning
 
+# Check your unstaged edits. If git fails, the command fails too, instead of passing on an empty patch.
+(set -o pipefail; git diff | vendor/bin/gruff-php analyse --diff - --fail-on warning)
+
+# Check a coding agent's edits. Low-confidence findings are reported but do not fail the check.
+vendor/bin/gruff-php hook --diff working-tree --fail-on warning --min-confidence medium .
+
 # Emit SARIF for code scanning.
 vendor/bin/gruff-php analyse --format sarif --fail-on none > gruff-php.sarif
 

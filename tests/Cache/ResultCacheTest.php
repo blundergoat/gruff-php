@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Cache;
 
 use GruffPhp\Engine\Cache\ResultCache;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -52,10 +53,11 @@ final class ResultCacheTest extends TestCase
             unlink($entryPath);
         }
 
-        $evictionLock = $this->cacheDir . '/.eviction.lock';
-        // A scan that never evicts entries may not create the shared lock file.
-        if (is_file($evictionLock)) {
-            unlink($evictionLock);
+        // A scan that never evicts entries may not create the shared lock file, and an existing folder gets no ignore file.
+        foreach (['.eviction.lock', ResultCache::IGNORE_FILE] as $supportFile) {
+            if (is_file($this->cacheDir . '/' . $supportFile)) {
+                unlink($this->cacheDir . '/' . $supportFile);
+            }
         }
 
         // A test that never writes results may not have created a cache folder.
@@ -79,6 +81,29 @@ final class ResultCacheTest extends TestCase
 
         self::assertDirectoryDoesNotExist($this->cacheDir . '/cache');
         self::assertTrue(unlink($this->cacheDir));
+    }
+
+    /**
+     * Verify a cache folder that Gruff did not create stays as its owner left it.
+     *
+     * @param string|null $ownIgnoreFile - Content of the ignore file already in the folder; null when it has none.
+     *
+     * @return void - Asserts the entry is stored and the owner's ignore file, or its absence, is unchanged.
+     */
+    #[TestWith(["*.log\n"])]
+    #[TestWith([null])]
+    public function testPutKeepsAnExistingFolderAsItsOwnerLeftIt(?string $ownIgnoreFile): void
+    {
+        $ignoreFile = $this->cacheDir . '/' . ResultCache::IGNORE_FILE;
+        self::assertTrue(mkdir($this->cacheDir));
+        if ($ownIgnoreFile !== null) {
+            self::assertNotFalse(file_put_contents($ignoreFile, $ownIgnoreFile));
+        }
+
+        $this->putEntries(new ResultCache($this->cacheDir), 1);
+
+        self::assertCount(1, $this->entryPaths());
+        self::assertSame($ownIgnoreFile, is_file($ignoreFile) ? file_get_contents($ignoreFile) : null);
     }
 
     /**

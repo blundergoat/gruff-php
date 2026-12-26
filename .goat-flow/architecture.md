@@ -68,9 +68,12 @@ The registry retired its project rules in [ADR-026](learning-loop/decisions/ADR-
 That digest covers the tool version, implementation, enabled rules and settings, minimum PHP version, deep scan budget and accepted abbreviations.
 Missing or corrupt entries trigger a fresh scan of that file. Files with parse errors stay out of the cache.
 
-Whole-project scans omit Gruff's own `.gruff-cache` lock and hashed JSON filenames from the ignored-path counts and details.
-Git lists individual files. Filesystem discovery reports the directory when it contains other names.
+Whole-project scans omit Gruff's own `.gruff-cache` files (the lock, the ignore file and hashed JSON filenames) from the ignored-path counts and details.
+Filesystem discovery reports the directory when it contains other names.
 An explicit directory still reports `tool-cache`. An explicit supported file or `--include-ignored` bypasses the default cache exclusion.
+
+`ResultCache` writes a `.gitignore` holding `*` into each cache directory it creates, so a scan does not change `git status`.
+Git then hides everything in that directory, so Git discovery does not report other files there. A cache directory that already exists gets no ignore file, so Git still lists its files.
 
 `check-ignore .gruff-cache` returns source `default` and pattern `.gruff-cache`. Analysis reports map that pattern to the reason `tool-cache`.
 
