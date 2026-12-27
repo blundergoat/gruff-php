@@ -15,7 +15,7 @@ Older starters can still pin a previous default. To adopt a changed default, del
 
 For legacy YAML, run `vendor/bin/gruff-php migrate-config --config .gruff-php.yaml --output gruff-php.migrated.yaml` first. Review the new file before replacing the original. To roll back, restore the original file and the version of Gruff that read it.
 
-## What is stable within a minor line, such as `0.8.x`
+## What is stable within a minor line, such as `0.9.x`
 
 - Rule identifiers. A released `ruleId` keeps its meaning; it is not renamed or repurposed inside a line.
 - The configuration file's name and its documented keys.
@@ -27,6 +27,11 @@ For legacy YAML, run `vendor/bin/gruff-php migrate-config --config .gruff-php.ya
 - **BREAKING: a missing PHPDoc comment is a warning.** `docs.missing-phpdoc` was an error. Undocumented methods and functions no longer fail `--fail-on error`, `failOn.analyse: error` or `failureConditions.severityThresholds.error`. A default `analyse` run still fails on them, and baselines still match.
   - To keep them blocking, use `--fail-on warning` or set `failOn.analyse: warning`. This stops on every warning. You can't raise only this rule, because gruff-php rejects `severity` for a rule without a threshold.
   - `--fail-on-new` on `analyse` and `report` stops only on new errors, so it no longer stops on these. To stop `analyse` on new warnings too, drop the flag, keep `--baseline` or `--diff-base`, and set `warning: 0` beside `error: 0` under `failureConditions.newFindings.severityThresholds`. `report` ignores that setting. `hook --fail-on-new` still stops on every new finding.
+- **`summary` uses your project baseline.** Its totals and grade can change. It exits with code `2` if the baseline has an old format or comes from another tool. Pass `--no-baseline` for the previous view.
+- **A narrower scan can't replace a baseline.** `analyse --generate-baseline` exits with code `2` if it would drop reviews that it did not check. Repeat the original scan, or pass `--force` to drop them.
+- **Unchanged code can get new findings.** A gate that used to pass can now fail. `complexity.cognitive` and `complexity.nesting-depth` now count closures that they used to miss, and `waste.unused-import` reports an import when the file only uses the full name. Review the new findings. If you use a baseline, save it again.
+
+Upgrade with `composer require --dev blundergoat/gruff-php:^0.9`.
 
 ## What changes in `0.8.0`
 

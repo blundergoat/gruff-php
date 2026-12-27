@@ -51,7 +51,7 @@ final class ErrorSuppressionRule implements RuleInterface
                     'mitigation' => 'Keep the result check beside the call and trace the failure to its diagnostic, fallback, or loop exit.',
                 ],
                 [
-                    'shape'      => 'The rule flags `@` on a deprecation replay or a best-effort `chmod` even when the surrounding code documents why suppression is intentional.',
+                    'shape'      => 'The rule flags `@` on a best-effort `chmod`, or on a replayed error whose level is in a variable, even when the surrounding code documents why suppression is intentional.',
                     'mitigation' => 'Keep the reason beside the call so readers can verify that the replay preserves the original suppression or that execution can continue if `chmod` fails.',
                 ],
             ],
