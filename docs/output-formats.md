@@ -20,6 +20,8 @@ Both `analyse` and `summary` use the project’s `gruff-baseline.json`. To see r
 
 Read the status below the finding counts. A complete scan checked the selected files. An empty selection has no grade and can still have project findings. A partial scan grades only the files it checked. A failed scan has no grade. Both incomplete states exit with code 2. See `paths.extensions.php.paths.scanned` in the JSON report for the paths counted by `analysedFiles`.
 
+The grade measures how many findings the enabled checks report for the number of PHP files. An A means that they found little, [not that the code is secure](mission.md#what-a-good-grade-does-not-prove).
+
 The terminal lists security and sensitive-data findings first, then other errors, then the remaining findings. It shows up to ten examples per selected missing-documentation rule and counts the rest. Use `gruff-php analyse --format json .` for every active finding. SARIF and hook results also retain all rows.
 
 ## JSON

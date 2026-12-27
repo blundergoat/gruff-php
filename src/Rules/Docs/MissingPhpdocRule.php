@@ -21,8 +21,8 @@ use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
 
 /**
- * Flags a method that carries no docblock of its own, so the user documents its intent - the strictest
- * docs rule (error severity), since an undocumented method is the one a reviewer most has to reverse-engineer.
+ * Flags a method that carries no docblock of its own, so the user documents its intent. It reports a warning
+ * where most docs rules are advisory, since an undocumented method is the one a reviewer most has to reverse-engineer.
  *
  * Runs per file over every method declaration, reporting each one with no local PHPDoc block. High
  * confidence. Inherited or trait-provided documentation does not count; the rule wants a local block.
@@ -50,7 +50,7 @@ final readonly class MissingPhpdocRule implements RuleInterface
     /**
      * Describes the missing-method-PHPDoc rule for the registry and reports.
      *
-     * @return RuleDefinition - Rule metadata and defaults (error severity, high confidence).
+     * @return RuleDefinition - Rule metadata and defaults (warning severity, high confidence).
      */
     public function definition(): RuleDefinition
     {
@@ -60,7 +60,7 @@ final readonly class MissingPhpdocRule implements RuleInterface
             description:        'Flags a method declaration with no PHPDoc block; with `everyCallable`, also undocumented named functions.',
             pillar:             Pillar::Documentation,
             tier:               RuleTier::V01,
-            defaultSeverity:    Severity::Error,
+            defaultSeverity:    Severity::Warning,
             confidence:         Confidence::High,
             defaultOptions:     [DocumentedCallables::EVERY_CALLABLE => true],
             optionDescriptions: [DocumentedCallables::EVERY_CALLABLE => self::EVERY_CALLABLE_DESCRIPTION],

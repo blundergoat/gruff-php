@@ -426,6 +426,10 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
                 '{"rules":{"size.file-length":{"severity":"error"}}}',
                 'Config key "rules.size.file-length.severity" requires "threshold".',
             ],
+            'severity on a rule without a threshold' => [
+                '{"rules":{"docs.missing-phpdoc":{"severity":"error"}}}',
+                'Config key "rules.docs.missing-phpdoc.severity" requires "threshold".',
+            ],
             'severity threshold on named tuning threshold rule' => [
                 '{"rules":{"docs.missing-public-phpdoc":{"threshold":8,"severity":"error"}}}',
                 'Config key "rules.docs.missing-public-phpdoc.threshold" is only supported for rules with a threshold/severity rubric.',

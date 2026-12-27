@@ -426,6 +426,8 @@ failureConditions:
     severityThresholds: { error: 0 }   # new-findings gate
 ```
 
+Both forms stop only on new errors. A new warning, such as an undocumented method, passes. To stop on new warnings too, leave out the flag and set `severityThresholds: { error: 0, warning: 0 }` under `newFindings`.
+
 "New" is `baselineNew ∩ branchIntroduced`: the post-baseline set with `--baseline`, the branch-introduced set with `--diff-base`, their intersection with both — never "all findings". The total gate and the new-findings gate are independent (either can fail the run); the new-findings reason wins when both trip and renders as `Failed: N new <severity> finding(s)…` with JSON `extensions.php.topLevel.failureReason.scope: "new"` and the count at `baseline.newFindings`. Enabling the gate with no reference point (no baseline and no `--diff-base`) errors at setup rather than treating every finding as new.
 
 ## Config presets (`extends:`)

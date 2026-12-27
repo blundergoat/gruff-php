@@ -130,6 +130,12 @@ By default, `analyse` fails on `advisory` and above so every visible finding can
 gate CI. Pass `--fail-on error` or set `failOn.analyse: error` when you only
 want error-level findings to fail the build.
 
+An undocumented method or function (`docs.missing-phpdoc`) is a warning, so an
+error-only gate lets it through. To stop on it without stopping on advisories,
+use `--fail-on warning` or set `failOn.analyse: warning`. Both stop on every
+warning, not only this one. The rule has no threshold, so gruff-php rejects a
+`severity` setting for it.
+
 ## Failure Conditions
 
 `failureConditions` sets count-based gates for `analyse`. Use it when the policy

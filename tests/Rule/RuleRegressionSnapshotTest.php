@@ -136,6 +136,7 @@ final class RuleRegressionSnapshotTest extends TestCase
         // and neither does a generic name that its key, its method, its object or an interface explains (-15 -> 1919).
         // A file and its only class then ask once for a docblock (-49), and naming.test-naming-consistency alone reports mixed test
         // styles (-2). A second class and a poor test name in two edited fixtures add one finding each (+2 -> 1870).
+        // docs.missing-phpdoc then became a warning, which changes hashes but not the count.
         self::assertCount(1870, $findings);
 
         if ($update) {

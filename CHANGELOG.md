@@ -6,6 +6,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Changed
 
+- **BREAKING:** `docs.missing-phpdoc` now reports a warning instead of an error, in production and test code. An undocumented method or function no longer fails `--fail-on error`, or `--fail-on-new` on `analyse` and `report`. To keep blocking it, use `--fail-on warning` or set `failOn.analyse: warning`, which stops on every warning. A default `analyse` run still fails on it.
 - `init` now writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.
 - Text reports show scan status and reviewed counts. Security findings come first, and selected documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
 - `summary` now uses the project baseline. Totals and grades can change, and its JSON includes the applied baseline. Old baselines and files from another tool cause exit 2. Pass `--no-baseline` for the previous view or `--baseline PATH` to select a file.

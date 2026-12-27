@@ -799,13 +799,13 @@ final class AnalyseCliBaselineTest extends CliTestCase
     }
 
     /**
-     * Verify --fail-on-new trips on instances beyond a group's accepted count and passes within it.
+     * Verify a gate on new warnings trips on instances beyond a group's accepted count and passes within it.
      *
      * @throws JsonException - When the CLI report cannot be decoded as JSON.
      *
      * @return void - Asserts a failing gate above the accepted count and zero new findings within it.
      */
-    public function testFailOnNewGatesOnGroupCountOverflow(): void
+    public function testNewFindingsGateTripsOnGroupCountOverflow(): void
     {
         $project = $this->createBaselineProject();
 
@@ -816,6 +816,10 @@ final class AnalyseCliBaselineTest extends CliTestCase
                 $project . '/src/Handlers.php',
                 "<?php\n\n\$first = new class {\n    public function handle(): int\n    {\n        return 1;\n    }\n};\n\n\$second = new class {\n    public function handle(): int\n    {\n        return 2;\n    }\n};\n",
             );
+            file_put_contents(
+                $project . '/gate.yaml',
+                "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  newFindings:\n    severityThresholds:\n      warning: 0\n",
+            );
             $this->writeHandlerGroupBaseline($project, 1);
 
             $overflowRun = new Process([
@@ -825,9 +829,8 @@ final class AnalyseCliBaselineTest extends CliTestCase
                 'src/Handlers.php',
                 '--format',
                 'json',
-                '--fail-on',
-                'none',
-                '--fail-on-new',
+                '--config',
+                'gate.yaml',
                 '--baseline',
                 'gruff-baseline.json',
                 '--include-rule',
@@ -847,9 +850,8 @@ final class AnalyseCliBaselineTest extends CliTestCase
                 'src/Handlers.php',
                 '--format',
                 'json',
-                '--fail-on',
-                'none',
-                '--fail-on-new',
+                '--config',
+                'gate.yaml',
                 '--baseline',
                 'gruff-baseline.json',
                 '--include-rule',

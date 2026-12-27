@@ -96,7 +96,7 @@ final class DocsRulesTest extends DocsRuleTestCase
     /**
      * Verify undocumented fixture methods are reported while the documented method produces no finding.
      *
-     * @return void - Asserts the exact missing-PHPDoc symbols and error severity.
+     * @return void - Asserts the exact missing-PHPDoc symbols and warning severity.
      */
     public function testMissingPhpdocDetected(): void
     {
@@ -122,7 +122,7 @@ final class DocsRulesTest extends DocsRuleTestCase
 
         $severityValues = array_values(array_unique(array_map(static fn($finding): string => $finding->severity->value, $findings)));
 
-        self::assertSame([\GruffPhp\Results\Finding\Severity::Error->value], $severityValues);
+        self::assertSame([\GruffPhp\Results\Finding\Severity::Warning->value], $severityValues);
     }
 
     /**

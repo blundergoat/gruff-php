@@ -363,8 +363,9 @@ final class RuleRegistryTest extends TestCase
 
 
 
+        // After 0.8.0 docs.missing-phpdoc reports a warning instead of an error (ADR-032).
         self::assertSame(
-            '84960d111ef042323fe19f363c6e3671e881599485f8a04cf3881f2f4a8db576',
+            'c5e3e82d418acec69d5febea10f4df00e5408571a3f50a051f8f2057f1fb8cae',
             hash('sha256', $json),
         );
     }

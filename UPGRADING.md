@@ -22,6 +22,12 @@ For legacy YAML, run `vendor/bin/gruff-php migrate-config --config .gruff-php.ya
 - Exit codes for the documented severity gate.
 - The analysis envelope's schema version, which changes only on a minor line.
 
+## What changes in `0.9.0`
+
+- **BREAKING: a missing PHPDoc comment is a warning.** `docs.missing-phpdoc` was an error. Undocumented methods and functions no longer fail `--fail-on error`, `failOn.analyse: error` or `failureConditions.severityThresholds.error`. A default `analyse` run still fails on them, and baselines still match.
+  - To keep them blocking, use `--fail-on warning` or set `failOn.analyse: warning`. This stops on every warning. You can't raise only this rule, because gruff-php rejects `severity` for a rule without a threshold.
+  - `--fail-on-new` on `analyse` and `report` stops only on new errors, so it no longer stops on these. To stop `analyse` on new warnings too, drop the flag, keep `--baseline` or `--diff-base`, and set `warning: 0` beside `error: 0` under `failureConditions.newFindings.severityThresholds`. `report` ignores that setting. `hook --fail-on-new` still stops on every new finding.
+
 ## What changes in `0.8.0`
 
 Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON schema names stay the same.
