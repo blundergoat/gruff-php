@@ -304,6 +304,11 @@ final class RulePrecisionTest extends TestCase
                         ini_set('precision', '8');
                     }
                 }
+                public function testCallableChangesNothing() {
+                    $setter = putenv(...);
+                    $precision = ini_set('precision', ?);
+                    try { self::assertTrue(run($setter, $precision)); } finally { putenv(...); }
+                }
             }
             PHP]);
 

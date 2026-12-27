@@ -200,16 +200,37 @@ final readonly class GlobalStateMutationRule implements RuleInterface
     private function stateTarget(Expr\FuncCall $call, bool $restoring): ?string
     {
         $name = TestQualityNodeHelper::functionName($call);
-        $argument = $call->getArgs()[0]->value ?? null;
+        $arguments = $this->passedArguments($call);
+        $argument = $arguments[0]->value ?? null;
         if ($name === 'ini_restore' || $name === 'ini_set') {
             $key = TestQualityNodeHelper::literalValue($argument);
-            $setting = $call->getArgs()[1]->value ?? null;
+            $setting = $arguments[1]->value ?? null;
             return is_string($key) && (!$restoring || $name === 'ini_restore' || $setting instanceof Expr\Variable) ? 'ini:' . $key : null;
         }
         if ($name === 'putenv') {
             return $this->environmentTarget($argument, $restoring);
         }
         return in_array($name, ['error_reporting', 'date_default_timezone_set'], true) && $argument !== null && (!$restoring || $argument instanceof Expr\Variable) ? $name : null;
+    }
+
+    /**
+     * Reads the arguments of a call that runs. `putenv(...)` and `putenv(?)` only make a callable, and PHP-Parser refuses to list theirs.
+     *
+     * @param Expr\FuncCall $call - Call to a tracked state function.
+     *
+     * @return list<Node\Arg> - Arguments in written order; empty for a callable.
+     */
+    private function passedArguments(Expr\FuncCall $call): array
+    {
+        $arguments = [];
+        foreach ($call->getRawArgs() as $argument) {
+            if (!$argument instanceof Node\Arg) {
+                return [];
+            }
+            $arguments[] = $argument;
+        }
+
+        return $arguments;
     }
 
     /**
@@ -415,7 +436,7 @@ final readonly class GlobalStateMutationRule implements RuleInterface
 
             $name = TestQualityNodeHelper::functionName($call);
 
-            if ($name === null || !in_array($name, self::STATE_FUNCTIONS, true) || $call->getArgs() === [] || $this->isRestored($call, $this->stateTarget($call, false), null, $cleanup)) {
+            if ($name === null || !in_array($name, self::STATE_FUNCTIONS, true) || $this->passedArguments($call) === [] || $this->isRestored($call, $this->stateTarget($call, false), null, $cleanup)) {
                 continue;
             }
 
