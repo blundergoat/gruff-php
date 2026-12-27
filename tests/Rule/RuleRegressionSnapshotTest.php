@@ -25,6 +25,7 @@ use GruffPhp\Rules\SensitiveData\PiiTestFixtureRule;
 use GruffPhp\Rules\Size\ClassLengthRule;
 use GruffPhp\Rules\Size\FileLengthRule;
 use GruffPhp\Rules\Size\MethodLengthRule;
+use GruffPhp\Rules\TestQuality\DiscardedCheckRule;
 use GruffPhp\Rules\TestQuality\LoopAssertionWithoutMessageRule;
 use GruffPhp\Rules\TestQuality\MockingDomainObjectRule;
 use GruffPhp\Rules\TestQuality\NoAssertionsRule;
@@ -218,6 +219,7 @@ final class RuleRegressionSnapshotTest extends TestCase
                              ClassLengthRule::ID,
                              FileLengthRule::ID,
                              MethodLengthRule::ID,
+                             DiscardedCheckRule::ID,
                              LoopAssertionWithoutMessageRule::ID,
                              MockingDomainObjectRule::ID,
                              NoAssertionsRule::ID,
@@ -293,6 +295,7 @@ final class RuleRegressionSnapshotTest extends TestCase
         array_push(
                $findings,
             ...$this->missingReadmeFindings(),
+            ...$this->discardedConstraintFindings(),
             ...$this->paramCommentFindings(),
             ...$this->phpUnitConfigCalibrationFindings(),
             ...$this->analysePaths(
@@ -311,6 +314,19 @@ final class RuleRegressionSnapshotTest extends TestCase
         );
 
         return $findings;
+    }
+
+    /**
+     * @return list<Finding> - Opt-in findings for an explicitly parsed specimen outside normal PHP discovery.
+     */
+    private function discardedConstraintFindings(): array
+    {
+        $path = 'tests/Fixtures/TestQuality/discarded-constraints.php.sample';
+        $unit = (new PhpFileParser())->parse(new SourceFile(self::PROJECT_ROOT . '/' . $path, $path));
+        $registry = RuleRegistry::defaults();
+        $config = (new ConfigLoader(self::PROJECT_ROOT))->load('tests/Fixtures/Config/enable-default-off-rules.yaml', $registry);
+
+        return $registry->analyse([$unit], new RuleContext(self::PROJECT_ROOT, $config));
     }
 
     /**

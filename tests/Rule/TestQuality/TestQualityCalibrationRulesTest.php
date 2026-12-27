@@ -12,6 +12,7 @@ use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Engine\Parser\PhpFileParser;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
+use GruffPhp\Rules\TestQuality\DiscardedCheckRule;
 use GruffPhp\Rules\TestQuality\RepeatedStructureMissingDataProviderRule;
 use GruffPhp\Rules\TestQuality\TestLongerThanSutRule;
 use GruffPhp\Engine\Source\SourceFile;
@@ -26,6 +27,21 @@ final class TestQualityCalibrationRulesTest extends TestCase
 {
     /** Project root used by fixture tests. */
     private const PROJECT_ROOT = __DIR__ . '/../../..';
+
+    /**
+     * @return void - Checks standalone and callback constraints by line while consumed constraints stay quiet.
+     */
+    public function testOnlyDiscardedConstraintExpressionsAreReported(): void
+    {
+        $findings = $this->analysePath('tests/Fixtures/TestQuality/discarded-constraints.php.sample');
+        $lines = [];
+        foreach ($findings as $finding) {
+            if ($finding->ruleId === DiscardedCheckRule::ID) {
+                $lines[] = $finding->line;
+            }
+        }
+        self::assertSame([17, 20, 47, 49, 51, 55], $lines);
+    }
 
     /**
      * Verify the integration-harness fixture produces one test-longer-than-SUT finding.

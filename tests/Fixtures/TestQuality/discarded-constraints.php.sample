@@ -1,0 +1,65 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Socket;
+
+use PHPUnit\Framework\TestCase as Base;
+
+/** Supplies inert callback and mock argument examples for the unapplied constraint rule. */
+final class SocketTest extends Base
+{
+    /**
+     * @return void - Demonstrates two discarded constraint lines in a PHPUnit test and its callback.
+     */
+    public function testUnappliedConstraints(): void
+    {
+        self::equalTo('line');
+        $callback = function (int $invocation): void {
+            match ($invocation) {
+                1 => $this->equalTo('first') && $this->identicalTo('header'),
+                default => $this->assertTrue(true),
+            };
+        };
+        $callback(1);
+    }
+
+    /**
+     * @return void - Supplies constraints consumed by real PHPUnit expectations as quiet controls.
+     */
+    public function testUsedConstraints(): void
+    {
+        $mock = $this->createMock(\ArrayAccess::class);
+        $mock->expects($this->once())->method('offsetGet')->with($this->equalTo('key'));
+        self::assertThat($mock['key'], self::identicalTo(null));
+    }
+}
+
+namespace Example;
+
+use PHPUnit\Framework\Assert as Check;
+use PHPUnit\Framework\TestCase as Base;
+
+final class CallbackTest extends Base
+{
+    public function testCallbackConditions(): void
+    {
+        Check::equalTo('unused');
+        $callback = function ($value) {
+            return $value && parent::equalTo('expected');
+        };
+        $arrow = fn ($value) => Check::identicalTo('expected') || $value;
+        $constraint = fn () => Check::equalTo('used');
+        self::assertThat('used', $constraint());
+        PHPUnit\Framework\Assert::equalTo('different namespace');
+        Base::identicalTo('unused');
+    }
+}
+
+final class Unrelated extends \Example\TestCase
+{
+    public function testCustomHelper(): void
+    {
+        $this->equalTo('side effect');
+    }
+}

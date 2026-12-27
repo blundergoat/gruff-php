@@ -4,6 +4,10 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ## 0.9.0 - 2026-12-27
 
+### Added
+
+- Enable `test-quality.discarded-check` to find PHPUnit `equalTo()` and `identicalTo()` constraints that a test discards or treats as booleans.
+
 ### Changed
 
 - **BREAKING:** `docs.missing-phpdoc` now reports a warning instead of an error, in production and test code. An undocumented method or function no longer fails `--fail-on error`, or `--fail-on-new` on `analyse` and `report`. To keep blocking it, use `--fail-on warning` or set `failOn.analyse: warning`, which stops on every warning. A default `analyse` run still fails on it.

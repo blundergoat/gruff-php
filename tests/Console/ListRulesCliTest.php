@@ -261,8 +261,8 @@ final class ListRulesCliTest extends CliTestCase
         self::assertSame(0, $exitCode, $process->getErrorOutput());
 
         // Check both counts so dropping a rule cannot silently reduce the set checked for guidance.
-        self::assertCount(78, $rules);
-        self::assertCount(37, $mediumOrLowRules);
+        self::assertCount(79, $rules);
+        self::assertCount(38, $mediumOrLowRules);
         self::assertSame([], $withoutGuidance);
         self::assertSame([], $blankGuidance);
         self::assertNotEmpty($rulesWithoutGuidanceKey);

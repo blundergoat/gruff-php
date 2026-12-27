@@ -16,6 +16,8 @@ rules:
         enabled: true
     test-quality.loop-assertion-without-message:
         enabled: true
+    test-quality.discarded-check:
+        enabled: true
     test-quality.no-assertions:
         enabled: true
     test-quality.sut-not-called:

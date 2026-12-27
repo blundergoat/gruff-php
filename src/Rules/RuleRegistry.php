@@ -79,6 +79,7 @@ use GruffPhp\Rules\Size\PropertyCountRule;
 use GruffPhp\Rules\Size\PublicMethodCountRule;
 use GruffPhp\Rules\TestQuality\DataProviderAnnotationRule;
 use GruffPhp\Rules\TestQuality\EmptyDataProviderRule;
+use GruffPhp\Rules\TestQuality\DiscardedCheckRule;
 use GruffPhp\Rules\TestQuality\ExceptionTypeOnlyRule;
 use GruffPhp\Rules\TestQuality\GlobalStateMutationRule;
 use GruffPhp\Rules\TestQuality\LoopAssertionWithoutMessageRule;
@@ -234,6 +235,7 @@ final class RuleRegistry
                             new PrivateKeyRule(),
                             new DataProviderAnnotationRule(),
                             new EmptyDataProviderRule(),
+                            new DiscardedCheckRule(),
                             new ExceptionTypeOnlyRule(),
                             new GlobalStateMutationRule(),
                             new LoopAssertionWithoutMessageRule(),

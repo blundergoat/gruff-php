@@ -11,11 +11,11 @@ This catalogue matches `php bin/gruff-php list-rules --format json`. Use that
 command for complete machine-readable metadata, including thresholds and
 options.
 
-Total rules: 78
+Total rules: 79
 
 ## False-positive guidance
 
-42 of the 78 rules publish `falsePositiveShapes`: a list of shapes the detector is
+43 of the 79 rules publish `falsePositiveShapes`: a list of shapes the detector is
 known to misfire on, each paired with the mitigation that answers it. Every rule at
 `medium` or `low` confidence carries at least one, because a heuristic rule owes the
 reader the cases where its heuristic is wrong. A rule that catalogues nothing omits
@@ -95,7 +95,7 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `security` | 13 |
 | `sensitive-data` | 7 |
 | `size` | 6 |
-| `test-quality` | 18 |
+| `test-quality` | 19 |
 
 ## Rule Catalogue
 
@@ -481,11 +481,12 @@ measure `.php` source; configuration and data files never reach them.
 above the deep-scan budget is not parsed, so even a table is measured there. The rule stays silent when `size.class-length` reports
 the file's only class with the same severity, because splitting the class settles both.
 
-### `test-quality` (18)
+### `test-quality` (19)
 
 | Rule ID | Name | Severity | Confidence | Enabled By Default |
 | --- | --- | --- | --- | --- |
 | `test-quality.data-provider-annotation` | Data provider annotation | `advisory` | `high` | yes |
+| `test-quality.discarded-check` | Discarded PHPUnit constraint | `warning` | `medium` | no |
 | `test-quality.empty-data-provider` | Empty data provider | `error` | `high` | yes |
 | `test-quality.exception-type-only` | Exception type-only assertion | `advisory` | `medium` | yes |
 | `test-quality.global-state-mutation` | Global state mutation in test | `warning` | `medium` | yes |
@@ -508,6 +509,8 @@ the file's only class with the same severity, because splitting the class settle
 It still reports writes, non-public reads and reads where the class or visibility is uncertain. Metadata queries alone stay quiet.
 Creating an object with `newInstanceWithoutConstructor()` is not enough for a finding, because it reads nothing hidden.
 `bindTo()` and `Closure::bind()` report only when their scope argument names a class other than the test's own.
+
+Enable `rules.test-quality.discarded-check.enabled` to find PHPUnit `equalTo()` and `identicalTo()` constraints discarded in a test or used as boolean operands. A callback that returns `$this->equalTo($expected) && $ready` tests the constraint object's truthiness. Pass the actual callback arguments to assertions or consume the constraint with `with()` or `assertThat()`. Gruff resolves PHPUnit `TestCase` and `Assert` imports, including aliases. For a custom parent ending in `TestCase`, it also requires `$this->createMock()` or `$this->getMockBuilder()` in the test. Precision is unmeasured.
 
 `test-quality.data-provider-annotation` skips a test that already has the attribute, and a project whose `composer.json` still allows PHPUnit 9.
 

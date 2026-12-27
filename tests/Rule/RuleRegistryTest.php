@@ -317,7 +317,7 @@ final class RuleRegistryTest extends TestCase
     /**
      * Verify default rule definitions keep stable reporting and config metadata.
      *
-     * @return void - Asserts 84 definitions and the expected hash of their sorted metadata.
+     * @return void - Asserts 79 definitions and the expected hash of their sorted metadata.
      */
     public function testDefaultRuleDefinitionsStayStable(): void
     {
@@ -350,7 +350,7 @@ final class RuleRegistryTest extends TestCase
 
         // 0.7.0 deletes security.process-command-construction, security.reflected-xss and security.timing-safe-comparison (84 -> 81),
         // then security.dangerous-function-call, security.sql-concatenation and security.unsafe-unserialize (81 -> 78).
-        self::assertCount(78, $definitions);
+        self::assertCount(79, $definitions);
 
 
 
@@ -365,7 +365,7 @@ final class RuleRegistryTest extends TestCase
 
         // After 0.8.0 docs.missing-phpdoc reports a warning instead of an error (ADR-032).
         self::assertSame(
-            'c5e3e82d418acec69d5febea10f4df00e5408571a3f50a051f8f2057f1fb8cae',
+            'cecfc743aab05e7f197fdb7844486deb9d9387012a27886b5e67f240522bcb8e',
             hash('sha256', $json),
         );
     }
