@@ -17,7 +17,8 @@ use Symfony\Component\Process\Exception\ExceptionInterface;
 final readonly class GitArchiveSnapshot
 {
     /**
-     * Checks out the base files with Git's line endings and filters, leaving staged edits alone.
+     * Checks out the base files with Git's native line-ending conversion, leaving staged edits alone.
+     * A file that needs an external checkout filter makes the comparison unavailable.
      *
      * @param string       $projectRoot - Package directory in the working tree.
      * @param string       $ref         - Base ref to snapshot.
@@ -52,12 +53,9 @@ final readonly class GitArchiveSnapshot
                 'GIT_INDEX_FILE' => $tempRoot . '/index',
             ];
             $this->git($package, ['-c', 'core.splitIndex=false', 'read-tree', '--no-sparse-checkout', $ref], $environment);
-            if ($paths === []) {
-                $this->git($package, ['checkout-index', '--all'], $environment);
-            } else {
-                $files = $this->existingPathsInRef($projectRoot, $ref, $paths);
-                $this->git($package, ['checkout-index', '-z', '--stdin'], $environment, $files);
-            }
+            $files = $this->existingPathsInRef($projectRoot, $ref, $paths === [] ? ['.'] : $paths);
+            $this->refuseExternalFilters($package, $environment, $files);
+            $this->git($package, ['checkout-index', '-z', '--stdin'], $environment, $files);
 
             // Move only the finished package out of the directory that owns the index and any lock file.
             $snapshot = $tempRoot . '-snapshot';
@@ -70,6 +68,36 @@ final readonly class GitArchiveSnapshot
             throw new DiffException('Git snapshot failed. ' . $exception->getMessage(), previous: $exception);
         } finally {
             $this->remove($tempRoot);
+        }
+    }
+
+    /**
+     * Refuse a selected path whose historical attributes name a configured checkout program.
+     *
+     * @param string $package - Package root inside the snapshot.
+     * @param array<string, string> $environment - Private worktree and index holding the base revision.
+     * @param string $files - NUL-separated package paths selected for checkout.
+     * @return void - Allows native Git conversions when no external driver applies.
+     * @throws DiffException When the checkout could invoke an external smudge or process filter.
+     */
+    private function refuseExternalFilters(string $package, array $environment, string $files): void
+    {
+        $keys = $this->git($package, ['config', '--null', '--name-only', '--list'], $environment);
+        $drivers = [];
+        foreach (explode("\0", $keys) as $key) {
+            // Only smudge and process settings can launch a program during historical checkout.
+            if (preg_match('/^filter\.(.+)\.(smudge|process)$/sD', $key, $match) === 1) {
+                $drivers[$match[1]] = true;
+            }
+        }
+        if ($drivers === [] || $files === '') {
+            return;
+        }
+        $attributes = explode("\0", $this->git($package, ['check-attr', '--cached', '-z', '--stdin', 'filter'], $environment, $files));
+        for ($index = 2; $index < count($attributes); $index += 3) {
+            if (isset($drivers[$attributes[$index]])) {
+                throw new DiffException('Cannot compare the base revision because a selected file uses an external Git smudge or process filter.');
+            }
         }
     }
 
@@ -132,6 +160,21 @@ final readonly class GitArchiveSnapshot
         }
 
         rmdir($path);
+    }
+
+    /**
+     * Lists the project paths that exist at the base of a scoped comparison.
+     *
+     * @param string $projectRoot - Package directory used for package-relative paths.
+     * @param string $ref - Base revision used to create the snapshot.
+     *
+     * @return array<string, true> - Paths eligible for an unchanged-parent lookup.
+     */
+    public function trackedPaths(string $projectRoot, string $ref): array
+    {
+        $paths = rtrim($this->existingPathsInRef($projectRoot, $this->validatedRef($ref), ['.']), "\0");
+
+        return $paths === '' ? [] : array_fill_keys(explode("\0", $paths), true);
     }
 
     /**

@@ -16,6 +16,7 @@ use GruffPhp\Cli\Command\SummaryCommand;
 use Symfony\Component\Console\Application as SymfonyApplication;
 use Symfony\Component\Console\Exception\ExceptionInterface as ConsoleException;
 use Symfony\Component\Console\Exception\RuntimeException as ConsoleRuntimeException;
+use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -75,6 +76,11 @@ final class Application extends SymfonyApplication
             }
         }
 
+        if ($input === null) {
+            $argv = $_SERVER['argv'] ?? [];
+            $tokens = is_array($argv) ? array_values(array_filter($argv, is_string(...))) : [];
+            $input = self::cliInput($tokens);
+        }
         return parent::run($input, $output);
     }
 
@@ -101,5 +107,34 @@ final class Application extends SymfonyApplication
         } catch (ConsoleException $usageError) {
             throw new ConsoleRuntimeException($usageError->getMessage(), 2, $usageError);
         }
+    }
+
+    /**
+     * Bind the stdin patch and preserve consecutive scan operands before Symfony parses optional flag values.
+     *
+     * @param list<string> $tokens - Raw argv including the executable name.
+     * @return ArgvInput - Console input with scan targets in their original order.
+     */
+    private static function cliInput(array $tokens): ArgvInput
+    {
+        for ($index = 1; isset($tokens[$index]) && $tokens[$index] !== '--'; $index++) {
+            $next = $tokens[$index + 1] ?? null;
+            if ($tokens[$index] === '--diff' && $next === '-') {
+                array_splice($tokens, $index, 2, ['--diff=-']);
+                continue;
+            }
+            if ($tokens[$index] !== '--generate-baseline' || $next === null || str_starts_with($next, '-')) {
+                continue;
+            }
+            if (!AnalyseCommand::isBaselineScanOperand($next)) {
+                continue;
+            }
+            while (isset($tokens[$index + 1]) && !str_starts_with($tokens[$index + 1], '-')) {
+                $tokens[$index] = $tokens[$index + 1];
+                $index++;
+            }
+            $tokens[$index] = '--generate-baseline';
+        }
+        return new ArgvInput(array_values($tokens));
     }
 }

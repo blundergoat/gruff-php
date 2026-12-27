@@ -117,7 +117,7 @@ final class HookCliFilteringTest extends CliTestCase
             $commitSide('theirs');
             $this->runGit($project, 'checkout', '-q', 'ours');
             $commitSide('ours');
-            self::assertNotSame(0, (new Process(['git', 'merge', '-q', 'theirs'], $project))->run());
+            $this->mergeWithConflict($project, 'App.php');
 
             foreach (['ours', 'both'] as $side) {
                 file_put_contents($project . '/App.php', $source($side));
@@ -163,7 +163,7 @@ final class HookCliFilteringTest extends CliTestCase
             }
             $this->runGit($project, 'rm', '-q', 'pkg/Late.php');
             $this->commit($project, 'ours');
-            self::assertNotSame(0, (new Process(['git', 'merge', '-q', 'theirs'], $project))->run());
+            $this->mergeWithConflict($project, 'pkg/Late.php');
 
             foreach ([['analyse', '--format', 'json', '--fail-on', 'none'], ['hook']] as $command) {
                 [, $report] = $this->runHook($project . '/pkg', [...$command, '--no-config', '--diff=unstaged', '.']);
@@ -218,6 +218,22 @@ final class HookCliFilteringTest extends CliTestCase
     {
         $process = new Process(['git', ...$args], $cwd);
         self::assertSame(0, $process->run(), $process->getErrorOutput());
+    }
+
+    /**
+     * Require the expected unmerged file before the fixture runs Gruff.
+     *
+     * @param string $cwd - Temporary repository with divergent branches.
+     * @param string $path - File the two branches changed incompatibly.
+     * @return void - Asserts a merge conflict on the named file.
+     */
+    private function mergeWithConflict(string $cwd, string $path): void
+    {
+        $merge = new Process(['git', '-c', 'user.name=Gruff Test', '-c', 'user.email=gruff@example.test', 'merge', '-q', 'theirs'], $cwd);
+        self::assertSame(1, $merge->run(), $merge->getErrorOutput());
+        $unmerged = new Process(['git', 'diff', '--name-only', '--diff-filter=U'], $cwd);
+        self::assertSame(0, $unmerged->run(), $unmerged->getErrorOutput());
+        self::assertSame($path, trim($unmerged->getOutput()), $merge->getErrorOutput());
     }
 
     /**

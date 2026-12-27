@@ -9,8 +9,10 @@ use GruffPhp\Engine\Analysis\RunDiagnostic;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
+use GruffPhp\Engine\Project\PhpUnitConfigDiscovery;
 use GruffPhp\Engine\Source\SourceDiscoveryResult;
 use GruffPhp\Rules\RuleRegistry;
+use GruffPhp\Rules\TestQuality\TestQualityNodeHelper;
 use GruffPhp\Support\PathHelper;
 
 /**
@@ -28,8 +30,8 @@ final readonly class BaselineCoverage
      * @param SourceDiscoveryResult                 $discovery   - Selected and ignored paths.
      * @param list<RunDiagnostic>                   $diagnostics - Includes deep analysis limits by file.
      * @param bool                                  $override    - The user supplied --config or --no-config.
-     * @param bool                                  $filtered    - The user chose a profile or rules.
-     * @param Closure(AnalysisConfig): BaselineData $normalScan  - Recheck lost counts with the project thresholds.
+     * @param bool $checkedMutation - The current run evaluated an Infection report.
+     * @param Closure(AnalysisConfig): array{BaselineData, list<RunDiagnostic>} $normalScan - Ordinary counts and scan diagnostics.
      */
     public function __construct(
         private string $root,
@@ -38,7 +40,7 @@ final readonly class BaselineCoverage
         private SourceDiscoveryResult $discovery,
         private array $diagnostics,
         private bool $override,
-        private bool $filtered,
+        private bool $checkedMutation,
         private Closure $normalScan,
     ) {
     }
@@ -66,23 +68,24 @@ final readonly class BaselineCoverage
         }
 
         try {
-            $normal = $this->override || $this->filtered
-                ? (new ConfigLoader($this->root))->load(null, $this->registry)
-                : $this->config;
+            $normal = (new ConfigLoader($this->root))->load(null, $this->registry);
         } catch (ConfigException $error) {
             throw new BaselineException('Cannot verify reviews with the project configuration.', previous: $error);
         }
-        $projectEntries = $this->override ? ($this->normalScan)($normal)->byIdentity() : [];
+        [$ordinary, $comparisonDiagnostics] = $this->override ? ($this->normalScan)($normal) : [null, []];
+        $projectEntries = $ordinary?->byIdentity() ?? [];
         $scanned        = array_fill_keys(array_column($this->discovery->files, 'displayPath'), true);
-        foreach ($this->diagnostics as $diagnostic) {
+        foreach ([...$this->diagnostics, ...$comparisonDiagnostics] as $diagnostic) {
             if ($diagnostic->type === 'bounded-deep-scan') {
                 unset($scanned[$diagnostic->filePath ?? $diagnostic->path ?? '']);
             }
         }
 
+        $phpUnitPath = $this->checkedPhpUnitConfig($scanned);
         $unchecked = 0;
         foreach ($lost as [$entry, $decrease]) {
-            if ($this->unchecked($entry, $normal, isset($scanned[$entry->path]), $next->path)) {
+            $checked = isset($scanned[$entry->path]) || ($phpUnitPath === $entry->path && str_starts_with($entry->ruleId, 'test-quality.phpunit-'));
+            if ($this->unchecked($entry, $normal, $checked, $next->path)) {
                 $unchecked += $decrease;
                 continue;
             }
@@ -93,6 +96,22 @@ final readonly class BaselineCoverage
         if ($unchecked > 0) {
             throw new BaselineException(sprintf('Refusing to drop %d unchecked reviews from %s. Rerun the full scan or use --force.', $unchecked, $next->path));
         }
+    }
+
+    /**
+     * Identify the parsed PHPUnit config reached by the selected test files.
+     *
+     * @param array<string, true> $scanned - Files the primary and comparison scans checked in full.
+     * @return string|null - Project-relative configuration path, or null when no test triggers inspection.
+     */
+    private function checkedPhpUnitConfig(array $scanned): ?string
+    {
+        foreach ($this->discovery->files as $file) {
+            if ($file->isPhp() && isset($scanned[$file->displayPath]) && TestQualityNodeHelper::isPhpUnitTestPath($file->displayPath)) {
+                return (new PhpUnitConfigDiscovery())->discover($this->root)?->displayPath;
+            }
+        }
+        return null;
     }
 
     /**
@@ -118,6 +137,9 @@ final readonly class BaselineCoverage
         if (!$projectRule && !file_exists(PathHelper::resolveAgainst($this->root, $path))) {
             return false;
         }
+        if ($id === 'mutation.survived-mutant') {
+            return !$this->checkedMutation || !$scanned;
+        }
         if (!$this->registry->has($id)) {
             return $this->override;
         }
@@ -125,15 +147,27 @@ final readonly class BaselineCoverage
         if (!$this->override && (!$normal->ruleSettings($id)->enabled || !$normal->ruleSelection()->allows($rule))) {
             return false;
         }
-        if (!$this->override && !$scanned) {
-            foreach ($this->discovery->ignoredPaths as $ignored) {
-                if ($path === $ignored || str_starts_with($path, rtrim($ignored, '/') . '/')) {
-                    return false;
-                }
-            }
+        if (!$this->override && !$scanned && $this->projectIgnores($path)) {
+            return false;
         }
 
         return (!$projectRule && !$scanned) || !$this->config->ruleSettings($id)->enabled || !$this->config->ruleSelection()->allows($rule);
+    }
+
+    /**
+     * Check the exclusions recorded by discovery, including ignored directories.
+     *
+     * @param string $path - Workspace-relative path from the previous baseline.
+     * @return bool - Whether the project's ignore rules retired this path.
+     */
+    private function projectIgnores(string $path): bool
+    {
+        foreach ($this->discovery->ignoredPaths as $ignored) {
+            if ($path === $ignored || str_starts_with($path, rtrim($ignored, '/') . '/')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

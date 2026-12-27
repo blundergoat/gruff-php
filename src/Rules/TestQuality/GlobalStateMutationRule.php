@@ -46,7 +46,7 @@ final readonly class GlobalStateMutationRule implements RuleInterface
     /**
      * PHPUnit settings that run a test in a process of its own, as attribute or annotation names.
      */
-    private const OWN_PROCESS = ['RunInSeparateProcess', 'RunTestsInSeparateProcesses', 'RunClassInSeparateProcess'];
+    private const OWN_PROCESS = ['RunInSeparateProcess', 'RunTestsInSeparateProcesses'];
 
     /**
      * Takes the reader for the project's PHPUnit configuration.
@@ -101,8 +101,9 @@ final readonly class GlobalStateMutationRule implements RuleInterface
                 continue;
             }
 
-            $superglobals = $this->superglobalFindings($analysisUnit, $scope);
-            $functions    = $this->stateFunctionFindings($analysisUnit, $scope);
+            $cleanup      = $this->finallyRestorations($scope);
+            $superglobals = $this->superglobalFindings($analysisUnit, $scope, $cleanup);
+            $functions    = $this->stateFunctionFindings($analysisUnit, $scope, $cleanup);
             // Most tests change nothing global, so only the others are checked for something that undoes the change.
             if (($superglobals === [] && $functions === []) || $this->phpUnitSetting($scope->node, self::OWN_PROCESS) === true) {
                 continue;
@@ -113,44 +114,155 @@ final readonly class GlobalStateMutationRule implements RuleInterface
                 $superglobals = [];
             }
 
-            $restored = $this->restoredInFinally($scope);
-            foreach ([...$superglobals, ...$functions] as $finding) {
-                if (!in_array($finding->metadata['name'], $restored, true)) {
-                    $findings[] = $finding;
-                }
-            }
+            array_push($findings, ...$superglobals, ...$functions);
         }
 
         return $findings;
     }
 
     /**
-     * Lists the superglobals and state functions that a `finally` in the test writes again.
+     * Indexes unconditional restores by their finally block and by the expression immediately before its try.
      *
-     * @param TestQualityScope $scope - Test whose `finally` blocks are read.
+     * @param TestQualityScope $scope - Test whose try statements are inspected.
      *
-     * @return list<string> - Names as used in finding metadata, such as `_SERVER` or `ini_set`.
+     * @return array<int, array<string, true>> - State keys restored directly in each block.
      */
-    private function restoredInFinally(TestQualityScope $scope): array
+    private function finallyRestorations(TestQualityScope $scope): array
     {
-        $restored   = [];
-        $nodeFinder = new NodeFinder();
-
-        foreach ($nodeFinder->findInstanceOf($scope->statements, Stmt\Finally_::class) as $finally) {
-            foreach ($nodeFinder->findInstanceOf($finally->stmts, Expr\FuncCall::class) as $call) {
-                $function = TestQualityNodeHelper::functionName($call);
-                // `ini_restore()` undoes `ini_set()`. The other functions undo themselves with the old value.
-                $restored[] = $function === 'ini_restore' ? 'ini_set' : $function;
+        $blocks = [];
+        foreach ((new NodeFinder())->findInstanceOf($scope->statements, Stmt\Finally_::class) as $finally) {
+            $keys = [];
+            foreach ($finally->stmts as $statement) {
+                $keys += array_fill_keys($this->resetTargets($statement), true);
             }
-            foreach ($nodeFinder->findInstanceOf($finally->stmts, Expr\Assign::class) as $assign) {
-                $restored[] = $this->baseVariableName($assign->var);
-            }
-            foreach ($nodeFinder->findInstanceOf($finally->stmts, Stmt\Unset_::class) as $unset) {
-                array_push($restored, ...array_map($this->baseVariableName(...), array_values($unset->vars)));
+            $blocks[spl_object_id($finally)] = $keys;
+            $try = $finally->getAttribute('parent');
+            $holder = $try instanceof Stmt\TryCatch ? $try->getAttribute('parent') : null;
+            $siblings = $holder instanceof Node ? ($holder->stmts ?? null) : null;
+            $index = is_array($siblings) ? array_search($try, $siblings, true) : false;
+            $previous = is_int($index) ? ($siblings[$index - 1] ?? null) : null;
+            if ($previous instanceof Stmt\Expression) {
+                $blocks[spl_object_id($previous->expr)] = $keys;
             }
         }
+        return $blocks;
+    }
 
-        return array_values(array_filter($restored, is_string(...)));
+    /**
+     * Reads just a direct reset, so an uncalled closure or conditional cleanup grants no exemption.
+     *
+     * @param Stmt $statement - Statement directly inside finally.
+     *
+     * @return list<string> - Literal settings and array elements this operation restores.
+     */
+    private function resetTargets(Stmt $statement): array
+    {
+        if ($statement instanceof Stmt\Unset_) {
+            return array_values(array_filter(array_map($this->arrayTarget(...), $statement->vars), is_string(...)));
+        }
+        $expr = $statement instanceof Stmt\Expression ? $statement->expr : null;
+        $key = match (true) {
+            $expr instanceof Expr\FuncCall => $this->stateTarget($expr, true),
+            $expr instanceof Expr\Assign && $expr->expr instanceof Expr\Variable => $this->arrayTarget($expr->var),
+            default => null,
+        };
+        return $key === null ? [] : [$key];
+    }
+
+    /**
+     * Identifies a tracked superglobal or one of its literal elements.
+     *
+     * @param Expr $target - Assignment or unset target.
+     *
+     * @return string|null - Encoded element path, whole-array name or null for a dynamic element.
+     */
+    private function arrayTarget(Expr $target): ?string
+    {
+        if ($target instanceof Expr\Variable && is_string($target->name)) {
+            return in_array($target->name, self::SUPERGLOBALS, true) ? $target->name : null;
+        }
+        if (!$target instanceof Expr\ArrayDimFetch) {
+            return null;
+        }
+        $base = $this->arrayTarget($target->var);
+        $key = TestQualityNodeHelper::literalValue($target->dim);
+        return $base !== null && (is_int($key) || is_string($key)) ? $base . '/' . rawurlencode((string)$key) : null;
+    }
+
+    /**
+     * Identifies the setting affected by a process-state call.
+     *
+     * @param Expr\FuncCall $call - The original state change or proposed cleanup.
+     * @param bool $restoring - Accept only a reset or a write of a saved value for cleanup.
+     *
+     * @return string|null - Exact setting or null when the affected state or restoration is unknown.
+     */
+    private function stateTarget(Expr\FuncCall $call, bool $restoring): ?string
+    {
+        $name = TestQualityNodeHelper::functionName($call);
+        $argument = $call->getArgs()[0]->value ?? null;
+        if ($name === 'ini_restore' || $name === 'ini_set') {
+            $key = TestQualityNodeHelper::literalValue($argument);
+            $setting = $call->getArgs()[1]->value ?? null;
+            return is_string($key) && (!$restoring || $name === 'ini_restore' || $setting instanceof Expr\Variable) ? 'ini:' . $key : null;
+        }
+        if ($name === 'putenv') {
+            return $this->environmentTarget($argument, $restoring);
+        }
+        return in_array($name, ['error_reporting', 'date_default_timezone_set'], true) && $argument !== null && (!$restoring || $argument instanceof Expr\Variable) ? $name : null;
+    }
+
+    /**
+     * Recognizes a literal environment key, including a key joined to a saved value.
+     *
+     * @param Expr|null $argument - The argument to putenv.
+     * @param bool $restoring - Whether a literal assignment counts only when it unsets the key.
+     *
+     * @return string|null - Environment state key when the argument identifies it.
+     */
+    private function environmentTarget(?Expr $argument, bool $restoring): ?string
+    {
+        $text = TestQualityNodeHelper::literalValue($argument);
+        if (is_string($text) && (!$restoring || !str_contains($text, '='))) {
+            return 'env:' . explode('=', $text, 2)[0];
+        }
+        if ($argument instanceof Expr\BinaryOp\Concat && $argument->right instanceof Expr\Variable) {
+            $prefix = TestQualityNodeHelper::literalValue($argument->left);
+            return is_string($prefix) && str_ends_with($prefix, '=') ? 'env:' . substr($prefix, 0, -1) : null;
+        }
+        return null;
+    }
+
+    /**
+     * Checks only the cleanups that run for this occurrence. Nested callables have their own lifetime.
+     *
+     * @param Node $node - State-changing call or assignment.
+     * @param string|null $target - Setting or element written.
+     * @param string|null $array - Whole superglobal that may also be restored.
+     * @param array<int, array<string, true>> $cleanup - Direct restorations by finally block.
+     *
+     * @return bool - True if an enclosing or immediately following try restores the same state.
+     */
+    private function isRestored(Node $node, ?string $target, ?string $array, array $cleanup): bool
+    {
+        if ($cleanup === []) {
+            return false;
+        }
+        for ($child = $node; ($parent = $child->getAttribute('parent')) instanceof Node && !$parent instanceof Node\FunctionLike; $child = $parent) {
+            $finally = $parent instanceof Stmt\TryCatch ? $parent->finally : null;
+            if ($finally !== null) {
+                $keys = $cleanup[spl_object_id($finally)] ?? [];
+                if ($child === $finally) {
+                    $statement = $node->getAttribute('parent');
+                    $keys = $statement instanceof Stmt\Expression && $statement->getAttribute('parent') === $finally ? array_fill_keys($this->resetTargets($statement), true) : [];
+                }
+                if (($target !== null && isset($keys[$target])) || ($array !== null && isset($keys[$array]))) {
+                    return true;
+                }
+            }
+        }
+        $adjacent = $cleanup[spl_object_id($node)] ?? [];
+        return ($target !== null && isset($adjacent[$target])) || ($array !== null && isset($adjacent[$array]));
     }
 
     /**
@@ -253,9 +365,11 @@ final readonly class GlobalStateMutationRule implements RuleInterface
      * @param AnalysisUnit $analysisUnit - Parsed unit; supplies the display path recorded on each finding.
      * @param TestQualityScope $scope - Scope admitted by the cleanup inference check.
      *
+     * @param array<int, array<string, true>> $cleanup - Direct restorations by finally block.
+     *
      * @return list<Finding> - One finding per matching assignment; empty when none match.
      */
-    private function superglobalFindings(AnalysisUnit $analysisUnit, TestQualityScope $scope): array
+    private function superglobalFindings(AnalysisUnit $analysisUnit, TestQualityScope $scope, array $cleanup): array
     {
         $findings = [];
 
@@ -263,7 +377,7 @@ final readonly class GlobalStateMutationRule implements RuleInterface
         foreach (NodeIndex::descendantsOfAny($scope->node, [Expr\Assign::class]) as $assign) {
             $superglobal = $this->superglobalWriteName($assign->var);
 
-            if ($superglobal === null) {
+            if ($superglobal === null || $this->isRestored($assign, $this->arrayTarget($assign->var), $superglobal, $cleanup)) {
                 continue;
             }
 
@@ -285,9 +399,11 @@ final readonly class GlobalStateMutationRule implements RuleInterface
      * @param AnalysisUnit     $analysisUnit - Parsed unit; supplies the display path recorded on each finding.
      * @param TestQualityScope $scope        - Test scope admitted by cleanup inference; its calls are matched against the state list.
      *
+     * @param array<int, array<string, true>> $cleanup - Direct restorations by finally block.
+     *
      * @return list<Finding> - One finding per matching function-call name in the scope; empty when none match.
      */
-    private function stateFunctionFindings(AnalysisUnit $analysisUnit, TestQualityScope $scope): array
+    private function stateFunctionFindings(AnalysisUnit $analysisUnit, TestQualityScope $scope, array $cleanup): array
     {
         $findings = [];
 
@@ -299,7 +415,7 @@ final readonly class GlobalStateMutationRule implements RuleInterface
 
             $name = TestQualityNodeHelper::functionName($call);
 
-            if ($name === null || !in_array($name, self::STATE_FUNCTIONS, true)) {
+            if ($name === null || !in_array($name, self::STATE_FUNCTIONS, true) || $call->getArgs() === [] || $this->isRestored($call, $this->stateTarget($call, false), null, $cleanup)) {
                 continue;
             }
 

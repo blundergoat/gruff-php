@@ -45,6 +45,62 @@ final class BaselineWriteTest extends CliTestCase
     }
 
     /**
+     * Preserve a review when the override hides it and the ordinary project scan skips deep analysis.
+     *
+     * @return void
+     */
+    public function testBoundedOrdinaryComparisonPreservesReviewedMethod(): void
+    {
+        $project = $this->createBaselineProject();
+        try {
+            $config = "schemaVersion: gruff-php.config.v0.1\nrules:\n  size.method-length:\n    threshold: 2\n    severity: warning\n";
+            file_put_contents($project . '/.gruff-php.yaml', $config);
+            file_put_contents($project . '/loose.yaml', str_replace('threshold: 2', 'threshold: 80', $config));
+            $save = ['analyse', '--include-rule', 'size.method-length', '--generate-baseline', 'reviews.json'];
+            $saved = $this->runInProject($project, $save);
+            self::assertStringContainsString('1 accepted', $saved->getOutput());
+            $path = $project . '/reviews.json';
+            $before = file_get_contents($path);
+            file_put_contents($project . '/.gruff-php.yaml', $config . "deepScanBudget:\n  enabled: true\n  maxLines: 1\n  maxBytes: 99\n");
+            $attempt = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', ...$save, '--config', 'loose.yaml'], $project);
+            $attempt->run();
+            self::assertSame(2, $attempt->getExitCode());
+            self::assertStringContainsString('--force', $attempt->getOutput() . $attempt->getErrorOutput());
+            self::assertSame($before, file_get_contents($path));
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Mutation findings can only be retired after a scan with mutation data.
+     *
+     * @return void
+     */
+    public function testMissingInfectionReportPreservesSurvivorReviews(): void
+    {
+        $project = $this->createBaselineProject();
+        try {
+            $report = file_get_contents(self::PROJECT_ROOT . '/tests/Fixtures/Mutation/Infection/infection-valid.json');
+            self::assertIsString($report);
+            file_put_contents($project . '/infection.json', str_replace('tests/Fixtures/Source/Code/', 'src/', $report));
+            $save = ['analyse', 'src/OrderCalculator.php', '--generate-baseline', 'reviews.json', '--fail-on', 'none'];
+            $this->runInProject($project, [...$save, '--infection-report', 'infection.json']);
+            $path = $project . '/reviews.json';
+            $before = file_get_contents($path);
+            self::assertIsString($before);
+            self::assertStringContainsString('mutation.survived-mutant', $before);
+            $attempt = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', ...$save], $project);
+            $attempt->run();
+            self::assertSame(2, $attempt->getExitCode());
+            self::assertStringContainsString('--force', $attempt->getOutput() . $attempt->getErrorOutput());
+            self::assertSame($before, file_get_contents($path));
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
      * Stored findings no longer trip the CLI gate. A typed file may live outside this checkout.
      *
      * @return void
@@ -56,6 +112,12 @@ final class BaselineWriteTest extends CliTestCase
         $path    = $outside . '/reviews.json';
 
         try {
+            file_put_contents($project . '/settings.yaml', "workers: 2\n");
+            foreach ([['settings.yaml', '--generate-baseline'], ['--generate-baseline', 'settings.yaml']] as $operands) {
+                $result = $this->runInProject($project, ['analyse', '--force', ...$operands]);
+                self::assertStringContainsString('Baseline saved to gruff-baseline.json', $result->getOutput());
+                self::assertSame("workers: 2\n", file_get_contents($project . '/settings.yaml'));
+            }
             $saved = $this->runInProject($project, ['analyse', 'src', '--fail-on', 'advisory', '--generate-baseline', $path]);
             self::assertStringContainsString('accepted', $saved->getOutput());
             self::assertStringContainsString('--baseline ' . $path, $saved->getOutput());

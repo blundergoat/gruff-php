@@ -191,16 +191,9 @@ final readonly class EmptyDataProviderRule implements RuleInterface
                     continue;
                 }
 
-                // `skipWhenEmpty: true` tells PHPUnit that the provider may have no rows.
-                $options = array_map(static fn (Arg $argument): string => (string)$argument->name?->toString(), $attr->args);
-                if (in_array('skipWhenEmpty', $options, true)) {
-                    continue;
-                }
-
-                $first = $attr->args[0] ?? null;
-
-                if ($first instanceof Arg && $first->value instanceof Scalar\String_) {
-                    $names[] = $first->value->value;
+                $provider = $this->requiredProviderName($attr->args);
+                if ($provider !== null) {
+                    $names[] = $provider;
                 }
             }
         }
@@ -216,6 +209,29 @@ final readonly class EmptyDataProviderRule implements RuleInterface
 
         // De-duplicate because a test may name the same provider via both an attribute and the legacy docblock.
         return array_values(array_unique($names));
+    }
+
+    /**
+     * Read PHPUnit's methodName and skipWhenEmpty arguments in positional or named form.
+     *
+     * @param list<Arg> $arguments - Arguments on the DataProvider attribute.
+     * @return string|null - Literal provider name when empty rows would be an error.
+     */
+    private function requiredProviderName(array $arguments): ?string
+    {
+        $name = null;
+        foreach ($arguments as $position => $argument) {
+            $key = $argument->name?->toString() ?? $position;
+            if (($key === 0 || $key === 'methodName') && $argument->value instanceof Scalar\String_) {
+                $name = $argument->value->value;
+            }
+            // With an unknown boolean constant the test may legitimately skip an empty provider.
+            if (($key === 2 || $key === 'skipWhenEmpty') &&
+                !($argument->value instanceof Expr\ConstFetch && $argument->value->name->toLowerString() === 'false')) {
+                return null;
+            }
+        }
+        return $name;
     }
 
     /**

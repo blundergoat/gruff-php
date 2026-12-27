@@ -56,6 +56,7 @@ use JsonException;
 use RuntimeException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
+use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
@@ -96,6 +97,17 @@ final class AnalyseCommand extends Command
     public function __construct(private readonly ScanWorkerPolicy $scanWorkerPolicy = new ScanWorkerPolicy())
     {
         parent::__construct();
+    }
+
+    /**
+     * Distinguishes a scan operand after a bare save flag from a separate baseline destination.
+     *
+     * @param string $path - Token following --generate-baseline.
+     * @return bool - True for directories and supported source names other than JSON destinations.
+     */
+    public static function isBaselineScanOperand(string $path): bool
+    {
+        return is_dir($path) || (!str_ends_with(strtolower($path), '.json') && SourceDiscovery::sourceType($path) !== null);
     }
 
     /**
@@ -238,6 +250,13 @@ final class AnalyseCommand extends Command
         $this->warnSupersededSpellings($input, $output);
 
         $requestedBaseline = $input->getOption('generate-baseline');
+        // Embedders can pass an already-built ArgvInput directly and skip Application's process-argv normalization.
+        if ($input instanceof ArgvInput && is_string($requestedBaseline) && self::isBaselineScanOperand($requestedBaseline)
+            && !$input->hasParameterOption('--generate-baseline=' . $requestedBaseline, true)) {
+            $input->setArgument('paths', [...(array)$input->getArgument('paths'), $requestedBaseline]);
+            $input->setOption('generate-baseline', null);
+            $requestedBaseline = null;
+        }
         $setupResult       = (new AnalyseCommandSetupBuilder())->build($input, $output, $this->getApplication());
 
         // Setup validates the flags and loads config first; when it failed, surface that error and stop rather than scan with a half-built run.
@@ -357,10 +376,10 @@ final class AnalyseCommand extends Command
      *
      * @param AnalyseCommandSetup $setup  - Original targets and rule registry.
      * @param AnalysisConfig      $normal - Discovered project settings.
-     * @return BaselineData - Occurrence counts without writing or applying a file.
+     * @return array{BaselineData, list<RunDiagnostic>} - Occurrence counts and the coverage of the ordinary scan.
      * @throws BaselineException If the comparison scan fails.
      */
-    private function normalBaseline(AnalyseCommandSetup $setup, AnalysisConfig $normal): BaselineData
+    private function normalBaseline(AnalyseCommandSetup $setup, AnalysisConfig $normal): array
     {
         $root     = $setup->projectRoot;
         $ordinary = new AnalyseCommandSetup(
@@ -375,7 +394,7 @@ final class AnalyseCommand extends Command
         }
         $findings = $scan['findings'];
 
-        return (new BaselineStore($root))->prepare('', $findings, DeclarationInventory::forFindings($root, $findings));
+        return [(new BaselineStore($root))->prepare('', $findings, DeclarationInventory::forFindings($root, $findings)), $scan['diagnostics']];
     }
 
     /**
@@ -430,8 +449,8 @@ final class AnalyseCommand extends Command
                 $sources->discovery,
                 $diagnostics,
                 $options->noConfig || $options->configPath !== null,
-                $options->profile === 'security' || $options->includeRules !== [] || $options->excludeRules !== [],
-                fn (AnalysisConfig $normal): BaselineData => $this->normalBaseline($setup, $normal),
+                $mutationAnalysis !== null,
+                fn (AnalysisConfig $normal): array => $this->normalBaseline($setup, $normal),
             ),
         );
         $findings = $findingSupport->normalizeFindingPaths($findings, $options->pathsRelativeTo);

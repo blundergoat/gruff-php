@@ -224,7 +224,7 @@ final readonly class SourceDiscovery
 
 
         if (is_file($absolutePath)) {
-            $type = $this->sourceType($absolutePath);
+            $type = self::sourceType($absolutePath);
 
             if ($type !== null) {
                 if ($this->skipsNamedSymlink($absolutePath, $displayPath, $configuredIgnorePatterns, $shouldIncludeIgnored, $skippedLinks)) {
@@ -246,7 +246,7 @@ final readonly class SourceDiscovery
 
             foreach ($this->walkDirectory($absolutePath, $shouldIncludeIgnored, $configuredIgnorePatterns, $ignoredDetails) as $file) {
                 $canonicalPath = $this->canonicalPath($file->getPathname());
-                $type          = $this->sourceType($canonicalPath);
+                $type          = self::sourceType($canonicalPath);
 
 
                 if ($type !== null) {
@@ -327,7 +327,7 @@ final readonly class SourceDiscovery
             }
 
 
-            if ($file->isFile() && $this->sourceType($file->getPathname()) !== null) {
+            if ($file->isFile() && self::sourceType($file->getPathname()) !== null) {
                 yield $file;
             }
         }
@@ -433,7 +433,7 @@ final readonly class SourceDiscovery
      */
     private function isListedMinifiedFile(IgnoreDecision $decision, string $path): bool
     {
-        return $decision->pattern === PathIgnoreResolver::MINIFIED_FILE_PATTERN && $this->sourceType($path) !== null;
+        return $decision->pattern === PathIgnoreResolver::MINIFIED_FILE_PATTERN && self::sourceType($path) !== null;
     }
 
     /**
@@ -443,7 +443,7 @@ final readonly class SourceDiscovery
      *
      * @return string|null - SourceFile::TYPE_PHP or SourceFile::TYPE_TEXT for supported files; null for unsupported files.
      */
-    private function sourceType(string $path): ?string
+    public static function sourceType(string $path): ?string
     {
         $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
 
@@ -456,7 +456,7 @@ final readonly class SourceDiscovery
         if (
             in_array($extension, self::TEXT_EXTENSIONS, true)
             || in_array(basename($path), self::TEXT_FILENAMES, true)
-            || $this->isEnvLikeFile($path)
+            || self::isEnvLikeFile($path)
         ) {
             return SourceFile::TYPE_TEXT;
         }
@@ -471,7 +471,7 @@ final readonly class SourceDiscovery
      *
      * @return bool - True for the .env basename or an .env. prefix; false otherwise.
      */
-    private function isEnvLikeFile(string $path): bool
+    private static function isEnvLikeFile(string $path): bool
     {
         $basename = basename($path);
 
@@ -598,7 +598,7 @@ final readonly class SourceDiscovery
                 continue;
             }
 
-            if ($isExplicitFile && $this->sourceType($absolutePath) !== null) {
+            if ($isExplicitFile && self::sourceType($absolutePath) !== null) {
                 // The pathspec below names the link's target, so record the link while its own name is known.
                 if ($this->skipsNamedSymlink($absolutePath, $displayPath, $configuredIgnorePatterns, false, $skippedLinks)) {
                     continue;
@@ -788,7 +788,7 @@ final readonly class SourceDiscovery
             );
         }
         // Omit unsupported files such as jquery.min.js from the list of minified files skipped by the scan.
-        if ($decision->ignored && $decision->pattern === PathIgnoreResolver::MINIFIED_FILE_PATTERN && $this->sourceType($absolutePath) === null) {
+        if ($decision->ignored && $decision->pattern === PathIgnoreResolver::MINIFIED_FILE_PATTERN && self::sourceType($absolutePath) === null) {
             return;
         }
 
@@ -813,7 +813,7 @@ final readonly class SourceDiscovery
             return;
         }
 
-        $type = $this->sourceType($absolutePath);
+        $type = self::sourceType($absolutePath);
 
         if ($type === null) {
 

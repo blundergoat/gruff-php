@@ -104,7 +104,10 @@ final readonly class BranchReviewBuilder
             $takesAll     = $baseSnapshotPaths === [] || count($reviewDiff->changedFiles) > self::MAX_LISTED_CHANGES;
             $projectFiles = ['composer.json', ...$reviewDiff->changedFiles, ...MissingReadmeRule::readmeNames($projectRoot), ...PhpUnitConfigDiscovery::CANDIDATES];
             $baseRoot     = $gitArchiveSnapshot->create($projectRoot, $options->changeScope->diffVs, $takesAll ? [] : [...$baseSnapshotPaths, ...$projectFiles]);
-            $baseFindings = $this->scanBaseSnapshot($projectRoot, $baseRoot, $baseAnalysisPaths, $options, $config, $reviewDiff);
+            $baseRef = $options->changeScope->diffVs;
+            $readTrackedPaths = $takesAll ? null : static fn (): array => $gitArchiveSnapshot->trackedPaths($projectRoot, $baseRef);
+            $parents = new ParentDeclarations($projectRoot, $baseRoot, $readTrackedPaths);
+            $baseFindings = $this->scanBaseSnapshot($parents, $baseRoot, $baseAnalysisPaths, $options, $config, $reviewDiff);
 
             // In changed-only mode the user only cares about files this branch touched, so trim the base findings to those same files.
             if ($options->changeScope->isChangedOnly) {
@@ -187,7 +190,7 @@ final readonly class BranchReviewBuilder
      * Parent classes come from the base ref too, and from the project where the snapshot does not hold them.
      * The pipeline applies the same suppressions as on the current side, so an accepted finding does not appear as removed.
      *
-     * @param string $projectRoot - Project whose files, and installed packages, declare the parent classes that the snapshot lacks.
+     * @param ParentDeclarations $parents - Resolves parents on the base side, including unchanged tracked files outside a scoped snapshot.
      * @param string $baseRoot - Temporary snapshot directory.
      * @param list<string> $baseAnalysisPaths - Requested paths, some of which may not exist in the snapshot.
      * @param AnalyseCommandOptions $options - Supplies ignore behavior and project context settings.
@@ -197,7 +200,7 @@ final readonly class BranchReviewBuilder
      * @return list<Finding> - Base findings after suppression; empty when no requested path existed at the base ref.
      */
     private function scanBaseSnapshot(
-        string $projectRoot,
+        ParentDeclarations $parents,
         string $baseRoot,
         array $baseAnalysisPaths,
         AnalyseCommandOptions $options,
@@ -211,8 +214,7 @@ final readonly class BranchReviewBuilder
             return [];
         }
 
-        // The snapshot holds no vendor folder, and a scoped one only what the branch changed. Any other parent is the same file on both sides.
-        $baseContext      = new RuleContext($baseRoot, $config, parents: new ParentDeclarations($projectRoot, $baseRoot));
+        $baseContext      = new RuleContext($baseRoot, $config, parents: $parents);
         $analysisPipeline = new AnalysisPipeline(RuleRegistry::defaults(), $this->projectContextUnits(...), mayUseCache: false);
         $baseRun          = $analysisPipeline->runAnalysis(
             projectRoot:        $baseRoot,

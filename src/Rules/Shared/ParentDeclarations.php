@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Rules\Shared;
 
+use Closure;
 use Generator;
 use GruffPhp\Engine\Cache\ResultCache;
 use GruffPhp\Engine\Config\AnalysisConfig;
@@ -40,6 +41,9 @@ final class ParentDeclarations
     /** @var array<string, list<string>>|null - Folders by namespace prefix, longest prefix first; null until first needed. */
     private ?array $foldersByPrefix = null;
 
+    /** @var array<string, true>|null - Base membership, read once only when a scoped snapshot lacks a live project parent. */
+    private ?array $trackedPaths = null;
+
     /** @var array<string, string|null> - Digests of the files that answered since the last call to takeFilesUsed(), by path. */
     private array $filesUsed = [];
 
@@ -51,9 +55,13 @@ final class ParentDeclarations
      *
      * @param string      $projectRoot - Directory whose composer.json maps namespaces to folders.
      * @param string|null $olderCopy   - Snapshot of the project whose files win over the project's own, for the base side of a branch review.
+     * @param (Closure(): array<string, true>)|null $readTrackedPaths - Base membership for a scoped snapshot. A full snapshot needs no live project fallback.
      */
-    public function __construct(private readonly string $projectRoot, private readonly ?string $olderCopy = null)
-    {
+    public function __construct(
+        private readonly string $projectRoot,
+        private readonly ?string $olderCopy = null,
+        private readonly ?Closure $readTrackedPaths = null,
+    ) {
         $this->scanned = new WeakMap();
     }
 
@@ -194,13 +202,24 @@ final class ParentDeclarations
      *
      * @param string $path - Absolute path below the project.
      *
-     * @return string - The same file in the older copy, or the given path when the copy does not hold it.
+     * @return string - Historical path unless the missing file is a tracked, unchanged parent or an installed dependency.
      */
     private function pathInOlderCopy(string $path): string
     {
-        $older = $this->olderCopy . substr($path, strlen($this->projectRoot));
+        if ($this->olderCopy === null || !str_starts_with($path, $this->projectRoot . '/')) {
+            return $path;
+        }
 
-        return $this->olderCopy !== null && str_starts_with($path, $this->projectRoot . '/') && is_file($older) ? $older : $path;
+        $relative = PathHelper::normalizeRelative(substr($path, strlen($this->projectRoot) + 1));
+        $older    = $this->olderCopy . '/' . $relative;
+        if (is_file($older) || is_link($older) || !is_file($path)) {
+            return $older;
+        }
+        if (str_starts_with($path, $this->projectRoot . '/vendor/composer/')) {
+            return $path;
+        }
+        $this->trackedPaths ??= $this->readTrackedPaths === null ? [] : ($this->readTrackedPaths)();
+        return isset($this->trackedPaths[$relative]) ? $path : $older;
     }
 
     /**
@@ -237,7 +256,8 @@ final class ParentDeclarations
     {
         $vendor    = $this->projectRoot . '/vendor/composer';
         $installed = ComposerManifest::read($vendor . '/installed.json')['packages'] ?? [];
-        $manifests = [[$this->projectRoot, ComposerManifest::read($this->projectRoot . '/' . ComposerManifest::FILENAME)]];
+        $manifestRoot = $this->olderCopy ?? $this->projectRoot;
+        $manifests = [[$this->projectRoot, ComposerManifest::read($manifestRoot . '/' . ComposerManifest::FILENAME)]];
 
         foreach (is_array($installed) ? $installed : [] as $package) {
             if (is_array($package) && is_string($package['install-path'] ?? null)) {

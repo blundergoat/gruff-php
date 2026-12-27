@@ -262,6 +262,15 @@ final class RulePrecisionTest extends TestCase
                     $old = $_ENV;
                     try { $_ENV['HOST'] = 'b'; ini_set('precision', '3'); self::assertTrue(run()); } finally { $_ENV = $old; ini_restore('precision'); }
                 }
+                public function testAdjacentIniRestore() {
+                    ini_set('precision', '2');
+                    try { self::assertTrue(run()); } finally { ini_restore('precision'); }
+                }
+                public function testGapBeforeIniRestore() {
+                    ini_set('precision', '7');
+                    self::assertTrue(run());
+                    try { self::assertTrue(run()); } finally { ini_restore('precision'); }
+                }
                 #[RunInSeparateProcess]
                 public function testOwnProcess() { putenv('MODE=y'); self::assertTrue(run()); }
                 /** @backupGlobals enabled */
@@ -275,10 +284,30 @@ final class RulePrecisionTest extends TestCase
                     self::assertTrue(run());
                     unset($_POST['page']);
                 }
+                public function testDifferentIniKey() {
+                    try {
+                        ini_set('precision', '5');
+                    } finally { ini_restore('display_errors'); }
+                }
+                public function testDifferentArrayKey() {
+                    try {
+                        $_ENV['MODE'] = 'test';
+                    } finally { unset($_ENV['OTHER']); }
+                }
+                public function testWriteAfterCleanup() {
+                    try { self::assertTrue(run()); } finally { putenv('MODE'); }
+                    putenv('MODE=late');
+                }
+                public function testWriteInsideCleanup() {
+                    try { self::assertTrue(run()); } finally {
+                        ini_restore('precision');
+                        ini_set('precision', '8');
+                    }
+                }
             }
             PHP]);
 
-        self::assertSame(["ini_set('precision', '4');", "\$_POST['page'] = '3';"], $reported);
+        self::assertSame(["ini_set('precision', '7');", "ini_set('precision', '4');", "\$_POST['page'] = '3';", "ini_set('precision', '5');", "\$_ENV['MODE'] = 'test';", "putenv('MODE=late');", "ini_set('precision', '8');"], $reported);
     }
 
     /**
@@ -350,7 +379,9 @@ final class RulePrecisionTest extends TestCase
                 public function testBroken($row) { self::assertTrue($row); }
                 #[DataProvider('none', skipWhenEmpty: true)]
                 public function testOptional($row) { self::assertTrue($row); }
-                #[DataProvider('nothing')]
+                #[DataProvider('none', true, true)]
+                public function testOptionalPositional($row) { self::assertTrue($row); }
+                #[DataProvider(skipWhenEmpty: false, methodName: 'nothing')]
                 public function testNothing($row) { self::assertTrue($row); }
                 abstract public static function inherited(): iterable;
                 public static function broken(): array { throw new \LogicException('No rows on this platform.'); }

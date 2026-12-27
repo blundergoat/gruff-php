@@ -4,7 +4,6 @@
 declare(strict_types=1);
 
 use GruffPhp\Cli\Application;
-use Symfony\Component\Console\Input\ArgvInput;
 
 // Without a php.ini, PHP prints its warnings to standard output, where they would break a report. Send them to the error output.
 // A host can disable either function. PHP's own settings apply then.
@@ -35,16 +34,7 @@ foreach ($autoloadCandidates as $autoloadPath) {
             restore_error_handler();
         }
 
-        $arguments = $_SERVER['argv'] ?? [];
-        // Symfony reads a standalone "-" as an operand even though --diff accepts a value, so `--diff -` would lose its stdin patch.
-        // Join only that adjacent flag and value, and stop at the "--" end-of-options marker so later arguments stay untouched.
-        for ($index = 1; $index < count($arguments) && $arguments[$index] !== '--'; $index++) {
-            if ($arguments[$index] === '--diff' && ($arguments[$index + 1] ?? null) === '-') {
-                array_splice($arguments, $index, 2, ['--diff=-']);
-            }
-        }
-
-        exit((new Application())->run(new ArgvInput($arguments)));
+        exit((new Application())->run());
     }
 }
 

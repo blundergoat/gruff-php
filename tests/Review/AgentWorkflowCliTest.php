@@ -549,12 +549,13 @@ final class AgentWorkflowCliTest extends TestCase
      * @param array<string, string|null> $edits - New contents by file name; null deletes the file.
      * @param string $ruleId - Rule that reads the edited files.
      * @param list<int> $expectedCounts - Introduced, removed and unchanged findings.
+     * @param bool $baseHasParent - Whether the parent already existed in Git before the edits.
      *
      * @return void - Asserts the review's counts.
      * @throws JsonException - If the command's stdout is invalid JSON.
      */
     #[DataProvider('editsOutsideTheScannedFile')]
-    public function testBranchReviewComparesWithTheOlderParentAndReadme(array $edits, string $ruleId, array $expectedCounts): void
+    public function testBranchReviewComparesWithTheOlderParentAndReadme(array $edits, string $ruleId, array $expectedCounts, bool $baseHasParent = true): void
     {
         $this->skipWhenGitIsUnavailable();
         $repo  = $this->tempDir();
@@ -565,6 +566,9 @@ final class AgentWorkflowCliTest extends TestCase
             'src/Table.php' => self::tableClass("public string \$name = '';"),
             ...array_fill_keys(array_keys(self::manyFiles('')), "First version.\n"),
         ];
+        if (!$baseHasParent) {
+            unset($files['src/Table.php']);
+        }
 
         try {
             $this->writeFiles($repo, $files);
@@ -593,12 +597,13 @@ final class AgentWorkflowCliTest extends TestCase
      *
      * The class has two public properties. At the base commit its parent declares only the first, so only the second is a finding.
      *
-     * @return iterable<string, array{array<string, string|null>, string, list<int>}> - Edits, rule and expected counts by case name.
+     * @return iterable<string, array{array<string, string|null>, string, list<int>, 3?: bool}> - Edits, rule, expected counts and optional base-parent presence.
      */
     public static function editsOutsideTheScannedFile(): iterable
     {
         $parentLosesBoth = ['src/Table.php' => self::tableClass("protected string \$other = '';")];
 
+        yield 'the parent first appears on the branch' => [['src/Table.php' => self::tableClass("public string \$name = '';")], 'modernisation.public-property', [0, 1, 1], false];
         yield 'the parent loses the property' => [$parentLosesBoth, 'modernisation.public-property', [1, 0, 1]];
         yield 'the parent gets the other property' => [['src/Table.php' => self::tableClass("public string \$name = '', \$label = '';")], 'modernisation.public-property', [0, 1, 0]];
         // Too many changed files to name one by one, so the older side is the whole project.
