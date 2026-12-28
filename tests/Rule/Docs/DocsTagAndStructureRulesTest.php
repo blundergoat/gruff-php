@@ -17,7 +17,9 @@ use GruffPhp\Rules\Docs\MissingPropertyPhpdocRule;
 use GruffPhp\Rules\Docs\MissingPhpdocRule;
 use GruffPhp\Rules\Docs\MissingReturnTagRule;
 use GruffPhp\Rules\Docs\MissingThrowsTagRule;
+use GruffPhp\Rules\Docs\ParamCommentRule;
 use GruffPhp\Rules\Docs\RegexCommentRule;
+use GruffPhp\Rules\Docs\ReturnCommentRule;
 use GruffPhp\Rules\Docs\TodoDensityRule;
 use GruffPhp\Rules\Docs\VarAnnotationDescriptionRule;
 use GruffPhp\Rules\RuleRegistry;
@@ -141,6 +143,77 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
         self::assertContains('PhpdocTagsFixture::genericParamDocWithSpaces()', $symbols);
         self::assertContains('PhpdocTagsFixture::resourceParamDoc()', $symbols);
         self::assertContains('PhpdocTagsFixture::arrayShapeDoc()', $symbols);
+        $this->assertBareLookupAdvice();
+        $this->assertBareVoidAdvice();
+    }
+
+    /**
+     * Adding a summary alone moves the warning to two tag rules on the same lookup.
+     *
+     * @return void - Checks the initial advice and the complete repair for a nullable command threshold.
+     */
+    private function assertBareLookupAdvice(): void
+    {
+        $bare = <<<'PHP'
+<?php
+class AnalysisConfig
+{
+    /**
+     * @param string $command
+     * @return FailThreshold|null
+     */
+    public function failThresholdFor(string $command): ?FailThreshold
+    {
+        return $this->minimumSeverity[$command] ?? null;
+    }
+}
+PHP;
+        $summary = str_replace('/**', "/**\n     * Read the configured exit threshold.", $bare);
+        $fixed   = str_replace(
+            ['@param string $command', '@return FailThreshold|null'],
+            ['@param string $command - Command whose exit code is being decided.', '@return FailThreshold|null - Configured threshold, or null to use the command default.'],
+            $summary,
+        );
+
+        $findings = $this->analyseSourceRule($bare, BarePhpdocTagsRule::ID);
+        self::assertCount(1, $findings);
+        self::assertSame([], $this->analyseSourceRule($summary, BarePhpdocTagsRule::ID));
+        $params  = $this->analyseSourceRule($summary, ParamCommentRule::ID);
+        $returns = $this->analyseSourceRule($summary, ReturnCommentRule::ID);
+        self::assertCount(1, $params);
+        self::assertCount(1, $returns);
+        self::assertSame([], $this->analyseSourceRule($fixed, ParamCommentRule::ID));
+        self::assertSame([], $this->analyseSourceRule($fixed, ReturnCommentRule::ID));
+        self::assertSame([], $this->analyseSourceRule($fixed, BarePhpdocTagsRule::ID));
+
+        $advice = $findings[0]->remediation ?? '';
+        self::assertStringContainsString('@param', $advice);
+        self::assertStringContainsString('@return', $advice);
+        self::assertStringContainsString('controls', $params[0]->remediation ?? '');
+        self::assertStringContainsString('@return FailThreshold|null', $returns[0]->remediation ?? '');
+    }
+
+    /**
+     * A summary clears a bare void block even though explaining the effect would still help a reader.
+     *
+     * @return void - Checks the advice without requiring a new description rule for void methods.
+     */
+    private function assertBareVoidAdvice(): void
+    {
+        $bare = <<<'PHP'
+<?php
+class DocsRuleTestCase
+{
+    /** @return void */
+    protected function setUp(): void { $this->parser = new PhpFileParser(); }
+}
+PHP;
+        $summary  = str_replace('/**', "/** Set up the parser.\n     *", $bare);
+        $findings = $this->analyseSourceRule($bare, BarePhpdocTagsRule::ID);
+        self::assertCount(1, $findings);
+        self::assertSame([], $this->analyseSourceRule($summary, BarePhpdocTagsRule::ID));
+        self::assertSame([], $this->analyseSourceRule($summary, ReturnCommentRule::ID));
+        self::assertStringContainsString('void', $findings[0]->remediation ?? '');
     }
 
     /**
@@ -439,7 +512,7 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
     /**
      * Verify each promoted-constructor documentation gap has one rule owner.
      *
-     * @return void - Asserts exactly four ownership rows across the missing-PHPDoc, parameter, and property rules.
+     * @return void - Checks which rule reports each gap and the advice for a missing block and an untyped parameter.
      */
     public function testPromotedConstructorDocumentationHasOneOwner(): void
     {
@@ -450,6 +523,16 @@ final class DocsTagAndStructureRulesTest extends DocsRuleTestCase
             ...$this->analyseSourceRule($source, MissingParamTagRule::ID),
             ...$this->analyseSourceRule($source, MissingPropertyPhpdocRule::ID),
         ];
+        $advice      = array_column($findings, 'remediation', 'symbol');
+        $constructor = $advice['NoDocPromotions::__construct()'] ?? '';
+        self::assertStringContainsString('@param', $constructor);
+        self::assertStringNotContainsString('@return', $constructor);
+
+        $untyped = $advice['ProsePromotion::__construct()'] ?? '';
+        self::assertStringContainsString('accepted type', $untyped);
+        self::assertStringContainsString('`$promoted`', $untyped);
+        self::assertStringContainsString('controls', $untyped);
+
         $ownershipRows = array_map(static function (Finding $finding): string {
             $subject = $finding->metadata['parameter'] ?? $finding->metadata['propertyName'] ?? '';
 
@@ -492,8 +575,8 @@ final class NoDocPromotions
 }
 final class ProsePromotion
 {
-    /** Build the instance from its promoted value. */
-    public function __construct(public string $promoted)
+    /** Build the instance from its untyped promoted value. */
+    public function __construct(public $promoted)
     {
     }
 }

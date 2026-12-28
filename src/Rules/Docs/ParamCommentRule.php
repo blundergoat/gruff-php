@@ -101,7 +101,7 @@ final readonly class ParamCommentRule implements RuleInterface
                 tier:        $definition->tier,
                 confidence:  $definition->confidence,
                 symbol:      $symbol,
-                remediation: 'Describe each parameter after its name, e.g. `@param int $limit - most rows to return; 0 means no limit`, so the contract states what a caller must pass.',
+                remediation: 'Explain what each input controls after its name. For a command threshold lookup, write `@param string $command - Command whose exit code is being decided.`',
             );
         }
 

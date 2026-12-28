@@ -114,7 +114,14 @@ final readonly class MissingPhpdocRule implements RuleInterface
     {
         $symbol = FunctionComplexity::resolveSymbol($declaration);
         $kind   = $declaration instanceof ClassMethod ? 'method' : 'function';
-
+        $advice = sprintf('Open the PHPDoc with the purpose of this %s.', $kind);
+        if ($declaration->params !== []) {
+            $advice .= ' Explain what each @param controls.';
+        }
+        if (!$declaration instanceof ClassMethod || !in_array(strtolower($declaration->name->toString()), ['__construct', '__destruct'], true)) {
+            $advice .= ' Use @return to explain the result. For void, say what the call does. For never, say why control cannot return.';
+        }
+        $advice .= ' Use @throws for exceptions that escape and say when they occur.';
 
         return new Finding(
             ruleId:      $definition->id,
@@ -126,7 +133,7 @@ final readonly class MissingPhpdocRule implements RuleInterface
             tier:        $definition->tier,
             confidence:  $definition->confidence,
             symbol:      $symbol,
-            remediation: sprintf('Add a `/** Description. */` block above the %s that opens with a one-line intent summary. This rule wants content, not boilerplate - if your project policy is "no comments", that policy is about avoiding comments that restate code, not about removing documentation. The description should answer "what is this for and what must the caller satisfy", and the block should also describe anything the message lists.', $kind),
+            remediation: $advice,
         );
     }
 

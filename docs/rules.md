@@ -258,6 +258,23 @@ property only when `options.acceptLineComments` is true; it must carry
 meaning beyond what the property name already says, and it never covers a
 run. The default is false, so a docblock is required.
 
+### Describe a class-name fallback
+
+A summary alone can turn `docs.bare-phpdoc-tags` into two findings. Keep the types, explain what each parameter controls and say what the caller gets back. In `DiscardedCheckRule::resolvedClassName`, the parser can leave the class name unresolved. A caller comparing the result with PHPUnit class names needs to know what happens then.
+
+```php
+/**
+ * Resolve a class reference for a case-insensitive comparison.
+ *
+ * @param Node\Name $name - Class reference read by the file parser.
+ * @return string - Lowercase qualified class name, or an empty string when unresolved.
+ */
+```
+
+Use a nullable type only for a lookup that can actually return `null`. For example, `AnalysisConfig::failThresholdFor` returns `FailThreshold|null`. A missing setting means the command uses its built-in default. The empty string above has a different meaning.
+
+For `void`, explain the effect, such as `@return void - Creates a fresh parser for each test.` A summary with a bare `@return void` already passes the description check. For `never`, say why control cannot return. Omit return tags on constructors and destructors.
+
 ### `maintainability` (1)
 
 | Rule ID | Name | Severity | Confidence | Enabled By Default |
