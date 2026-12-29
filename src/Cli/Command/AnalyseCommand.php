@@ -249,7 +249,8 @@ final class AnalyseCommand extends Command
 
         $this->warnSupersededSpellings($input, $output);
 
-        $requestedBaseline = $input->getOption('generate-baseline');
+        // An empty name stands for the default file, also in the receipt.
+        $requestedBaseline = $input->getOption('generate-baseline') ?: null;
         // Embedders can pass an already-built ArgvInput directly and skip Application's process-argv normalization.
         if ($input instanceof ArgvInput && is_string($requestedBaseline) && self::isBaselineScanOperand($requestedBaseline)
             && !$input->hasParameterOption('--generate-baseline=' . $requestedBaseline, true)) {

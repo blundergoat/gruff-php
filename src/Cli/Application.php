@@ -110,7 +110,7 @@ final class Application extends SymfonyApplication
     }
 
     /**
-     * Bind the stdin patch and preserve consecutive scan operands before Symfony parses optional flag values.
+     * Bind the stdin patch, and keep a scan operand from becoming the file name of a bare save flag, before Symfony parses optional flag values.
      *
      * @param list<string> $tokens - Raw argv including the executable name.
      * @return ArgvInput - Console input with scan targets in their original order.
@@ -126,15 +126,11 @@ final class Application extends SymfonyApplication
             if ($tokens[$index] !== '--generate-baseline' || $next === null || str_starts_with($next, '-')) {
                 continue;
             }
-            if (!AnalyseCommand::isBaselineScanOperand($next)) {
-                continue;
+            if (AnalyseCommand::isBaselineScanOperand($next)) {
+                // An empty value stands for the default file. Moving the operand instead would hand it to an optional value before the flag.
+                $tokens[$index] = '--generate-baseline=';
             }
-            while (isset($tokens[$index + 1]) && !str_starts_with($tokens[$index + 1], '-')) {
-                $tokens[$index] = $tokens[$index + 1];
-                $index++;
-            }
-            $tokens[$index] = '--generate-baseline';
         }
-        return new ArgvInput(array_values($tokens));
+        return new ArgvInput($tokens);
     }
 }
