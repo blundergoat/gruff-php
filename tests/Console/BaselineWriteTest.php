@@ -118,6 +118,9 @@ final class BaselineWriteTest extends CliTestCase
                 self::assertStringContainsString('Baseline saved to gruff-baseline.json', $result->getOutput());
                 self::assertSame("workers: 2\n", file_get_contents($project . '/settings.yaml'));
             }
+            // PHP treats the text "0" as empty, but it is a file name like any other.
+            $zero = $this->runInProject($project, ['analyse', 'src', '--fail-on', 'none', '--generate-baseline=0']);
+            self::assertStringContainsString('Baseline saved to 0 (', $zero->getOutput());
             // The flag before it takes an optional value too, and must not take the folder.
             $interactive = ['analyse', '--force', '--format=html', '--report-interactive', '--generate-baseline', 'src', 'settings.yaml'];
             self::assertStringContainsString('</html>', $this->runInProject($project, $interactive)->getOutput());
