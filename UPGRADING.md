@@ -128,10 +128,10 @@ Upgrade with `composer require --dev blundergoat/gruff-php:^0.8`.
 If the upgrade costs more than it is worth today, pin the line you came from and come back to it:
 
 ```bash
-composer require --dev blundergoat/gruff-php:0.7.*
+composer require --dev blundergoat/gruff-php:0.8.*
 ```
 
-Use `0.6.*` or `0.5.*` if you came from one of those. Keep the pre-upgrade config and baseline files. They stay
+Use `0.7.*`, `0.6.*` or `0.5.*` if you came from one of those. Keep the pre-upgrade config and baseline files. They stay
 readable by the line that produced them, and the migration command reads a `0.5` baseline whenever you return.
 
 ## Reporting an upgrade regression
