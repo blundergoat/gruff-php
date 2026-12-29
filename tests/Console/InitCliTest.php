@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Console;
 
 use GruffPhp\Engine\Config\ConfigLoader;
-use GruffPhp\Rules\Docs\MissingPropertyPhpdocRule;
+use GruffPhp\Rules\RuleRegistry;
 use Symfony\Component\Process\Process;
 use Symfony\Component\Yaml\Yaml;
 
@@ -63,8 +63,14 @@ final class InitCliTest extends CliTestCase
             $decoded = $this->decodedConfig($configPath);
             $this->assertGeneratedConfigShape($decoded);
             $this->assertIgnoredPaths(self::DEFAULT_IGNORED_PATHS, $decoded);
-            $this->assertCognitiveComplexityDefault($decoded);
-            $this->assertRequestedRuleOptionDefaults($decoded);
+            $loader   = new ConfigLoader($project);
+            $registry = RuleRegistry::defaults();
+            $defaults = $loader->load($configPath, $registry);
+            self::assertSame(1000, $defaults->ruleSettings('size.file-length')->severityThreshold?->threshold);
+            $example = str_replace(["# rules:", "\n#     "], ["rules:", "\n    "], $this->configContents($configPath));
+            file_put_contents($configPath, $example);
+            $loaded = $loader->load($configPath, $registry);
+            self::assertSame(800, $loaded->ruleSettings('size.file-length')->severityThreshold?->threshold);
         } finally {
             $this->removeDir($project);
         }
@@ -223,7 +229,7 @@ final class InitCliTest extends CliTestCase
     /**
      * Verify --force preserves an existing path ignore list.
      *
-     * @return void - Asserts the custom ignore list survives and the cognitive rule uses its expected default.
+     * @return void - Asserts the custom ignore list survives and the disabled rule stays disabled.
      */
     public function testInitForcePreservesExistingPathIgnores(): void
     {
@@ -245,39 +251,40 @@ final class InitCliTest extends CliTestCase
 
             $decoded = $this->decodedConfig($configPath);
             $this->assertIgnoredPaths(['custom/cache/**', '.local-agent/**'], $decoded);
-            $this->assertCognitiveComplexityDefault($decoded);
+            self::assertSame(['size.file-length' => ['enabled' => false]], $decoded['rules']);
         } finally {
             $this->removeDir($project);
         }
     }
 
     /**
-     * Verify the scaffold emits the canonical schemaVersion + binary-default failOn block.
+     * The 0.6.0 starter explicitly disabled three checks that now default to enabled.
      *
-     * @return void - Asserts the expected schemaVersion and analyse, report, and dashboard failOn values.
+     * @return void - Assert upgrades keep those choices and remove redundant pins.
      */
-    public function testInitEmitsSchemaVersionAndFailOnBlock(): void
+    public function testForcePreservesOldSecurityChoicesAndThreshold(): void
     {
-        $project = $this->tempDir();
+        $project  = $this->tempDir();
+        $path     = $project . '/' . ConfigLoader::DEFAULT_CONFIG_FILE;
+        $registry = RuleRegistry::defaults();
+        $rules    = ['security.debug-mode-enabled', 'security.disabled-ssl-verification', 'security.header-injection'];
 
         try {
-            $process = new Process([
-                                       PHP_BINARY,
-                                       self::PROJECT_ROOT . '/bin/gruff-php',
-                                       'init',
-                                   ], $project);
-            $process->run();
-
-            self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
-
-            $configPath = $project . '/' . ConfigLoader::DEFAULT_CONFIG_FILE;
-            $decoded    = $this->decodedConfig($configPath);
-
-            self::assertSame('gruff-php.config.v0.1', $decoded['schemaVersion'] ?? null);
-            self::assertSame(
-                ['analyse' => 'advisory', 'report' => 'none', 'dashboard' => 'none'],
-                $decoded['failOn'] ?? null,
-            );
+            $loader                  = new ConfigLoader($project);
+            $fresh                   = $loader->load(null, $registry);
+            $old                     = array_fill_keys($rules, ['enabled' => false]);
+            $old['size.file-length'] = ['enabled' => true, 'threshold' => 77, 'severity' => 'error'];
+            file_put_contents($path, Yaml::dump(['schemaVersion' => ConfigLoader::SCHEMA_VERSION, 'rules' => $old], 5));
+            $process = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'init', '--force'], $project);
+            $process->mustRun();
+            $loaded = $loader->load($path, $registry);
+            foreach ($rules as $rule) {
+                self::assertTrue($fresh->ruleSettings($rule)->enabled);
+                self::assertFalse($loaded->ruleSettings($rule)->enabled);
+            }
+            self::assertSame(77, $loaded->ruleSettings('size.file-length')->severityThreshold?->threshold);
+            self::assertStringContainsString('rules.size.file-length.enabled', $process->getOutput());
+            self::assertStringNotContainsString('enabled: true', $this->configContents($path));
         } finally {
             $this->removeDir($project);
         }
@@ -362,22 +369,18 @@ final class InitCliTest extends CliTestCase
     {
         $project    = $this->tempDir();
         $configPath = $project . '/' . ConfigLoader::DEFAULT_CONFIG_FILE;
-        $original   = "schemaVersion: gruff-php.config.v0.1\nfailOn:\n    summary: error\n";
-
         try {
-            file_put_contents($configPath, $original);
+            foreach (['', "schemaVersion: gruff-php.config.v0.1\n"] as $header) {
+                $original = $header . "failOn:\n    summary: error\n";
+                file_put_contents($configPath, $original);
 
-            $process = new Process([
-                                       PHP_BINARY,
-                                       self::PROJECT_ROOT . '/bin/gruff-php',
-                                       'init',
-                                       '--force',
-                                   ], $project);
-            $process->run();
+                $process = new Process([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'init', '--force'], $project);
+                $process->run();
 
-            self::assertNotSame(0, $process->getExitCode());
-            self::assertStringContainsString('failOn.summary', $process->getOutput() . $process->getErrorOutput());
-            self::assertSame($original, file_get_contents($configPath));
+                self::assertNotSame(0, $process->getExitCode());
+                self::assertStringContainsString('failOn.summary', $process->getOutput() . $process->getErrorOutput());
+                self::assertSame($original, file_get_contents($configPath));
+            }
         } finally {
             $this->removeDir($project);
         }
@@ -482,13 +485,8 @@ final class InitCliTest extends CliTestCase
      */
     private function assertGeneratedConfigShape(array $decoded): void
     {
-        self::assertArrayHasKey('schemaVersion', $decoded);
-        self::assertArrayHasKey('minimumPhpVersion', $decoded);
-        self::assertArrayHasKey('failOn', $decoded);
-        self::assertArrayHasKey('paths', $decoded);
-        self::assertArrayHasKey('allowlists', $decoded);
-        self::assertArrayHasKey('selection', $decoded);
-        self::assertArrayHasKey('rules', $decoded);
+        self::assertSame(['schemaVersion', 'paths', 'allowlists'], array_keys($decoded));
+        self::assertSame(ConfigLoader::SCHEMA_VERSION, $decoded['schemaVersion']);
     }
 
     /**
@@ -503,45 +501,6 @@ final class InitCliTest extends CliTestCase
     {
         $paths = $this->stringKeyedArray($decoded['paths'] ?? null);
         self::assertSame($expectedPaths, $paths['ignore'] ?? null);
-    }
-
-    /**
-     * Assert one representative registry default is emitted.
-     *
-     * @param array<string, mixed> $decoded - Parsed config payload.
-     *
-     * @return void - Asserts the cognitive rule is enabled with threshold 20 and error severity.
-     */
-    private function assertCognitiveComplexityDefault(array $decoded): void
-    {
-        $rules = $this->stringKeyedArray($decoded['rules'] ?? null);
-        self::assertArrayHasKey('complexity.cognitive', $rules);
-        self::assertSame(
-            ['enabled' => true, 'threshold' => 20, 'severity' => 'error'],
-            $rules['complexity.cognitive'],
-        );
-    }
-
-    /**
-     * Assert the requested configurable rules emit their complete defaults.
-     *
-     * @param array<string, mixed> $decoded - Parsed config payload.
-     *
-     * @return void - Asserts the selected rules' enabled states and option arrays.
-     */
-    private function assertRequestedRuleOptionDefaults(array $decoded): void
-    {
-        $rules = $this->stringKeyedArray($decoded['rules'] ?? null);
-
-        foreach (['docs.missing-param-tag', 'docs.return-comment', 'docs.missing-phpdoc'] as $ruleId) {
-            self::assertSame(['enabled' => true, 'options' => ['everyCallable' => true]], $rules[$ruleId] ?? null);
-        }
-        self::assertSame(['enabled' => true, 'options' => ['everyCallable' => false]], $rules['docs.param-comment'] ?? null);
-
-        self::assertSame(
-            ['enabled' => true, 'options' => ['acceptLineComments' => false]],
-            $rules[MissingPropertyPhpdocRule::ID] ?? null,
-        );
     }
 
     /**

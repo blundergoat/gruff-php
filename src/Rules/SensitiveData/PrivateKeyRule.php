@@ -45,7 +45,7 @@ final readonly class PrivateKeyRule implements SourceTextRuleInterface
     }
 
     /**
-     * Reports each supported private-key armor header so users can review possible key material.
+     * Reports each supported private-key armor header so users can review possible key material, unless the block holds no key.
      * The finding stores only the fixed marker; neither the header nor body reaches report metadata.
      *
      * @param AnalysisUnit $analysisUnit - Supplies raw source for the header scan.
@@ -61,13 +61,21 @@ final readonly class PrivateKeyRule implements SourceTextRuleInterface
         }
 
         // Supported private-key armor headers identify report locations without capturing any key body.
-        preg_match_all('/-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/', $analysisUnit->source, $matches, PREG_OFFSET_CAPTURE);
+        preg_match_all('/-----BEGIN (?:(?:RSA |DSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/', $analysisUnit->source, $matches, PREG_OFFSET_CAPTURE);
 
         $findings = [];
 
         // Emit one finding per header match, pinning both line and column so multiple headers on one line remain distinct.
         foreach ($matches[0] as $match) {
-            [, $offset] = $match;
+            [$header, $offset] = $match;
+
+            $bodyStart = $offset + strlen($header);
+
+            // A mask, a placeholder or nothing at all in place of the body shows where a key goes and names no credential.
+            if (self::isMasked($analysisUnit->source, $header, $bodyStart) || self::isWithoutKey($analysisUnit->source, $header, $bodyStart)) {
+                continue;
+            }
+
             $findings[] = SecretScannerHelper::findingAtOffset(
                 analysisUnit:  $analysisUnit,
                 ruleId:        self::ID,
@@ -81,5 +89,47 @@ final readonly class PrivateKeyRule implements SourceTextRuleInterface
         }
 
         return $findings;
+    }
+
+    /**
+     * Checks whether a mask stands where the key should be: three or more dots, asterisks or capital X in a row.
+     * Line breaks, written as `\n` or not, indentation and comment marks may stand beside it (FAMILY-CONTRACT.md section 5).
+     *
+     * @param string $source    - Whole file text.
+     * @param string $header    - Matched header; the footer has the same label.
+     * @param int    $bodyStart - Offset right after the header.
+     *
+     * @return bool - False for an empty body, for other text such as the first letters of a key, and when that footer does not follow.
+     */
+    private static function isMasked(string $source, string $header, int $bodyStart): bool
+    {
+        $body = substr($source, $bodyStart, strspn($source, " \t\r\n#/*.X\\nrt", $bodyStart));
+        $rest = substr($source, $bodyStart + strlen($body), strlen($header));
+        $text = str_replace(['\n', '\r', '\t'], ' ', $body);
+
+        // Three mask characters in a row tell a mask from an empty body or a stray comment mark.
+        $hasMask = preg_match('/\.{3}|\*{3}|X{3}/', $text) === 1;
+
+        return $hasMask && strpbrk($text, '\nrt') === false && str_starts_with($rest, str_replace('BEGIN', 'END', $header));
+    }
+
+    /**
+     * Checks whether nothing, or only a placeholder in angle brackets such as `<your key here>`, stands between the markers.
+     * The placeholder is at most 60 plain characters, which is shorter than any key (FAMILY-CONTRACT.md section 5).
+     *
+     * @param string $source    - Whole file text.
+     * @param string $header    - Matched header; the footer has the same label.
+     * @param int    $bodyStart - Offset right after the header.
+     *
+     * @return bool - False for any other text, and when that footer does not follow, so a bare header keeps its finding.
+     */
+    private static function isWithoutKey(string $source, string $header, int $bodyStart): bool
+    {
+        // Line breaks, real, escaped or continued with a backslash, indentation, and the comment marks `#`, `/` and a leading `*`.
+        $margin = '(?:[ \t\r#/]|\\\\(?:[nrt]|\r?\n)|\n(?:[ \t]*\*)?)*+';
+        $footer = preg_quote(str_replace('BEGIN', 'END', $header), '~');
+
+        // The body starts right at the offset: margin, at most one placeholder, margin, and then the footer.
+        return preg_match("~\\G{$margin}(?:<[A-Za-z0-9 _.,'-]{1,60}>{$margin})?{$footer}~", $source, $matches, 0, $bodyStart) === 1;
     }
 }

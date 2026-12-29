@@ -124,7 +124,7 @@ final class NewFindingsGateCliTest extends CliTestCase
      *
      * @throws JsonException - If the CLI output cannot be decoded as JSON.
      *
-     * @return void - Asserts exit 1 and failure scope new after adding an undocumented method.
+     * @return void - Asserts exit 1 and failure scope new after adding a TODO-crowded method.
      */
     public function testFailsOnDiffVsIntroducedFinding(): void
     {
@@ -219,16 +219,16 @@ final class NewFindingsGateCliTest extends CliTestCase
     }
 
     /**
-     * Write Calc with documented alpha and an optional undocumented beta method.
+     * Write Calc with documented alpha and an optional beta method that holds enough TODO comments for an error finding.
      *
-     * @param bool $shouldIncludeBeta - Whether to add undocumented beta beside documented alpha.
+     * @param bool $shouldIncludeBeta - Whether to add the TODO-crowded beta beside documented alpha.
      *
      * @return void - Writes the Calc source file used by the gate scenarios.
      */
     private function writeCalc(bool $shouldIncludeBeta): void
     {
         $beta = $shouldIncludeBeta
-            ? "\n    public function beta(int \$amount): int\n    {\n        return \$amount - 1;\n    }\n"
+            ? "\n    public function beta(int \$amount): int\n    {\n" . str_repeat("        // TODO: finish this.\n", 11) . "        return \$amount - 1;\n    }\n"
             : '';
 
         $this->writeProjectFile(

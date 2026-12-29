@@ -22,10 +22,10 @@ use Closure;
 use GruffPhp\Engine\Source\SourceDiscoveryResult;
 
 /**
- * Runs source discovery, parsing and rules for the analyse and hook commands.
+ * Runs source discovery, parsing and rules for the analyse and hook commands, and for both sides of a branch review.
  *
  * Releases parsed units as it goes when the enabled rules and requested scope support streaming.
- * Uses batch analysis for reviews, changed regions, narrow project-rule scopes, or rules that need all units.
+ * Uses batch analysis for changed regions, narrow project-rule scopes, or rules that need all units.
  *
  * @phpstan-type ProjectContextLoader Closure(
  *     string, AnalyseCommandOptions, AnalysisConfig, RuleRegistry, ?DiffResult, AnalysisSourceSet
@@ -48,12 +48,14 @@ final class AnalysisPipeline
      * @param ProjectContextLoader $closure         - Loads additional units when project rules need context beyond the scan.
      * @param FileScanWorkers      $fileScanWorkers - Runs the per-file part of a streaming scan, in this process or in forked workers.
      * @param list<string>|null    $changedFiles    - Null allows all eligible files. An empty list selects none.
+     * @param bool                 $mayUseCache     - False for a temporary folder, because the stored results would be deleted with it.
      */
     public function __construct(
         private readonly RuleRegistry    $registry,
         Closure                          $closure,
         private readonly FileScanWorkers $fileScanWorkers = new FileScanWorkers(),
         private readonly ?array $changedFiles = null,
+        private readonly bool $mayUseCache = true,
     ) {
         $this->projectContextUnitsResolver = $closure;
     }
@@ -65,7 +67,7 @@ final class AnalysisPipeline
      * @param AnalyseCommandOptions   $options            - Effective CLI analysis options.
      * @param AnalysisConfig          $config             - Effective rule and path configuration.
      * @param RuleContext             $ruleContext        - Context passed to each enabled rule.
-     * @param DiffResult|null         $reviewDiff         - An active diff keeps units in memory. Null on lookup failure or when hook omits it.
+     * @param DiffResult|null         $reviewDiff         - An active diff from hook keeps units in memory. Null on lookup failure or when hook omits it.
      * @param list<string>|null       $analysisPaths      - Paths to analyse; null skips discovery and rule execution.
      * @param int                     $discoverStart      - Monotonic start timestamp for discovery timing.
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing observer; null when this run isn't collecting timings.
@@ -127,7 +129,7 @@ final class AnalysisPipeline
      * @param AnalyseCommandOptions   $options            - Effective CLI analysis options.
      * @param AnalysisConfig          $config             - Effective rule and path configuration.
      * @param RuleContext             $ruleContext        - Context passed to each enabled rule.
-     * @param DiffResult|null         $reviewDiff         - An active diff keeps units in memory. Null on lookup failure or when hook omits it.
+     * @param DiffResult|null         $reviewDiff         - An active diff from hook keeps units in memory. Null on lookup failure or when hook omits it.
      * @param list<string>|null       $analysisPaths      - Paths to analyse; null skips discovery and rule execution.
      * @param int                     $discoverStart      - Monotonic start timestamp for discovery timing.
      * @param RuleRunnerObserver|null $ruleRunnerObserver - Per-rule timing observer; null when this run isn't collecting timings.
@@ -196,8 +198,8 @@ final class AnalysisPipeline
      * Reports whether this scope and its enabled rules support releasing units after analysis.
      *
      * @param string                $projectRoot - Project root requested paths resolve against.
-     * @param AnalyseCommandOptions $options     - CLI options; changed-region and diff modes force the legacy path.
-     * @param DiffResult|null       $reviewDiff  - An active diff keeps units in memory. Null on lookup failure or when hook omits it.
+     * @param AnalyseCommandOptions $options     - CLI options; changed-region modes force the legacy path.
+     * @param DiffResult|null       $reviewDiff  - An active diff from hook keeps units in memory. Null on lookup failure or when hook omits it.
      * @param RuleContext           $ruleContext - Context whose enabled rules must all tolerate per-unit release.
      *
      * @return bool - True when review, scope, and enabled-rule constraints permit streaming.
@@ -208,18 +210,19 @@ final class AnalysisPipeline
         ?DiffResult           $reviewDiff,
         RuleContext           $ruleContext,
     ): bool {
-        // Narrow path scopes need wider context when project rules are enabled, so those runs cannot stream.
+        $requestedPaths = (new AnalysisFindingSupport())->normaliseRequestedPaths($projectRoot, $options->paths);
+        $isBranchReview = $options->changeScope->diffVs !== null;
+        $mayBeNarrow    = $isBranchReview || ($requestedPaths !== [] && $requestedPaths !== ['.']);
 
+        // Narrow scopes need wider context when project rules are enabled, so those runs cannot stream.
+        if ($mayBeNarrow && $this->registry->hasEnabledProjectRules($ruleContext->config)) {
+            return false;
+        }
 
-        $requestedPaths              = (new AnalysisFindingSupport())->normaliseRequestedPaths($projectRoot, $options->paths);
-        $hasNarrowProjectRuleContext = $requestedPaths !== [] && $requestedPaths !== ['.']
-            && $this->registry->hasEnabledProjectRules($ruleContext->config);
-
-
-        return ($reviewDiff === null || !$reviewDiff->active)
-               && !$options->hasChangedRegionMode()
-               && !$hasNarrowProjectRuleContext
-               && $options->changeScope->diffVs === null
+        // The hook passes its changed lines as an active diff. Finding the function around such a line needs the parsed files.
+        // A branch review compares the findings of both sides and needs none.
+        return !$options->hasChangedRegionMode()
+               && ($isBranchReview || $reviewDiff?->active !== true)
                && $this->registry->supportsStreaming($ruleContext);
     }
 
@@ -259,39 +262,25 @@ final class AnalysisPipeline
             $config->ignoredPathPatterns(),
         );
         $discoverParseNs = hrtime(true) - $discoverStart;
-        $discoveryResult = $discovery['discovery'];
-        $phpFileParser   = new PhpFileParser(registry: $this->registry);
 
         // Cached findings cannot replay the cross-file state collected by project rules, so those runs bypass the cache.
         // Runs larger than the entry cap bypass caching because the store cannot retain every file's result.
-        $hasProjectRules = $this->registry->hasEnabledProjectRules($config);
-
-        $cacheable = !$options->noCache
-            && !$hasProjectRules
-            && ResultCache::canHoldRun(count($discoveryResult->files));
+        $cacheable = $this->mayUseCache
+            && !$options->noCache
+            && !$this->registry->hasEnabledProjectRules($config)
+            && ResultCache::canHoldRun(count($discovery['discovery']->files));
         $cache       = $cacheable ? ResultCache::forProject($projectRoot) : null;
-        $fingerprint = $cacheable ? AnalysisFingerprint::forRun($this->registry, $config, Application::VERSION) : null;
+        $fingerprint = $cacheable ? AnalysisFingerprint::forRun($this->registry, $config, Application::VERSION, $projectRoot) : null;
 
-        $this->registry->beginStreaming($ruleContext);
         $analyseStart = hrtime(true);
-        $scanner      = new StreamedFileScanner($this->registry, $phpFileParser, $config, $ruleContext, $cache, $fingerprint);
-        // A worker cannot hand back what a project rule collects from its files, so those runs stay in this process.
-        $scan = $this->fileScanWorkers->scan($discoveryResult->files, $scanner->scan(...), $ruleRunnerObserver, !$hasProjectRules);
-
-        // Trim once after all writes to avoid scanning the cache directory for every stored file.
-        $cache?->finalizeRun();
-
-        $findings  = [...$scan['findings'], ...$this->registry->endStreaming($ruleContext, $ruleRunnerObserver)];
-        $findings  = $this->registry->finalizeFindings($findings);
-        $analyseNs = hrtime(true) - $analyseStart;
-        // Discovery notes come first, then each file's notes in input order.
-        $sourceDiagnostics = [...$discovery['diagnostics'], ...$scan['diagnostics']];
+        $scanner      = new StreamedFileScanner($this->registry, new PhpFileParser(registry: $this->registry), $config, $ruleContext, $cache, $fingerprint);
+        $scan         = $scanner->scanAll($discovery, $this->fileScanWorkers, $ruleRunnerObserver);
 
         return [
-            'sources' => new AnalysisSourceSet($discoveryResult, [], $sourceDiagnostics, $scan['parsedPaths'], $scan['evaluatedCount']),
-            'findings' => $findings,
+            'sources' => $scan['sources'],
+            'findings' => $scan['findings'],
             'discoverParseNs' => $discoverParseNs,
-            'analyseNs' => $analyseNs,
+            'analyseNs' => hrtime(true) - $analyseStart,
             'projectContextUnits' => [],
         ];
     }

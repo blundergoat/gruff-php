@@ -16,6 +16,8 @@ use GruffPhp\Cli\Command\SummaryCommand;
 use Symfony\Component\Console\Application as SymfonyApplication;
 use Symfony\Component\Console\Exception\ExceptionInterface as ConsoleException;
 use Symfony\Component\Console\Exception\RuntimeException as ConsoleRuntimeException;
+use Symfony\Component\Console\Input\ArgvInput;
+use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -33,7 +35,7 @@ final class Application extends SymfonyApplication
     /**
      * Version shown by --version and recorded in analysis reports.
      */
-    public const VERSION = '0.8.0';
+    public const VERSION = '0.9.0';
 
     /**
      * Registers the Gruff commands available through the gruff-php entry point.
@@ -74,11 +76,16 @@ final class Application extends SymfonyApplication
             }
         }
 
+        if ($input === null) {
+            $argv = $_SERVER['argv'] ?? [];
+            $tokens = is_array($argv) ? array_values(array_filter($argv, is_string(...))) : [];
+            $input = self::cliInput($tokens);
+        }
         return parent::run($input, $output);
     }
 
     /**
-     * Keeps Symfony's error message and the original exception when a command or option is invalid.
+     * Lists the Gruff commands for a bare --help, and keeps Symfony's error message and the original exception when a command or option is invalid.
      *
      * @param InputInterface $input - Command line passed to Symfony for command selection and execution.
      * @param OutputInterface $output - Destination passed to Symfony for command output.
@@ -88,10 +95,42 @@ final class Application extends SymfonyApplication
      */
     public function doRun(InputInterface $input, OutputInterface $output): int
     {
+        // Symfony answers a bare --help with help for its own list command, which names no Gruff command. Print the command list itself.
+        if ($this->getCommandName($input) === null
+            && $input->hasParameterOption(['--help', '-h'], true)
+            && !$input->hasParameterOption(['--version', '-V'], true)) {
+            $input = new ArrayInput(['command' => 'list']);
+        }
+
         try {
             return parent::doRun($input, $output);
         } catch (ConsoleException $usageError) {
             throw new ConsoleRuntimeException($usageError->getMessage(), 2, $usageError);
         }
+    }
+
+    /**
+     * Bind the stdin patch, and keep a scan operand from becoming the file name of a bare save flag, before Symfony parses optional flag values.
+     *
+     * @param list<string> $tokens - Raw argv including the executable name.
+     * @return ArgvInput - Console input with scan targets in their original order.
+     */
+    private static function cliInput(array $tokens): ArgvInput
+    {
+        for ($index = 1; isset($tokens[$index]) && $tokens[$index] !== '--'; $index++) {
+            $next = $tokens[$index + 1] ?? null;
+            if ($tokens[$index] === '--diff' && $next === '-') {
+                array_splice($tokens, $index, 2, ['--diff=-']);
+                continue;
+            }
+            if ($tokens[$index] !== '--generate-baseline' || $next === null || str_starts_with($next, '-')) {
+                continue;
+            }
+            if (AnalyseCommand::isBaselineScanOperand($next)) {
+                // An empty value stands for the default file. Moving the operand instead would hand it to an optional value before the flag.
+                $tokens[$index] = '--generate-baseline=';
+            }
+        }
+        return new ArgvInput($tokens);
     }
 }

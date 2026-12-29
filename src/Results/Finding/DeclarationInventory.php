@@ -103,8 +103,8 @@ final readonly class DeclarationInventory
 
                 $line = substr_count($source, "\n", 0, $offset) + 1;
 
-                // Split on LF or CRLF so CRLF files give the same tag lines; `\R` would also split UTF-8 text at byte 0x85.
-                foreach (preg_split('/\r?\n/', $docText) ?: [] as $docLine) {
+                // The trim drops the CR of CRLF files too, so they give the same tag lines.
+                foreach (explode("\n", $docText) as $docLine) {
                     // Match an `@var` tag line and capture the variable it names.
                     if (preg_match(self::VAR_TAG_PATTERN, trim($docLine, " \t\n\r\0\x0B/*"), $matches) === 1) {
                         $positions['$' . $matches['variable']][$line] = true;

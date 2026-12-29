@@ -191,10 +191,9 @@ final readonly class EmptyDataProviderRule implements RuleInterface
                     continue;
                 }
 
-                $first = $attr->args[0] ?? null;
-
-                if ($first instanceof Arg && $first->value instanceof Scalar\String_) {
-                    $names[] = $first->value->value;
+                $provider = $this->requiredProviderName($attr->args);
+                if ($provider !== null) {
+                    $names[] = $provider;
                 }
             }
         }
@@ -213,6 +212,29 @@ final readonly class EmptyDataProviderRule implements RuleInterface
     }
 
     /**
+     * Read PHPUnit's methodName and skipWhenEmpty arguments in positional or named form.
+     *
+     * @param list<Arg> $arguments - Arguments on the DataProvider attribute.
+     * @return string|null - Literal provider name when empty rows would be an error.
+     */
+    private function requiredProviderName(array $arguments): ?string
+    {
+        $name = null;
+        foreach ($arguments as $position => $argument) {
+            $key = $argument->name?->toString() ?? $position;
+            if (($key === 0 || $key === 'methodName') && $argument->value instanceof Scalar\String_) {
+                $name = $argument->value->value;
+            }
+            // With an unknown boolean constant the test may legitimately skip an empty provider.
+            if (($key === 2 || $key === 'skipWhenEmpty') &&
+                !($argument->value instanceof Expr\ConstFetch && $argument->value->name->toLowerString() === 'false')) {
+                return null;
+            }
+        }
+        return $name;
+    }
+
+    /**
      * Reports whether a provider method is statically guaranteed to produce no rows.
      *
      * Conservative: only returns true when the AST proves emptiness; anything dynamic is treated as possibly non-empty
@@ -224,10 +246,14 @@ final readonly class EmptyDataProviderRule implements RuleInterface
      */
     private function isProvablyEmpty(Stmt\ClassMethod $classMethod): bool
     {
-        $stmts = $classMethod->stmts ?? [];
+        $stmts = $classMethod->stmts;
+
+        if ($stmts === null) {
+            // Each subclass supplies the rows of an abstract provider.
+            return false;
+        }
 
         if ($stmts === []) {
-            // Abstract or interface providers have no body to inspect; an empty body can yield nothing.
             return true;
         }
 
@@ -242,8 +268,9 @@ final readonly class EmptyDataProviderRule implements RuleInterface
         $returns = $nodeFinder->find($stmts, static fn (Node $node): bool => $node instanceof Stmt\Return_);
 
         if ($returns === []) {
-            // No yields and no returns means control falls off the end returning null: a provider yielding nothing.
-            return true;
+            // Falling off the end returns null, a provider yielding nothing. A throw or skip is reported by PHPUnit itself.
+            return $nodeFinder->findFirst($stmts, static fn (Node $node): bool => $node instanceof Expr\Throw_
+                || ($node instanceof Expr\StaticCall && str_starts_with((string)TestQualityNodeHelper::callName($node), 'marktest'))) === null;
         }
 
 

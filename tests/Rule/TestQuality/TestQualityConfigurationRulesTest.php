@@ -81,7 +81,8 @@ final class TestQualityConfigurationRulesTest extends TestCase
         );
 
         self::assertCount(1, $laxFindings);
-        self::assertSame(['failOnRisky', 'failOnWarning', 'beStrictAboutTestsThatDoNotTestAnything', 'beStrictAboutOutputDuringTests', 'beStrictAboutChangesToGlobalState'], $laxFindings[0]->metadata['missing']);
+        // PHPUnit turns beStrictAboutTestsThatDoNotTestAnything on by itself, so leaving it out is not lax.
+        self::assertSame(['failOnRisky', 'failOnWarning', 'beStrictAboutOutputDuringTests', 'beStrictAboutChangesToGlobalState'], $laxFindings[0]->metadata['missing']);
     }
 
     /**

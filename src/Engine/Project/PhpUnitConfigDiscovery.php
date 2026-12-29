@@ -16,7 +16,7 @@ final class PhpUnitConfigDiscovery
     /**
      * Supported PHPUnit configuration file names in discovery order.
      */
-    private const CANDIDATES = ['phpunit.xml', 'phpunit.xml.dist', 'phpunit.dist.xml'];
+    public const CANDIDATES = ['phpunit.xml', 'phpunit.xml.dist', 'phpunit.dist.xml'];
 
     /** @var array<string, ?PhpUnitConfig> */
     private array $cache = [];
@@ -47,11 +47,11 @@ final class PhpUnitConfigDiscovery
             }
 
             $previous = libxml_use_internal_errors(true);
-            $loaded   = simplexml_load_file($absolute, SimpleXMLElement::class, LIBXML_NONET);
+            $loaded   = is_readable($absolute) ? simplexml_load_file($absolute, SimpleXMLElement::class, LIBXML_NONET) : null;
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
 
-            // The file exists but would not parse, so treat it as no usable config and remember that.
+            // The file exists but could not be read or parsed, so treat it as no usable config and remember that.
             if (!$loaded instanceof SimpleXMLElement) {
 
 

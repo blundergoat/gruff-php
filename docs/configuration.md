@@ -2,6 +2,12 @@
 
 gruff-php reads YAML configuration and applies it before rule analysis.
 
+## Starting a project
+
+Run `vendor/bin/gruff-php init` to create `.gruff-php.yaml`. The starter lists ignored paths and the 16 accepted abbreviations. Rules inherit the installed defaults. Uncomment the `size.file-length` example to set a limit and severity together.
+
+For an existing project, [review the upgrade instructions](../UPGRADING.md#refresh-your-config-after-upgrading) before running `init --force`. It keeps local ignores and settings that differ from current defaults, then lists each redundant setting it removed.
+
 ## Discovery
 
 Default discovery checks the project root in this order:
@@ -123,6 +129,12 @@ Precedence when resolving the effective threshold:
 By default, `analyse` fails on `advisory` and above so every visible finding can
 gate CI. Pass `--fail-on error` or set `failOn.analyse: error` when you only
 want error-level findings to fail the build.
+
+An undocumented method or function (`docs.missing-phpdoc`) is a warning, so an
+error-only gate lets it through. To stop on it without stopping on advisories,
+use `--fail-on warning` or set `failOn.analyse: warning`. Both stop on every
+warning, not only this one. The rule has no threshold, so gruff-php rejects a
+`severity` setting for it.
 
 ## Failure Conditions
 

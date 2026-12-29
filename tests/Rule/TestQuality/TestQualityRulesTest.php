@@ -225,7 +225,7 @@ PHP;
     /**
      * Verify advanced heuristic smells are detected.
      *
-     * @return void - Asserts one test-length finding, one missing-SUT finding, and three naming findings.
+     * @return void - Asserts one test-length finding, one missing-SUT finding, and two naming findings.
      */
     public function testAdvancedHeuristicSmellsAreDetected(): void
     {
@@ -233,8 +233,8 @@ PHP;
 
         self::assertRuleCount(TestLongerThanSutRule::ID, 1, $findings);
         self::assertRuleCount(SutNotCalledRule::ID, 1, $findings);
-        // MixedNamingQualityTest mixes styles; PoorlyNamedTest contains testProcessOrderWorks and testProcessOrder1.
-        self::assertRuleCount(TestNamingConsistencyRule::ID, 3, $findings);
+        // PoorlyNamedTest contains testProcessOrderWorks and testProcessOrder1; the mixed styles belong to naming.test-naming-consistency.
+        self::assertRuleCount(TestNamingConsistencyRule::ID, 2, $findings);
     }
 
     /**

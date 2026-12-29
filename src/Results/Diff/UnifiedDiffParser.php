@@ -117,6 +117,41 @@ final readonly class UnifiedDiffParser
     }
 
     /**
+     * Lists the paths where a patch adds a file, or renames or copies one to, even when it also edits that file.
+     * These paths had no whole-file finding before the patch, so the hook can report one as new.
+     *
+     * @param string $patch - Unified diff text that `assertStdinPatch()` has accepted.
+     *
+     * @return list<string> - Destination paths in patch order, empty when the patch only edits or deletes files.
+     */
+    public function introducedFiles(string $patch): array
+    {
+        $introduced  = [];
+        $gitHeader   = '';
+        $isAddedFile = false;
+        // Only the headers describe where a file came from. A line inside a hunk is source text, whatever it looks like.
+        foreach ($this->patchLines($patch, false) as [$line, $inHunk]) {
+            if ($inHunk) {
+                continue;
+            }
+            if (str_starts_with($line, 'diff --git ')) {
+                $gitHeader = $line;
+            } elseif (str_starts_with($line, 'new file mode ')) {
+                $introduced[] = $this->metadataDestination($gitHeader, $line);
+            } elseif ($gitHeader !== '' && (str_starts_with($line, 'rename to ') || str_starts_with($line, 'copy to '))) {
+                $introduced[] = $this->normaliseHeaderPath(substr($line, strpos($line, ' to ') + 4));
+            } elseif (str_starts_with($line, '--- ')) {
+                $gitHeader   = '';
+                $isAddedFile = $this->parseOldFilePath($line) === null;
+            } elseif ($isAddedFile && str_starts_with($line, '+++ ')) {
+                $introduced[] = $this->parseNewFilePath($line);
+            }
+        }
+
+        return array_values(array_unique(array_filter($introduced, static fn(?string $path): bool => $path !== null)));
+    }
+
+    /**
      * Refuses non-empty stdin text that records no change, so an upstream error message piped into `--diff=-` cannot pass as a clean patch.
      *
      * A hunk header after a `---`/`+++` file pair counts as a change.

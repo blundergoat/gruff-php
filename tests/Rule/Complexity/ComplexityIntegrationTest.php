@@ -15,6 +15,9 @@ use GruffPhp\Rules\Complexity\NestingDepthRule;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Engine\Source\SourceFile;
+use PhpParser\Node\Stmt\Function_;
+use PhpParser\NodeFinder;
+use PhpParser\ParserFactory;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -77,6 +80,43 @@ final class ComplexityIntegrationTest extends TestCase
 
         $complexityFindings = array_filter($findings, static fn ($finding) => str_starts_with($finding->ruleId, 'complexity.'));
         self::assertSame([], array_values($complexityFindings));
+    }
+
+    /**
+     * A closure is as hard to follow in a call, a condition or a loop's list as when a variable holds it first.
+     * The methods of an anonymous class are measured on their own, so the function around them stays flat.
+     *
+     * @return void - Asserts the same cognitive complexity and nesting depth for both spellings in every statement, and none for the class.
+     */
+    public function testClosuresMeasureTheSameWhereverTheyStand(): void
+    {
+        $closure    = 'function ($row) { foreach ($row as $cell) { if ($cell) { save($cell > 1 ? 1 : 0); } else { skip(); } } }';
+        $statements = [
+            'return %s;', 'if (%s) { }', 'if ($rows) { } elseif (%s) { }', 'switch (%s) { }',
+            'for (; %s;) { }', 'foreach (%s as $row) { }', 'while (%s) { }', 'do { } while (%s);',
+        ];
+        $held   = array_map(fn (string $statement): array => $this->measure("\$run = {$closure}; " . sprintf($statement, 'array_map($run, $rows)')), $statements);
+        $passed = array_map(fn (string $statement): array => $this->measure(sprintf($statement, "array_map({$closure}, \$rows)")), $statements);
+
+        self::assertSame([10, 3], $held[0]);
+        self::assertSame($held, $passed);
+        self::assertSame([0, 0], $this->measure("return new class { public function run(\$rows) { return array_map({$closure}, \$rows); } };"));
+    }
+
+    /**
+     * Measures one function body with both rules.
+     *
+     * @param string $body - PHP statements of the function.
+     *
+     * @return array{int, int} - Cognitive complexity and nesting depth.
+     */
+    private function measure(string $body): array
+    {
+        $tree     = (new ParserFactory())->createForNewestSupportedVersion()->parse("<?php function sample(\$rows) { {$body} }") ?? [];
+        $function = (new NodeFinder())->findFirstInstanceOf($tree, Function_::class);
+        self::assertInstanceOf(Function_::class, $function);
+
+        return [CognitiveComplexityRule::computeCognitiveComplexity($function), NestingDepthRule::computeMaximumNestingDepth($function)];
     }
 
     /**

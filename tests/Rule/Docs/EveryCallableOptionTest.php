@@ -7,6 +7,7 @@ namespace GruffPhp\Tests\Rule\Docs;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\RuleSettings;
 use GruffPhp\Results\Finding\Finding;
+use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Rules\Docs\MissingParamTagRule;
 use GruffPhp\Rules\Docs\MissingPhpdocRule;
 use GruffPhp\Rules\Docs\ParamCommentRule;
@@ -174,16 +175,19 @@ PHP;
     }
 
     /**
-     * Default settings report undocumented named functions; explicit false keeps method-only checking.
+     * Default settings report undocumented named functions as warnings; explicit false keeps method-only checking.
      *
-     * @return void - asserts the default findings and the explicit method-only opt-out
+     * @return void - asserts the default findings, their severity and the explicit method-only opt-out
      */
     public function testMissingPhpdocDefaultChecksNamedFunctionsAndAllowsOptOut(): void
     {
-        $findings = $this->analyseSourceRule(self::FUNCTION_SOURCE, MissingPhpdocRule::ID);
+        $findings    = $this->analyseSourceRule(self::FUNCTION_SOURCE, MissingPhpdocRule::ID);
+        $methodsOnly = $this->analyseWithEveryCallable(MissingPhpdocRule::ID, false, self::FUNCTION_SOURCE);
 
         self::assertSame(['undocumentedHelper()', 'Counter::current()'], self::symbols($findings));
-        self::assertSame(['Counter::current()'], self::symbols($this->analyseWithEveryCallable(MissingPhpdocRule::ID, false, self::FUNCTION_SOURCE)));
+        self::assertSame([Severity::Warning, Severity::Warning], array_column($findings, 'severity'));
+        self::assertSame(['Counter::current()'], self::symbols($methodsOnly));
+        self::assertSame([Severity::Warning], array_column($methodsOnly, 'severity'));
         self::assertSame(
             'Method Counter::current() needs a brief intent description above its declaration (one plain-English line; not a restatement of the method signature). Also describe the return value.',
             $findings[1]->message,

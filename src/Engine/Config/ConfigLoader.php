@@ -120,15 +120,14 @@ final readonly class ConfigLoader
      */
     public function load(?string $configPath, RuleRegistry $registry): AnalysisConfig
     {
-        $config       = AnalysisConfig::fromRegistry($registry);
         $resolvedPath = $this->resolveConfigPath($configPath);
 
         // With no config file found, the run keeps the registry defaults untouched.
         if ($resolvedPath === null) {
-            return $config;
+            return AnalysisConfig::fromRegistry($registry);
         }
 
-        return $this->applyConfigFile($config, $registry, $resolvedPath);
+        return $this->loadDocument($resolvedPath, $this->readRootConfig($resolvedPath), $registry);
     }
 
     /**
@@ -194,18 +193,21 @@ final readonly class ConfigLoader
     }
 
     /**
-     * Applies a config file - and everything it extends - onto the registry-derived defaults, in order.
+     * Applies a parsed document and its parents, including when init supplies a missing schema version.
      *
-     * @param AnalysisConfig $config   - Starting config (registry defaults) that each chain entry layers onto.
-     * @param RuleRegistry   $registry - Registry consulted when resolving rule-selection and per-rule settings.
-     * @param string         $path     - Root config file whose extends chain is resolved and applied in order.
+     * @param string                  $path     - Source path used to resolve relative parents.
+     * @param array<array-key, mixed> $document - Root YAML mapping to validate before use.
+     * @param RuleRegistry            $registry - Registry providing defaults and available rules.
      *
-     * @return AnalysisConfig - Config after file values have been applied.
+     * @return AnalysisConfig - Resolved settings with the project's overrides applied last.
      */
-    private function applyConfigFile(AnalysisConfig $config, RuleRegistry $registry, string $path): AnalysisConfig
+    public function loadDocument(string $path, array $document, RuleRegistry $registry): AnalysisConfig
     {
+        $config = AnalysisConfig::fromRegistry($registry);
+        $root   = $this->requireObject($document, 'Config root must be an object.');
+
         // Apply each config in the extends chain, ancestor first, so a child's settings win.
-        foreach ($this->resolveExtendsChain($path, [], 1) as $rootConfig) {
+        foreach ($this->resolveExtendsChain($path, [], 1, $root) as $rootConfig) {
             $this->assertKnownRootKeys($rootConfig);
             $this->assertSchemaVersion($rootConfig);
 
@@ -227,14 +229,15 @@ final readonly class ConfigLoader
      * Resolves the user's `extends:` chain into the ancestor-first order applied before analysis.
      * Parent settings load first so the current project can override them; a cycle or over-deep chain stops with an actionable config error.
      *
-     * @param string       $path     - Config file to resolve.
-     * @param list<string> $ancestry - Canonical paths already in the chain (cycle guard).
-     * @param int          $depth    - Current resolution depth (1 at the root file).
+     * @param string            $path       - Config file to resolve.
+     * @param list<string>      $ancestry   - Canonical paths already in the chain (cycle guard).
+     * @param int               $depth      - Current resolution depth (1 at the root file).
+     * @param ConfigObject|null $rootConfig - Already parsed project document. Parents load from disk.
      *
      * @return list<ConfigObject> - Configs to apply in order, ancestor first.
      * @throws ConfigException - When the chain cycles, exceeds the depth cap, or a target is invalid.
      */
-    private function resolveExtendsChain(string $path, array $ancestry, int $depth): array
+    private function resolveExtendsChain(string $path, array $ancestry, int $depth, ?array $rootConfig = null): array
     {
         $label = PathHelper::canonical($path);
         // A file already in the chain means an `extends` cycle, which is fatal.
@@ -247,8 +250,8 @@ final readonly class ConfigLoader
             throw new ConfigException(sprintf('Config "extends" chain exceeds the maximum depth of %d: %s.', self::MAX_EXTENDS_DEPTH, implode(' -> ', [...$ancestry, $label])));
         }
 
-        $rootConfig = $this->readRootConfig($path);
-        $extends    = $rootConfig['extends'] ?? null;
+        $rootConfig ??= $this->readRootConfig($path);
+        $extends = $rootConfig['extends'] ?? null;
         if ($extends === null) {
             return [$rootConfig];
         }
@@ -359,7 +362,7 @@ final readonly class ConfigLoader
 
         if ($rawVersion !== self::SCHEMA_VERSION) {
             throw new ConfigException(sprintf(
-                                          'Config key "schemaVersion" must be "%s". Got "%s". Update .gruff-php.yaml or regenerate with \'gruff-php init --force\'.',
+                                          'Config key "schemaVersion" must be "%s". Got "%s". Check the config version before editing .gruff-php.yaml.',
                                           self::SCHEMA_VERSION,
                                           $rawVersion,
                                       ));

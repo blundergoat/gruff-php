@@ -37,10 +37,7 @@ final readonly class BaselineFilter
     {
         // Reject another port's baseline before its unmatched identities can be misreported as resolved debt.
         if ($baseline->toolLanguage !== BaselineIdentity::TOOL_LANGUAGE) {
-            throw new BaselineException(
-                "Baseline {$baseline->path} was written by {$baseline->toolLanguage} and this run is " . BaselineIdentity::TOOL_LANGUAGE
-                . '; baselines are not shared across languages.',
-            );
+            throw BaselineStore::anotherToolsBaseline($baseline->path, $baseline->toolLanguage);
         }
 
         $reviewedByIdentity = $baseline->byIdentity();

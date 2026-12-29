@@ -426,6 +426,10 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
                 '{"rules":{"size.file-length":{"severity":"error"}}}',
                 'Config key "rules.size.file-length.severity" requires "threshold".',
             ],
+            'severity on a rule without a threshold' => [
+                '{"rules":{"docs.missing-phpdoc":{"severity":"error"}}}',
+                'Config key "rules.docs.missing-phpdoc.severity" requires "threshold".',
+            ],
             'severity threshold on named tuning threshold rule' => [
                 '{"rules":{"docs.missing-public-phpdoc":{"threshold":8,"severity":"error"}}}',
                 'Config key "rules.docs.missing-public-phpdoc.threshold" is only supported for rules with a threshold/severity rubric.',
@@ -654,7 +658,7 @@ final class ConfigLoaderTest extends ConfigLoaderTestCase
 
         $this->expectException(ConfigException::class);
         $this->expectExceptionMessage(
-            'Config key "schemaVersion" must be "gruff-php.config.v0.1". Got "gruff-php.config.v9.9". Update .gruff-php.yaml or regenerate with \'gruff-php init --force\'.',
+            'Config key "schemaVersion" must be "gruff-php.config.v0.1". Got "gruff-php.config.v9.9". Check the config version before editing .gruff-php.yaml.',
         );
 
         (new ConfigLoader(dirname($path)))->load(basename($path), RuleRegistry::defaults());

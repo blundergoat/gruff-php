@@ -16,7 +16,6 @@ use GruffPhp\Rules\Contracts\RuleInterface;
 use PhpParser\Comment\Doc;
 use PhpParser\Node;
 use PhpParser\Node\Stmt\ClassLike;
-use PhpParser\Node\Stmt\Namespace_;
 
 /**
  * Flags a file with no top-of-file docblock and no single documented type to orient a reader, so the user
@@ -24,6 +23,7 @@ use PhpParser\Node\Stmt\Namespace_;
  *
  * Runs per file. It is satisfied by either a docblock on the first top-level statement or a lone class-like
  * that documents itself. Namespaces are unwrapped first. Advisory, medium confidence.
+ * RuleRegistry drops the finding when `docs.missing-class-phpdoc` reports the file's only class-like, because one docblock settles both.
  */
 final readonly class MissingFilePhpdocRule implements RuleInterface
 {
@@ -74,7 +74,7 @@ final readonly class MissingFilePhpdocRule implements RuleInterface
             return [];
         }
 
-        $topLevel = $this->topLevelStatements($analysisUnit);
+        $topLevel = $analysisUnit->topLevelStatements();
 
         if ($topLevel === []) {
             // Nothing survives namespace unwrapping; no top-level statement to anchor a finding to.
@@ -92,34 +92,6 @@ final readonly class MissingFilePhpdocRule implements RuleInterface
         }
 
         return $this->buildFinding($analysisUnit, $topLevel[0]);
-    }
-
-    /**
-     * Lists the top-level statements that count toward file documentation.
-     *
-     * @param AnalysisUnit $analysisUnit - Parsed unit whose namespaced statements are flattened.
-     *
-     * @return list<Node\Stmt> - statements hoisted out of any namespace wrapper, in source order; empty when the file declares none
-     */
-    private function topLevelStatements(AnalysisUnit $analysisUnit): array
-    {
-        $effective = [];
-
-
-        foreach ($analysisUnit->statements as $statement) {
-
-            if ($statement instanceof Namespace_) {
-
-                foreach ($statement->stmts as $inner) {
-                    $effective[] = $inner;
-                }
-                continue;
-            }
-
-            $effective[] = $statement;
-        }
-
-        return $effective;
     }
 
     /**

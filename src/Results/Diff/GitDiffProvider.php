@@ -18,9 +18,11 @@ use Symfony\Component\Process\Process;
 final readonly class GitDiffProvider
 {
     /**
-     * The parser needs plain hunk headers and predictable a/ and b/ prefixes even when Git uses colours or mnemonic prefixes.
+     * Match line numbers to the source even when Git uses a text converter, colours or mnemonic prefixes.
      */
-    public const PATCH_OPTIONS = ['--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--unified=0', '--no-ext-diff', '--find-renames'];
+    public const PATCH_OPTIONS = [
+        '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--relative', '--unified=0', '--no-ext-diff', '--no-textconv', '--find-renames',
+    ];
 
     /**
      * Selects the changed paths and line ranges in the scanned package.
@@ -29,7 +31,8 @@ final readonly class GitDiffProvider
      * @param string $projectRoot - Package selected for analysis, which may sit below the Git repository root.
      * @param string $patch - A Git diff, or a plain unified patch with package-relative paths. Empty selects no files.
      *
-     * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} Changed paths and ranges relative to the selected package.
+     * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>, introduced: list<string>}
+     *     Changed paths, their ranges, and the paths a file is added, renamed or copied to, relative to the selected package.
      * @throws DiffException When the patch is malformed, a rebased path is ambiguous or a running Git query fails.
      */
     public function parseStdinPatch(string $projectRoot, string $patch): array
@@ -37,7 +40,7 @@ final readonly class GitDiffProvider
         $parser = new UnifiedDiffParser();
         $parser->assertStdinPatch($patch);
         // Keep only surviving destination files so a saved `+++ /dev/null` deletion patch never selects an existing file on disk.
-        $parsed = $parser->parse($patch, destinationsOnly: true);
+        $parsed = [...$parser->parse($patch, destinationsOnly: true), 'introduced' => $parser->introducedFiles($patch)];
         // Plain unified patches use package-relative paths. An empty patch needs no Git lookup.
         if ($parsed['files'] === [] || preg_match('/^diff --git /m', $patch) !== 1) {
             return $parsed;
@@ -74,16 +77,17 @@ final readonly class GitDiffProvider
     /**
      * Rebases repository-relative or launch-directory-relative patch paths into the selected package.
      *
-     * @param array{files: list<string>, lines: array<string, list<ChangedLineRange>>} $parsed - Parsed patch destinations and line ranges.
+     * @param array{files: list<string>, lines: array<string, list<ChangedLineRange>>, introduced: list<string>} $parsed - Parsed patch destinations.
      * @param string $originPrefix - Slash-terminated directory inside the repository that `$parsed` paths are relative to, or empty for repo root.
      * @param string $projectPrefix - Slash-terminated selected package prefix inside the repository, or empty at repo root.
      *
-     * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>} - Surviving destinations inside the selected package.
+     * @return array{files: list<string>, lines: array<string, list<ChangedLineRange>>, introduced: list<string>} - Destinations inside the package.
      */
     private function projectRepoPaths(array $parsed, string $originPrefix, string $projectPrefix): array
     {
-        $files = [];
-        $lines = [];
+        $files      = [];
+        $lines      = [];
+        $introduced = [];
         foreach ($parsed['files'] as $path) {
             $repoPath = $originPrefix . $path;
             // A similarly named file at the repository root or in a sibling package cannot select a local finding.
@@ -91,10 +95,14 @@ final readonly class GitDiffProvider
                 $relative = substr($repoPath, strlen($projectPrefix));
                 $files[] = $relative;
                 $lines[$relative] = $parsed['lines'][$path];
+                // A path the patch creates keeps that status under its package-relative name.
+                if (in_array($path, $parsed['introduced'], true)) {
+                    $introduced[] = $relative;
+                }
             }
         }
 
-        return ['files' => $files, 'lines' => $lines];
+        return ['files' => $files, 'lines' => $lines, 'introduced' => $introduced];
     }
 
     /**
@@ -482,12 +490,17 @@ final readonly class GitDiffProvider
      * @param string $mode - Which change set to diff: staged, unstaged, working-tree, or a base ref such as main.
      *
      * @return DiffResult - Active diff metadata; base is null for local modes and the requested ref otherwise.
-     * @throws DiffException - When no working tree is found, a Git command fails, the ref is unsafe, or a staged file also has unstaged edits.
+     * @throws DiffException - When no working tree is found, a Git command fails, the ref is unsafe, or a staged file has a merge conflict or unstaged edits.
      */
     public function changedLines(string $projectRoot, string $mode): DiffResult
     {
         $this->ensureGitWorkTree($projectRoot);
-        $command = $this->diffCommand($mode);
+        $command    = $this->diffCommand($mode);
+        $conflicted = $this->conflictedFiles($projectRoot, $mode);
+        // Git compares a conflicted file with both sides at once, or only names it. Neither is a line patch, so that file is checked whole.
+        if ($conflicted !== []) {
+            $command = [...$command, '.', ...array_map(static fn(string $path): string => ':(exclude,literal)' . $path, $conflicted)];
+        }
         $process = $this->runGit($command, $projectRoot);
 
         // If Git rejects the comparison or cannot run it, surface stderr so the user sees the reason;
@@ -507,12 +520,17 @@ final readonly class GitDiffProvider
             $this->appendUntrackedFiles($projectRoot, $parsed['files'], $parsed['lines']);
         }
 
+        foreach ($conflicted as $path) {
+            $this->appendChangedFile($path, $parsed['files'], $parsed['lines']);
+        }
+
         // Analysis reads files from disk, so a staged file with unstaged edits would be scanned on lines the staged ranges do not describe.
         // The run stops with an error naming each such file instead of reporting a falsely clean result.
         if ($mode === 'staged') {
-            $staged = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '-z', '--']);
+            // Naming the folder stops Git 2.43 from crashing on `--cached --relative` while a file outside it has a merge conflict.
+            $staged = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '-z', '--', '.']);
             $unstaged = $this->gitPathList($projectRoot, ['diff', '--relative', '--name-only', '--no-renames', '-z', '--']);
-            $deleted = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '--diff-filter=D', '-z', '--']);
+            $deleted = $this->gitPathList($projectRoot, ['diff', '--cached', '--relative', '--name-only', '--no-renames', '--diff-filter=D', '-z', '--', '.']);
             // A file removed from the index can already have a new, untracked replacement on disk.
             foreach ($deleted as $path) {
                 $absolutePath = $projectRoot . DIRECTORY_SEPARATOR . $path;
@@ -534,9 +552,9 @@ final readonly class GitDiffProvider
             foreach ($staged as $path) {
                 $this->appendChangedFile($path, $parsed['files'], $parsed['lines']);
             }
-            sort($parsed['files'], SORT_STRING);
-            ksort($parsed['lines'], SORT_STRING);
         }
+        sort($parsed['files'], SORT_STRING);
+        ksort($parsed['lines'], SORT_STRING);
 
         // Local modes (staged/unstaged/working-tree) have no ref to name, so base stays null;
         // a base-ref run records the ref so the report can say exactly what it compared against.
@@ -548,6 +566,34 @@ final readonly class GitDiffProvider
             changedFiles: $parsed['files'],
             message:      'Diff mode filters findings to changed lines when line ranges are available, otherwise to changed files.',
         );
+    }
+
+    /**
+     * Lists files with an unresolved merge conflict. Editing a file does not resolve it; only `git add` or `git rm` does.
+     *
+     * @param string $projectRoot - Folder that the listed paths are relative to. Conflicts outside it are left out.
+     * @param string $mode - Requested change set. Only staged and unstaged read the index, so any other mode lists nothing.
+     *
+     * @return list<string> - Conflicted paths in name order; empty when no merge is unfinished.
+     * @throws DiffException - When a conflict remains in staged mode, or Git cannot list the files.
+     */
+    private function conflictedFiles(string $projectRoot, string $mode): array
+    {
+        if (!in_array($mode, ['staged', 'unstaged'], true)) {
+            return [];
+        }
+
+        $conflicted = array_unique($this->gitPathList($projectRoot, ['diff', '--relative', '--name-only', '--diff-filter=U', '-z', '--']));
+        sort($conflicted, SORT_STRING);
+        // The index holds two or three versions of a conflicted file, so there is no staged version to check.
+        if ($mode === 'staged' && $conflicted !== []) {
+            throw new DiffException(sprintf(
+                'staged changes cannot be checked while merge conflicts remain in %s; resolve and stage them, or use --diff unstaged',
+                implode(', ', $conflicted),
+            ));
+        }
+
+        return $conflicted;
     }
 
     /**
@@ -656,7 +702,7 @@ final readonly class GitDiffProvider
         // --unified=0 reports the exact changed-line ranges; --find-renames lets the parser
         // recognise moved paths and retain both path names.
         return match ($mode) {
-            'staged' => ['git', 'diff', '--cached', ...self::PATCH_OPTIONS, '--'],
+            'staged' => ['git', 'diff', '--cached', ...self::PATCH_OPTIONS, '--', '.'],
             'unstaged' => ['git', 'diff', ...self::PATCH_OPTIONS, '--'],
             'working-tree' => ['git', 'diff', ...self::PATCH_OPTIONS, 'HEAD', '--'],
             default => ['git', 'diff', '--merge-base', ...self::PATCH_OPTIONS, $this->validatedRef($mode), '--'],

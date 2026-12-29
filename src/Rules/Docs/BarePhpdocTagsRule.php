@@ -50,7 +50,7 @@ final readonly class BarePhpdocTagsRule implements RuleInterface
             falsePositiveShapes: [
                 [
                     'shape' => 'A docblock that exists only to carry precise @param/@return types a static analyser requires, with no prose anywhere.',
-                    'mitigation' => 'The types stay as they are; add a one-line summary, or describe a single tag, so the block also states intent.',
+                    'mitigation' => 'Keep the precise types. Describe each input and the result or effect. Adding only a summary can leave the tags without descriptions.',
                 ],
             ],
         );
@@ -98,7 +98,7 @@ final readonly class BarePhpdocTagsRule implements RuleInterface
                 tier:        $definition->tier,
                 confidence:  $definition->confidence,
                 symbol:      $symbol,
-                remediation: 'Add a short summary, or describe the parameter and return tags so the docblock states intent.',
+                remediation: 'Keep the types. Add a summary and describe what each @param controls. Describe the @return value. For void, explain the effect. For never, say why control cannot return. Omit @return for constructors and destructors.',
             );
         }
 

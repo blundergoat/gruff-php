@@ -19,6 +19,7 @@ use PhpParser\Node\Expr;
 /**
  * Flags each `@` error-suppression node with one warning; confidence is medium because a suppression whose failure the code then checks is often deliberate.
  * Does not establish whether the expression fails or which diagnostics are suppressed.
+ * Skips `@trigger_error(..., E_USER_DEPRECATED)`, which announces a deprecation to error handlers and has no failure to hide.
  * Recommends explicit error handling, with modernisation as a secondary pillar.
  */
 final class ErrorSuppressionRule implements RuleInterface
@@ -50,7 +51,7 @@ final class ErrorSuppressionRule implements RuleInterface
                     'mitigation' => 'Keep the result check beside the call and trace the failure to its diagnostic, fallback, or loop exit.',
                 ],
                 [
-                    'shape'      => 'The rule flags `@` on a deprecation replay or a best-effort `chmod` even when the surrounding code documents why suppression is intentional.',
+                    'shape'      => 'The rule flags `@` on a best-effort `chmod`, or on a replayed error whose level is in a variable, even when the surrounding code documents why suppression is intentional.',
                     'mitigation' => 'Keep the reason beside the call so readers can verify that the replay preserves the original suppression or that execution can continue if `chmod` fails.',
                 ],
             ],
@@ -71,6 +72,10 @@ final class ErrorSuppressionRule implements RuleInterface
 
 
         foreach (NodeIndex::nodesOf($analysisUnit, Expr\ErrorSuppress::class) as $node) {
+            if ($this->announcesDeprecation($node->expr)) {
+                continue;
+            }
+
             $findings[] = new Finding(
                 ruleId:           self::ID,
                 message:          'Error suppression operator hides failures.',
@@ -86,5 +91,23 @@ final class ErrorSuppressionRule implements RuleInterface
         }
 
         return $findings;
+    }
+
+    /**
+     * Recognises the usual way for a library to announce a deprecation without printing it.
+     *
+     * @param Expr $suppressed - Expression behind the `@`.
+     *
+     * @return bool - True for `trigger_error()` or `user_error()` at the `E_USER_DEPRECATED` level.
+     */
+    private function announcesDeprecation(Expr $suppressed): bool
+    {
+        if (!$suppressed instanceof Expr\FuncCall || !in_array(SecurityNodeHelper::globalFunctionName($suppressed), ['trigger_error', 'user_error'], true)) {
+            return false;
+        }
+
+        $level = SecurityNodeHelper::argumentValue($suppressed->args, 1, ['error_level']);
+
+        return $level instanceof Expr\ConstFetch && $level->name->getLast() === 'E_USER_DEPRECATED';
     }
 }

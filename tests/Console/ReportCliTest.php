@@ -263,7 +263,7 @@ final class ReportCliTest extends CliTestCase
 
             file_put_contents(
                 $repo . '/src/Newcomer.php',
-                "<?php\n\nclass Newcomer\n{\n    public function arrive(): string\n    {\n        return 'new';\n    }\n}\n",
+                "<?php\n\nclass Newcomer\n{\n" . str_repeat("    // TODO: finish this.\n", 11) . "}\n",
             );
 
             $process = new Process([

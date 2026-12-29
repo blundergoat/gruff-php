@@ -24,6 +24,8 @@ Pass paths to narrow the scan, or omit them to discover files from the project r
 | `--config=PATH` | auto-discover `.gruff-php.yaml` (legacy `.gruff.yaml`) | Use a specific config file. |
 | `--no-config` | off | Skip the auto-discovered config for this run; built-in defaults only. Cannot combine with `--config`. |
 | `--format=text\|json` | `text` | `text` is the human digest, `json` is `gruff.summary.v3` for tooling. |
+| `--baseline=PATH` | `gruff-baseline.json` at the project root | Use a specific baseline. |
+| `--no-baseline` | off | Include reviewed findings in totals and grades. |
 | `--top=N` | `10` | Cap the "Top N rules" and "Top N file offenders" sections. |
 | `--deep-scan-budget=LINES:BYTES\|off` | config, else `20000:2000000` | Bound structural analysis of oversized files, or turn the bound off. |
 | `--include-ignored` | off | Scan ignored files by using filesystem traversal instead of Git/default ignores. |
@@ -37,9 +39,12 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --top=3
 ```
 
 ```text
-gruff-php 0.8.0 summary
-Composite: B (89.36 / 100)
-Findings: 16 total · 0 error · 5 warning · 11 advisory
+gruff-php 0.9.0 summary
+Composite: B (89.51 / 100)
+Findings: 11 total · 0 error · 5 warning · 6 advisory
+Status: complete
+Files: 6 checked · 1 skipped · dependency: 1 · list: paths.extensions.php.paths.scanned
+Review: 11 active · 0 baselined
 
 Paths     tests/Fixtures/Source/mixed
 Config    (none)
@@ -48,20 +53,20 @@ Scope     full-project
 Score note Each pillar scores on the density of its weighted findings per evaluated file, on a curve from 50 to 100, so a larger project is not penalised for its size; correlated size and complexity findings on one symbol share a single weight; the composite is the average of applicable pillar scores. Mutation is omitted when no Infection report is supplied.
 
 Pillars
-  documentation  F  52.70 findings=10    advisory=10    warning=0     error=0
-  naming         F  51.56 findings=6     advisory=1     warning=5     error=0
+  documentation  F  54.00 findings=6     advisory=6     warning=0     error=0
+  naming         F  51.61 findings=5     advisory=0     warning=5     error=0
   size           A 100.00 findings=0     advisory=0     warning=0     error=0
   ...
 
 Top 3 rules by finding count
       5  naming.class-file-mismatch      naming  a=0 w=5 e=0
       4  docs.missing-class-phpdoc       documentation  a=4 w=0 e=0
-      4  docs.missing-file-phpdoc        documentation  a=4 w=0 e=0
+      1  docs.missing-constant-phpdoc    documentation  a=1 w=0 e=0
 
 Top 3 file offenders
-  F   50.89  tests/Fixtures/Source/mixed/nested/beta.php    findings=4    a=3 w=1 e=0
-  F   51.03  tests/Fixtures/Source/mixed/build/ignored.php  findings=3    a=2 w=1 e=0
-  F   51.03  tests/Fixtures/Source/mixed/cache/ignored.php  findings=3    a=2 w=1 e=0
+  F   51.03  tests/Fixtures/Source/mixed/nested/beta.php    findings=3    a=2 w=1 e=0
+  F   51.22  tests/Fixtures/Source/mixed/alpha.php          findings=2    a=1 w=1 e=0
+  F   51.22  tests/Fixtures/Source/mixed/build/ignored.php  findings=2    a=1 w=1 e=0
 
 Baseline  After review, `gruff-php analyse --generate-baseline` records current findings as known debt.
           Use `gruff-php analyse --no-baseline` to audit without a baseline.
@@ -86,7 +91,7 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --format=json 
 ```json
 {
   "schemaVersion": "gruff.summary.v3",
-  "tool": { "name": "gruff-php", "version": "0.8.0" },
+  "tool": { "name": "gruff-php", "version": "0.9.0" },
   "run": {
     "failOn": "none",
     "format": "json",
@@ -103,11 +108,11 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --format=json 
     "parseErrors": 0,
     "diagnostics": 0,
     "exitCode": 0,
-    "findings": { "advisory": 11, "warning": 5, "error": 0, "total": 16 },
-    "findingsByPillar": { "documentation": 10, "naming": 6 }
+    "findings": { "advisory": 6, "warning": 5, "error": 0, "total": 11 },
+    "findingsByPillar": { "documentation": 6, "naming": 5 }
   },
   "score": {
-    "composite": { "score": 89.36, "grade": "B" },
+    "composite": { "score": 89.51, "grade": "B" },
     "clusters": [],
     "ruleAttribution": [
       { "ruleId": "docs.missing-class-phpdoc", "findings": 4, "weight": 4 },
@@ -120,7 +125,7 @@ php bin/gruff-php summary tests/Fixtures/Source/mixed --no-config --format=json 
       ...
     ],
     "topOffenders": [
-      { "file": "tests/Fixtures/Source/mixed/nested/beta.php", "score": 50.89, "grade": "F", "findings": 4, "advisory": 3, "warning": 1, "error": 0, "penalty": 5.5 },
+      { "file": "tests/Fixtures/Source/mixed/nested/beta.php", "score": 51.03, "grade": "F", "findings": 3, "advisory": 2, "warning": 1, "error": 0, "penalty": 4.75 },
       ...
     ],
     "complexityDistribution": { "1-5": 0, "6-10": 0, "11-15": 0, "16-20": 0, "21+": 0 },
@@ -149,7 +154,7 @@ without bumping the schema version.
 
 ## What this is *not*
 
-- Not an `analyse` replacement - there's no per-finding list, no remediation hints, no diff/baseline interaction, no mutation analysis, no HTML rendering. Use `analyse` (with `--min-severity`, `--include-rule`, etc.) when you need full findings.
+- Use `analyse` for individual findings, remediation hints, diffs, mutation analysis and HTML. Use `analyse` (with `--min-severity`, `--include-rule`, etc.) when you need full findings.
 - Not faster scanning - it runs the full rule registry. The "speed" is in reading the output, not the scan.
 - Not dashboard-server cached - every invocation rescans. Pipe it into a script if you want repeated lookups.
 
@@ -159,7 +164,7 @@ without bumping the schema version.
 |---|---|
 | `0` | Summary printed successfully. |
 | `1` | Reserved for future "failure on threshold" support if added. Today the command never returns `1`. |
-| `2` | Usage error or fatal scan failure: bad `--format`, non-integer `--top`, `--config` combined with `--no-config`, config load failure, or parse errors (in both text and JSON modes). |
+| `2` | Usage error or fatal scan failure: bad `--format`, non-integer `--top`, `--config` combined with `--no-config`, config load failure, an incompatible baseline or parse errors (in both text and JSON modes). |
 
 `summary` deliberately does **not** honour `--fail-on`. It is a read-only digest; use `analyse --fail-on=warning` if you want CI to fail on the same data.
 

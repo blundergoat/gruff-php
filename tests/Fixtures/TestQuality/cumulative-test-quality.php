@@ -145,7 +145,7 @@ final class CumulativeQualityTest extends TestCase
         $this->markTestSkipped();
     }
 
-    public function testProcessOrderCamelCaseName(): void
+    public function testProcessOrderWorks(): void
     {
         self::assertTrue($this->service->processOrder());
     }

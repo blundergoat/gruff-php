@@ -301,12 +301,7 @@ final class GitDiffProviderTest extends TestCase
         $tempDir = $this->tempDir();
 
         try {
-            $this->runGit($tempDir, 'init');
-            $this->runGit($tempDir, 'config', 'user.email', 'test@example.com');
-            $this->runGit($tempDir, 'config', 'user.name', 'Gruff Test');
-            file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 1;\n    }\n}\n");
-            $this->runGit($tempDir, 'add', 'Example.php');
-            $this->runGit($tempDir, 'commit', '-m', 'initial');
+            $this->initialiseRepository($tempDir);
 
             file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 2;\n    }\n}\n");
 
@@ -349,7 +344,12 @@ final class GitDiffProviderTest extends TestCase
             $this->runGit($tempDir, 'commit', '-m', 'second');
             file_put_contents($tempDir . '/Example.php', "<?php\n\nfinal class Example\n{\n    public function value(): int\n    {\n        return 3;\n    }\n}\n");
 
-            // Terminal settings must not hide tracked edits from the working-tree or revision comparison.
+            // The converter hides everything beyond the opening PHP tag, including the edit on line seven.
+            if (!is_dir($tempDir . '/.git/info')) {
+                mkdir($tempDir . '/.git/info');
+            }
+            file_put_contents($tempDir . '/.git/info/attributes', "Example.php diff=short\n");
+            $this->runGit($tempDir, 'config', 'diff.short.textconv', 'head -c 5');
             $this->runGit($tempDir, 'config', 'color.ui', 'always');
             $this->runGit($tempDir, 'config', 'diff.mnemonicPrefix', 'true');
             $workingTree = (new GitDiffProvider())->changedLines($tempDir, 'working-tree');
@@ -357,11 +357,11 @@ final class GitDiffProviderTest extends TestCase
 
             self::assertSame('working-tree', $workingTree->mode);
             self::assertSame(['Example.php'], $workingTree->changedFiles);
+            self::assertSame([7], array_column($workingTree->rangesFor('Example.php'), 'startLine'));
             self::assertSame('base-ref', $baseRef->mode);
             self::assertSame('HEAD~1', $baseRef->base);
-            self::assertContains('Added.php', $baseRef->changedFiles);
-            self::assertContains('DeleteMe.php', $baseRef->changedFiles);
-            self::assertContains('Example.php', $baseRef->changedFiles);
+            self::assertSame(['Added.php', 'DeleteMe.php', 'Example.php'], $baseRef->changedFiles);
+            self::assertSame([7], array_column($baseRef->rangesFor('Example.php'), 'startLine'));
         } finally {
             $this->removeDir($tempDir);
         }

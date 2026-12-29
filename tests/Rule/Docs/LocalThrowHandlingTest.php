@@ -29,6 +29,14 @@ final class LocalThrowHandlingTest extends DocsRuleTestCase
             function narrow() {
                 try { throw new \Error(); } catch (\Exception $e) { return 0; }
             }
+            /** Skip orders that this shop rejects. */
+            function projectException() {
+                try { throw new OrderRejected(); } catch (\Exception $e) { return 0; }
+            }
+            /** Reject broken price rules. */
+            function projectError() {
+                try { throw new PriceRuleError(); } catch (\Exception $e) { return 0; }
+            }
             /** Let the caller choose a fallback. */
             function rethrow() {
                 try { throw new EmptyOrder(); } catch (\Exception $e) { throw $e; }
@@ -52,7 +60,7 @@ final class LocalThrowHandlingTest extends DocsRuleTestCase
             PHP;
 
         $throws = $this->analyseSourceRule($source, MissingThrowsTagRule::ID);
-        self::assertSame(['narrow()', 'rethrow()', 'cleanup()'], array_column($throws, 'symbol'));
+        self::assertSame(['narrow()', 'projectError()', 'rethrow()', 'cleanup()'], array_column($throws, 'symbol'));
         $advice = $this->analyseSourceRule($source, MissingPhpdocRule::ID);
         self::assertSame(['recovered()', 'unknown()'], array_column($advice, 'symbol'));
         self::assertStringNotContainsString('when it throws', $advice[0]->message);

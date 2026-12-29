@@ -2,6 +2,74 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
+## 0.9.0 - 2026-12-27
+
+### Added
+
+- Enable `test-quality.discarded-check` to find PHPUnit `equalTo()` and `identicalTo()` constraints that a test discards or treats as booleans.
+
+### Changed
+
+- **BREAKING:** `docs.missing-phpdoc` now reports a warning instead of an error, in production and test code. An undocumented method or function no longer fails `--fail-on error`, or `--fail-on-new` on `analyse` and `report`. To keep blocking it, use `--fail-on warning` or set `failOn.analyse: warning`, which stops on every warning. A default `analyse` run still fails on it.
+- `init` now writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.
+- Text reports show scan status and reviewed counts. Security findings come first, and selected documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
+- `summary` now uses the project baseline. Totals and grades can change, and its JSON includes the applied baseline. Old baselines and files from another tool cause exit 2. Pass `--no-baseline` for the previous view or `--baseline PATH` to select a file.
+- `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
+- A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
+- `hook --diff -` now reports whole-file findings, such as `size.file-length`, for files that the patch adds, renames or copies, so `--fail-on` can stop on them. For files that the patch only edits, they stay hidden.
+- A file with one class now gets one finding where it used to get two. `docs.missing-file-phpdoc` stays quiet when `docs.missing-class-phpdoc` reports the class, and `size.file-length` when `size.class-length` reports it with the same severity. Laravel's framework gets 2,204 fewer findings.
+- `complexity.cognitive` and `complexity.nesting-depth` now count a closure wherever it stands. They used to miss one that goes straight into a call, a list or a condition, and `complexity.cognitive` missed a `match` or `? :` there too. Expect some new findings, and higher numbers on others: Symfony gets 62 more findings from these two rules.
+- `waste.unused-import` reports an import when the file only uses the full name, such as `\Shop\Order`.
+- `sensitive-data.private-key` also reports private keys with a password and OpenPGP private keys.
+- `size.file-length` skips a file that only returns an array of values, such as a table of translations.
+- `test-quality.naming-consistency` no longer checks for mixed `camelCase` and `snake_case` names. `naming.test-naming-consistency` reports those.
+- `waste.commented-out-code` reports a disabled block once, at its first line, instead of once per line.
+- `modernisation.readonly-property-candidate` stays quiet when `composer.json` still allows PHP below 8.1. `test-quality.data-provider-annotation` does the same for PHPUnit below 10.
+- `summary` and `--diff-base` now read one file at a time, as `analyse` does, and up to eight processes share the files on Linux. For Laravel's framework, `summary` took 6 seconds instead of 27, and its largest process used 190 MB instead of 1.2 GB.
+- `--diff-base` now uses the result cache in `.gruff-cache/`.
+- A project with many child classes takes a little longer to scan, because Gruff now reads their parent classes.
+- If you use a baseline, it lists the findings that this version no longer reports as stale. Run `analyse --generate-baseline` to remove them.
+
+### Fixed
+
+- The refusal for another Gruff tool's baseline now names that tool and suggests a separate filename, whichever baseline format the file uses. It used to treat a newer format as an old PHP baseline and suggest replacing it. `analyse --generate-baseline` now needs `--force` to replace such a file at any path, not only `gruff-baseline.json`.
+- `--diff-base` now includes files marked `export-ignore`, so `--fail-on-new` can report fewer new findings on unchanged code.
+- `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
+- While merge conflicts remain, the error from `--diff staged` now says so and names the files. It used to mention only unstaged edits. A conflict elsewhere in the repository no longer stops a run in a subfolder.
+- `--diff unstaged` no longer skips conflicted files when you run it in a subfolder, or files that only one side of the merge added, changed or deleted.
+- `hook --report-size-crossings` now compares functions that share a name in the order they appear, and only if both versions have the same number of them.
+- `gruff-php --help` now lists Gruff's commands. It used to describe only the `list` command.
+- Scans no longer add `.gruff-cache/` to `git status`. Each new cache folder has its own `.gitignore`, and your project's file stays unchanged. To get this for an existing cache, delete the folder and scan again.
+- The text report and the dashboard show commands as `gruff-php ...`. They used to show `php bin/gruff-php`, which works only in a source checkout.
+- A file with thousands of nested arrays or terms no longer ends the scan without a report. Gruff refuses it with a `parse-error` that names the file, and reports the rest.
+- Large projects no longer end without a report under PHP's built-in memory limit of 128 MB. Gruff raises a lower limit to 1 GB and leaves a higher one as it is. `summary` and `--diff-base` no longer keep every file in memory.
+- PHP's own warnings now go to the error output. With PHP's built-in settings they landed in front of the JSON report, for example when a baseline could not be read, and no program could read it.
+- Fixing `phpunit.xml` or adding a README now clears its finding on the next run. The result cache kept reporting the old problem unless you passed `--no-cache`.
+- `--diff-base` with one or more paths no longer reports a missing README as fixed when nothing changed. A README that the branch deletes now counts as a new problem, not as an old one.
+- `--diff-base` and `hook --since` no longer leave a folder in the temp directory when the older commit holds a link to a folder. With PHP's built-in settings this also broke the JSON report.
+- `naming.identifier-quality` no longer reports `$value` beside its key, a name chosen by a parent class or interface, or a word its method or class type already explains. Laravel's framework goes from 3,085 findings to 2,020.
+- `modernisation.public-property` no longer reports a property that a parent class already lets other code change, because PHP does not let the child close it. Properties whose hooks guard every write stay quiet too.
+- `modernisation.readonly-property-candidate` no longer suggests `readonly` where a later write, a reference or a clone would make the class fail.
+- `test-quality.global-state-mutation` recognises state restored in `finally`, tests in their own process, and PHPUnit's `backupGlobals`.
+- `test-quality.naming-consistency` accepts a number with a meaning, such as `testFromRfc4122`, and names that end in the noun "Test". Numbers that only count tests still report.
+- The `test-quality` rules no longer treat a private or protected method such as `tester()` as a test, because PHPUnit never runs it.
+- `test-quality.private-reflection` no longer reports a closure bound to the test's own class, or an object created without its constructor and nothing more.
+- `test-quality.exception-type-only` recognises `expectExceptionMessageIs()` and `expectExceptionMessageIsOrContains()`.
+- The PHPUnit configuration checks no longer ask for `beStrictAboutTestsThatDoNotTestAnything`, which is on by default. They accept `convertDeprecationsToExceptions` while the project still allows PHPUnit 9.
+- `docs.missing-constant-phpdoc` accepts a comment on the constant's own line, such as `LOCALE = 'ru_RU'; // Russian`. `docs.regex-comment` accepts a comment where the pattern is written.
+- `naming.class-file-mismatch` accepts names that spell out their folders, such as `SimplePie_Author` in `SimplePie/Author.php`.
+- `waste.commented-out-code` accepts example code in a block comment that explains something.
+- `waste.empty-method` skips empty private constructors and `__clone()` methods. `test-quality.empty-data-provider` skips abstract providers and those that throw, skip or set `skipWhenEmpty`.
+- `docs.missing-throws-tag` recognises that `catch (\Exception)` handles a project's own exceptions.
+- `waste.unused-import` ignores letter case, as PHP does for class names.
+- `waste.unreachable-code` treats code after a `goto` label as reachable, and accepts `return; yield;`, the usual way to write an empty generator.
+- `dead-code.unused-private-constant` stays quiet when the class loads a template with `include` or `require`.
+- `docs.missing-readme` accepts `README` in any letter case and with the usual text endings. `docs.todo-density` no longer counts `xxx.xxx.xxx.xxx` as four markers.
+- `security.error-suppression` skips `@trigger_error(…, E_USER_DEPRECATED)`, which announces a deprecation and hides no failure.
+- `security.silent-catch` recognises an exception that is read behind `isset($error)` after the `try`.
+- `sensitive-data.private-key` no longer reports a block that is empty or holds only a mask, such as `...` or `****`, or a placeholder such as `<your key here>`.
+- `sensitive-data.api-key-pattern` no longer reports a masked key, with nothing but `x` or `*` in place of its secret. A key that merely ends in `x` still reports.
+
 ## 0.8.0 - 2026-12-24
 
 ### Added

@@ -5,19 +5,20 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Console;
 
 use JsonException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Process\Process;
 
 /**
  * Integration coverage for CLI finding-count gates and their reported failure reasons.
  * Checks severity and total caps through exit codes, JSON fields, and rendered text.
- * Also checks explicit --fail-on precedence and the tested legacy exit status.
+ * Also checks explicit --fail-on precedence and which gates an undocumented declaration trips.
  */
 final class FailureConditionsCliTest extends CliTestCase
 {
     /**
-     * Number of error findings the gate fixture's three undocumented methods emit.
+     * Number of warning findings the gate fixture's three undocumented methods emit.
      */
-    private const FIXTURE_ERROR_COUNT = 3;
+    private const FIXTURE_WARNING_COUNT = 3;
 
     /**
      * Project root of the throwaway gate fixture created per test.
@@ -58,7 +59,7 @@ final class FailureConditionsCliTest extends CliTestCase
      */
     public function testCountGatePassesWhenUnderCap(): void
     {
-        $this->writeProjectFile('gate.yaml', "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    error: 5\n");
+        $this->writeProjectFile('gate.yaml', "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    warning: 5\n");
 
         $process = $this->runGruff(['analyse', 'src', '--config', 'gate.yaml', '--format', 'json']);
         $process->run();
@@ -72,14 +73,14 @@ final class FailureConditionsCliTest extends CliTestCase
      *
      * @throws JsonException - When the CLI output cannot be decoded as JSON.
      *
-     * @return void - Asserts exit code 1 and the error threshold kind, fixture count, and configured cap.
+     * @return void - Asserts exit code 1 and the warning threshold kind, fixture count, and configured cap.
      */
     public function testCountGateReportsStructuredFailureReason(): void
     {
-        $errorCap = 2;
+        $warningCap = 2;
         $this->writeProjectFile('gate.yaml', sprintf(
-            "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    error: %d\n",
-            $errorCap,
+            "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    warning: %d\n",
+            $warningCap,
         ));
 
         $jsonRun = $this->runGruff(['analyse', 'src', '--config', 'gate.yaml', '--format', 'json']);
@@ -88,24 +89,24 @@ final class FailureConditionsCliTest extends CliTestCase
         self::assertSame(1, $jsonRun->getExitCode());
         $failureReason = $this->failureReason($this->decodeJsonOutput($jsonRun));
         self::assertIsArray($failureReason);
-        self::assertSame('error', $failureReason['thresholdKind'] ?? null);
-        self::assertSame(self::FIXTURE_ERROR_COUNT, $failureReason['count'] ?? null);
-        self::assertSame($errorCap, $failureReason['cap'] ?? null);
+        self::assertSame('warning', $failureReason['thresholdKind'] ?? null);
+        self::assertSame(self::FIXTURE_WARNING_COUNT, $failureReason['count'] ?? null);
+        self::assertSame($warningCap, $failureReason['cap'] ?? null);
     }
 
     /**
      * Verify the rendered text output explains the tripped severity cap.
      *
-     * @return void - Asserts the expected error count and cap appear in the failure message.
+     * @return void - Asserts the expected warning count and cap appear in the failure message.
      */
     public function testCountGateRendersFailureReasonInText(): void
     {
-        $this->writeProjectFile('gate.yaml', "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    error: 2\n");
+        $this->writeProjectFile('gate.yaml', "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    warning: 2\n");
 
         $textRun = $this->runGruff(['analyse', 'src', '--config', 'gate.yaml', '--format', 'text']);
         $textRun->run();
 
-        self::assertStringContainsString('Failed: 3 error finding(s) exceed the cap of 2.', $textRun->getOutput());
+        self::assertStringContainsString('Failed: 3 warning finding(s) exceed the cap of 2.', $textRun->getOutput());
     }
 
     /**
@@ -129,13 +130,13 @@ final class FailureConditionsCliTest extends CliTestCase
     }
 
     /**
-     * Verify --fail-on none overrides the configured error cap.
+     * Verify --fail-on none overrides the configured warning cap.
      *
-     * @return void - Asserts a successful exit with --fail-on none and an error cap of two.
+     * @return void - Asserts a successful exit with --fail-on none and a warning cap of two.
      */
     public function testExplicitFailOnOverridesFailureConditions(): void
     {
-        $this->writeProjectFile('gate.yaml', "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    error: 2\n");
+        $this->writeProjectFile('gate.yaml', "schemaVersion: gruff-php.config.v0.1\nfailureConditions:\n  severityThresholds:\n    warning: 2\n");
 
         $process = $this->runGruff(['analyse', 'src', '--config', 'gate.yaml', '--fail-on', 'none', '--format', 'json']);
         $process->run();
@@ -144,13 +145,72 @@ final class FailureConditionsCliTest extends CliTestCase
     }
 
     /**
-     * Verify --fail-on error fails for the undocumented-method fixture without configuration.
+     * Verify an undocumented declaration blocks a warning gate and clears an error gate, wherever the file lives.
      *
-     * @return void - Asserts exit code 1 with --no-config and --fail-on error.
+     * @param string $path   - Project-relative file, which decides whether it counts as production or test code.
+     * @param string $source - PHP source holding one undocumented method or named function.
+     *
+     * @return void - Asserts exit 0 with --fail-on error and exit 1 with --fail-on warning.
      */
-    public function testFailOnErrorRemainsBackCompatible(): void
+    #[DataProvider('undocumentedDeclarations')]
+    public function testMissingPhpdocBlocksOnlyAWarningGate(string $path, string $source): void
     {
-        $process = $this->runGruff(['analyse', 'src', '--no-config', '--fail-on', 'error', '--format', 'json']);
+        $this->writeProjectFile($path, $source);
+
+        // Example: `--fail-on error` lets the undocumented declaration through, and `--fail-on warning` stops it.
+        foreach (['error' => 0, 'warning' => 1] as $gate => $expectedExit) {
+            $process = $this->runGruff(['analyse', $path, '--no-config', '--include-rule', 'docs.missing-phpdoc', '--fail-on', $gate]);
+            $process->run();
+
+            self::assertSame($expectedExit, $process->getExitCode(), $gate . ': ' . $process->getOutput());
+        }
+    }
+
+    /**
+     * Undocumented methods and functions in production and test files.
+     *
+     * @return array<string, array{string, string}> - Case name to file path and PHP source.
+     */
+    public static function undocumentedDeclarations(): array
+    {
+        $method   = "<?php\n\nclass Box\n{\n    public function open(): int\n    {\n        return 1;\n    }\n}\n";
+        $function = "<?php\n\nfunction open_box(): int\n{\n    return 1;\n}\n";
+
+        return [
+            'production method'   => ['src/Box.php', $method],
+            'production function' => ['src/open_box.php', $function],
+            'test method'         => ['tests/BoxTest.php', $method],
+            'test function'       => ['tests/helpers.php', $function],
+        ];
+    }
+
+    /**
+     * Verify `failOn.analyse` gives a team the same choice between blocking and passing undocumented methods.
+     *
+     * @return void - Asserts exit 0 with an error gate and exit 1 with a warning gate from the config file.
+     */
+    public function testConfiguredGateDecidesWhetherMissingPhpdocBlocks(): void
+    {
+        foreach (['error' => 0, 'warning' => 1] as $gate => $expectedExit) {
+            $this->writeProjectFile('gate.yaml', "schemaVersion: gruff-php.config.v0.1\nfailOn:\n  analyse: $gate\n");
+
+            $process = $this->runGruff(['analyse', 'src', '--config', 'gate.yaml', '--include-rule', 'docs.missing-phpdoc']);
+            $process->run();
+
+            self::assertSame($expectedExit, $process->getExitCode(), $gate . ': ' . $process->getOutput());
+        }
+    }
+
+    /**
+     * Verify --fail-on error still stops a scan for a rule whose default is error.
+     *
+     * @return void - Asserts exit code 1 for a file crowded with TODO comments.
+     */
+    public function testFailOnErrorStillStopsAnErrorRule(): void
+    {
+        $this->writeProjectFile('src/Crowded.php', "<?php\n" . str_repeat("// TODO: finish this.\n", 11));
+
+        $process = $this->runGruff(['analyse', 'src/Crowded.php', '--no-config', '--fail-on', 'error', '--format', 'json']);
         $process->run();
 
         self::assertSame(1, $process->getExitCode());

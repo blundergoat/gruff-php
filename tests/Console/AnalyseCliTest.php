@@ -227,7 +227,7 @@ final class AnalyseCliTest extends CliTestCase
     /**
      * Verify analyse command outputs JSON report.
      *
-     * @return void - Asserts golden output, the analysis-v3 schema, four findings, and a warning-severity file-length finding.
+     * @return void - Asserts golden output, the analysis-v3 schema, three findings, and a warning-severity file-length finding.
      * @throws JsonException - If decoding the command's stdout as JSON fails.
      */
     public function testAnalyseCommandOutputsJsonReport(): void
@@ -263,7 +263,7 @@ final class AnalyseCliTest extends CliTestCase
         self::assertSame(1, $summary['discoveredFiles'] ?? null);
         self::assertSame(0, $summary['exitCode'] ?? null);
         self::assertIsArray($findings);
-        self::assertCount(4, $findings);
+        self::assertCount(3, $findings);
 
         $sizeFinding = null;
         foreach ($findings as $finding) {
@@ -636,7 +636,7 @@ final class AnalyseCliTest extends CliTestCase
     /**
      * Verify analyse command outputs github annotations.
      *
-     * @return void - Asserts exit 0, a GitHub error annotation prefix, and the missing-PHPDoc rule title.
+     * @return void - Asserts exit 0, a warning annotation with the missing-PHPDoc title, and an error annotation for a TODO-crowded file.
      */
     public function testAnalyseCommandOutputsGithubAnnotations(): void
     {
@@ -645,6 +645,7 @@ final class AnalyseCliTest extends CliTestCase
                                    __DIR__ . '/../../bin/gruff-php',
                                    'analyse',
                                    'tests/Fixtures/Source/Code',
+                                   'tests/Fixtures/Docs/todo-density.php',
                                    '--format',
                                    'github',
                                    '--fail-on',
@@ -654,8 +655,8 @@ final class AnalyseCliTest extends CliTestCase
         $process->run();
 
         self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
-        self::assertStringContainsString('::error file=tests/Fixtures/Source/Code/OrderCalculator.php', $process->getOutput());
-        self::assertStringContainsString('title=docs.missing-phpdoc', $process->getOutput());
+        self::assertStringContainsString('::warning file=tests/Fixtures/Source/Code/OrderCalculator.php,title=docs.missing-phpdoc', $process->getOutput());
+        self::assertStringContainsString('::error file=tests/Fixtures/Docs/todo-density.php,title=docs.todo-density', $process->getOutput());
     }
 
     /**

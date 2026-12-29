@@ -25,6 +25,7 @@ final readonly class DiffResult
      * @param list<string> $changedFiles - Display paths in scope; an empty list in an active result excludes every finding.
      * @param string $message - Status text explaining the selected diff mode.
      * @param int|null $suppressedCount - Number filtered out; null omits the tally from serialization.
+     * @param list<string> $introducedFiles - Paths a piped patch adds, renames or copies a file to; empty for every Git comparison.
      */
     public function __construct(
         public bool    $active,
@@ -34,6 +35,7 @@ final readonly class DiffResult
         public array   $changedFiles,
         public string  $message,
         public ?int    $suppressedCount = null,
+        public array   $introducedFiles = [],
     ) {
     }
 
@@ -68,6 +70,7 @@ final readonly class DiffResult
             changedFiles:    $this->changedFiles,
             message:         $this->message,
             suppressedCount: $suppressedCount,
+            introducedFiles: $this->introducedFiles,
         );
     }
 
@@ -88,6 +91,7 @@ final readonly class DiffResult
             changedFiles:    $changedFiles,
             message:         $this->message,
             suppressedCount: $this->suppressedCount,
+            introducedFiles: $this->introducedFiles,
         );
     }
 

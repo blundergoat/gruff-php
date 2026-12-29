@@ -177,7 +177,7 @@ final class SilentCatchRule implements RuleInterface
     /**
      * Reports whether the first later use in the same block qualifies as a read of the caught exception.
      *
-     * The rule treats a read such as log($error) as later handling; direct rebinding, unset, or isset of the variable does not qualify.
+     * The rule treats a read such as log($error) as later handling; direct rebinding or unset of the variable does not qualify.
      *
      * @param Stmt\Catch_  $catch - Empty catch that names its exception variable.
      * @param AnalysisUnit $analysisUnit - Parsed file whose top-level statements follow a try written at file scope.
@@ -239,7 +239,7 @@ final class SilentCatchRule implements RuleInterface
      * @param Node   $node - Statement or expression to walk.
      * @param string $variableName - Caught variable's name, without the dollar sign.
      *
-     * @return bool|null - True for a read, false for a rebinding, drop, or non-handling test, and null when the variable is absent.
+     * @return bool|null - True for a read, false for a rebinding or drop, and null when the variable is absent or only tested by isset().
      */
     private function firstUseOf(Node $node, string $variableName): ?bool
     {
@@ -264,19 +264,23 @@ final class SilentCatchRule implements RuleInterface
             return $node->name === $variableName ? true : null;
         }
 
+        // `isset($error)` only asks whether the catch ran. The code behind it decides, as in `if (isset($error)) { log($error); }`.
+        if ($node instanceof Expr\Isset_ && array_filter($node->vars, static fn(Expr $probed): bool => $probed instanceof Expr\Variable && $probed->name === $variableName) !== []) {
+            return null;
+        }
+
         $bindingOutcome = $this->useInBindingForm($node, $variableName);
-        // An assignment, catch, unset, isset or foreach already decided whether the value was read or dropped.
+        // An assignment, catch, unset or foreach already decided whether the value was read or dropped.
         if ($bindingOutcome !== 0) {
             return $bindingOutcome === 1;
         }
 
-        foreach ($node->getSubNodeNames() as $subNodeName) {
-            foreach (is_array($node->{$subNodeName}) ? $node->{$subNodeName} : [$node->{$subNodeName}] as $child) {
-                $firstUse = $child instanceof Node ? $this->firstUseOf($child, $variableName) : null;
-                // The earliest child that mentions the variable decides for the whole statement.
-                if ($firstUse !== null) {
-                    return $firstUse;
-                }
+        $children = array_map(static fn (string $name): array => is_array($node->{$name}) ? $node->{$name} : [$node->{$name}], $node->getSubNodeNames());
+        foreach (array_merge(...$children) as $child) {
+            $firstUse = $child instanceof Node ? $this->firstUseOf($child, $variableName) : null;
+            // The earliest child that mentions the variable decides for the whole statement.
+            if ($firstUse !== null) {
+                return $firstUse;
             }
         }
 
@@ -284,12 +288,12 @@ final class SilentCatchRule implements RuleInterface
     }
 
     /**
-     * Classifies variable uses in forms that can bind, drop, or only test a value.
+     * Classifies variable uses in forms that can bind or drop a value.
      *
      * @param Node   $node - Statement or expression to inspect.
      * @param string $variableName - Caught variable's name, without the dollar sign.
      *
-     * @return int - 1 for a read, -1 for direct rebinding, unset, or isset of the variable, and 0 when child nodes decide.
+     * @return int - 1 for a read, -1 for direct rebinding or unset of the variable, and 0 when child nodes decide.
      */
     private function useInBindingForm(Node $node, string $variableName): int
     {
@@ -305,8 +309,8 @@ final class SilentCatchRule implements RuleInterface
             return $isCaughtName($node->var) ? -1 : 0;
         }
 
-        // A direct catch binding, unset, or isset of the caught name does not count as later handling.
-        if ($node instanceof Stmt\Catch_ || $node instanceof Stmt\Unset_ || $node instanceof Expr\Isset_) {
+        // A direct catch binding or unset of the caught name does not count as later handling.
+        if ($node instanceof Stmt\Catch_ || $node instanceof Stmt\Unset_) {
             $targets = $node instanceof Stmt\Catch_ ? [$node->var] : $node->vars;
 
             return array_filter($targets, $isCaughtName) !== [] ? -1 : 0;

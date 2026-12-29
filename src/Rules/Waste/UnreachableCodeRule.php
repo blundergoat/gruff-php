@@ -18,12 +18,15 @@ use GruffPhp\Rules\Shared\StmtChildVisitor;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 
 /**
  * Reports the first positioned, non-Nop statement after a direct `return`, `throw`, or `exit`/`die` in each scanned block.
  *
  * Methods, named functions, and closures are inspected; supported child control-flow blocks are scanned independently.
  * Each block stops when it adds a finding; termination is not propagated between blocks.
+ * A `goto` label starts reachable code again.
+ * A `yield` that never runs is left alone, because `return; yield;` is how PHP code writes an empty generator.
  */
 final readonly class UnreachableCodeRule implements RuleInterface
 {
@@ -91,8 +94,13 @@ final readonly class UnreachableCodeRule implements RuleInterface
 
 
         foreach ($stmts as $stmt) {
+            // A label is there for a `goto` to reach, whatever comes before it.
+            if ($stmt instanceof Stmt\Label) {
+                $terminated = false;
+            }
+
             // A positioned statement after a terminator is unreachable; a Nop holds only a trailing comment or a lone semicolon.
-            if ($terminated && !$stmt instanceof Stmt\Nop && $stmt->getStartLine() > 0) {
+            if ($terminated && !$stmt instanceof Stmt\Nop && $stmt->getStartLine() > 0 && !$this->makesGenerator($stmt)) {
                 $findings[] = new Finding(
                     ruleId:      $definition->id,
                     message:     'Unreachable code after terminating statement.',
@@ -116,6 +124,20 @@ final readonly class UnreachableCodeRule implements RuleInterface
 
             $this->walkChildren($stmt, $analysisUnit, $findings);
         }
+    }
+
+    /**
+     * Reports whether a statement holds a `yield`, which makes the whole function a generator even if it never runs.
+     *
+     * @param Node\Stmt $stmt - Statement that control never reaches.
+     *
+     * @return bool - True when removing the statement could change what the function returns.
+     */
+    private function makesGenerator(Node\Stmt $stmt): bool
+    {
+        $isYield = static fn (Node $node): bool => $node instanceof Expr\Yield_ || $node instanceof Expr\YieldFrom;
+
+        return (new NodeFinder())->findFirst([$stmt], $isYield) instanceof Node;
     }
 
     /**

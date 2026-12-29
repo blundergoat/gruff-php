@@ -5,14 +5,33 @@ Every break below is the one this port's own `CHANGELOG.md` records; nothing her
 
 ## Refresh your config after upgrading
 
-After upgrading `gruff-php` with Composer, save a copy of `.gruff-php.yaml` and run `vendor/bin/gruff-php init --force` from the project root. The command keeps ignored paths and resets rule settings to the shipped defaults. Review the config diff and reapply any rule overrides you still need before committing it.
+Save a copy of `.gruff-php.yaml` before running `vendor/bin/gruff-php init --force`. Review the diff and the list of removed settings. The command keeps your ignored paths and settings that differ from the installed defaults. It removes matching values, including any you pinned deliberately. Add those pins back if you want to keep them across future upgrades.
 
-## What is stable within a minor line, such as `0.8.x`
+When the file uses `extends`, `init --force` keeps the local settings. A value that matches a built-in default can still override the parent file.
+
+A 0.6.0 starter can still disable `security.debug-mode-enabled`, `security.disabled-ssl-verification` and `security.header-injection`. Remove their `enabled: false` settings to use the current defaults. Keep any disable you still need.
+
+Older starters can still pin a previous default. To adopt a changed default, delete the old override and run `vendor/bin/gruff-php analyse .` to review the effect. If the rule has no other settings, delete its whole entry.
+
+For legacy YAML, run `vendor/bin/gruff-php migrate-config --config .gruff-php.yaml --output gruff-php.migrated.yaml` first. Review the new file before replacing the original. To roll back, restore the original file and the version of Gruff that read it.
+
+## What is stable within a minor line, such as `0.9.x`
 
 - Rule identifiers. A released `ruleId` keeps its meaning; it is not renamed or repurposed inside a line.
 - The configuration file's name and its documented keys.
 - Exit codes for the documented severity gate.
 - The analysis envelope's schema version, which changes only on a minor line.
+
+## What changes in `0.9.0`
+
+- **BREAKING: a missing PHPDoc comment is a warning.** `docs.missing-phpdoc` was an error. Undocumented methods and functions no longer fail `--fail-on error`, `failOn.analyse: error` or `failureConditions.severityThresholds.error`. A default `analyse` run still fails on them, and baselines still match.
+  - To keep them blocking, use `--fail-on warning` or set `failOn.analyse: warning`. This stops on every warning. You can't raise only this rule, because gruff-php rejects `severity` for a rule without a threshold.
+  - `--fail-on-new` on `analyse` and `report` stops only on new errors, so it no longer stops on these. To stop `analyse` on new warnings too, drop the flag, keep `--baseline` or `--diff-base`, and set `warning: 0` beside `error: 0` under `failureConditions.newFindings.severityThresholds`. `report` ignores that setting. `hook --fail-on-new` still stops on every new finding.
+- **`summary` uses your project baseline.** Its totals and grade can change. It exits with code `2` if the baseline has an old format or comes from another tool. Pass `--no-baseline` for the previous view.
+- **A narrower scan can't replace a baseline.** `analyse --generate-baseline` exits with code `2` if it would drop reviews that it did not check. Repeat the original scan, or pass `--force` to drop them.
+- **Unchanged code can get new findings.** A gate that used to pass can now fail. `complexity.cognitive` and `complexity.nesting-depth` now count closures that they used to miss, and `waste.unused-import` reports an import when the file only uses the full name. Review the new findings. If you use a baseline, save it again.
+
+Upgrade with `composer require --dev blundergoat/gruff-php:^0.9`.
 
 ## What changes in `0.8.0`
 
@@ -22,7 +41,7 @@ Your config and `gruff.baseline.v3` baseline from `0.7.0` still load, and JSON s
 - **BREAKING: a changed-line run can't save a baseline.** `analyse --generate-baseline` exits with code `2` with `--diff`, `--since`, `--changed-ranges` or `--changed-only`, because it would drop every review outside the changed code. Save from a run without those options.
 - **A reversed patch exits with code `2`.** `--diff -` refuses the output of `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
 - **Two more kinds of patch exit with code `2`.** `--diff -` refuses a patch that names an added or deleted file without its content, as `git diff -D` does for deletions. It also refuses a patch made with `diff.mnemonicPrefix`. Pipe the patch without `-D`, and with `--src-prefix=a/ --dst-prefix=b/`.
-- **Another Gruff tool's baseline is kept.** `analyse --generate-baseline` exits with code `2` if `gruff-baseline.json` was written by another tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
+- **Another Gruff tool's baseline is kept.** `analyse --generate-baseline` exits with code `2` if the file you save to was written by another tool, such as gruff-ts. Choose another file name, or pass `--force` to replace it.
 - **Skipped symlinks are reported.** Scans skip a symlink to a file outside the project unless you name it, and add a `skipped-symlink` diagnostic. The scan still passes, but `hook --fail-on-diagnostics` exits with code `1`.
 - **A source file with a NUL byte fails a diff scan.** Diff scans now read files that Git marks as binary, and exit with code `2` for one that contains a NUL byte.
 - **`score.coverage` is gone from unscored JSON reports.** Read `score.evaluatedFiles` and `score.scoredPillars` instead.
@@ -78,9 +97,8 @@ Upgrade with `composer require --dev blundergoat/gruff-php:^0.8`.
    (or `--dry-run` first). Migration moves legacy `minimumSeverity` command maps to `failOn`,
    drops `allowlists.secretPreviews`, removes verified retired rule IDs across `rules:` and
    `selection`, renames `docs.missing-public-phpdoc` to `docs.missing-phpdoc`, and leaves the
-   original file untouched. Review the migrated file and move it into place, or run
-   `gruff-php init --force` to regenerate registry defaults while preserving `paths.ignore` and
-   valid `failOn` settings.
+   original file untouched. Review the migrated file and move it into place. To remove redundant
+   settings on the current release, see [Refresh your config after upgrading](#refresh-your-config-after-upgrading).
 4. Carry a `0.5` (`gruff.baseline.v2`) baseline forward rather than regenerating it, so previously
    reviewed findings stay reviewed. A 0.5 config no longer loads, so either run this after the
    migrated config is in place, or point `--config` at it as shown:
@@ -110,10 +128,10 @@ Upgrade with `composer require --dev blundergoat/gruff-php:^0.8`.
 If the upgrade costs more than it is worth today, pin the line you came from and come back to it:
 
 ```bash
-composer require --dev blundergoat/gruff-php:0.7.*
+composer require --dev blundergoat/gruff-php:0.8.*
 ```
 
-Use `0.6.*` or `0.5.*` if you came from one of those. Keep the pre-upgrade config and baseline files. They stay
+Use `0.7.*`, `0.6.*` or `0.5.*` if you came from one of those. Keep the pre-upgrade config and baseline files. They stay
 readable by the line that produced them, and the migration command reads a `0.5` baseline whenever you return.
 
 ## Reporting an upgrade regression

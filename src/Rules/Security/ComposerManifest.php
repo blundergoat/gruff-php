@@ -36,6 +36,18 @@ final class ComposerManifest
     }
 
     /**
+     * Reads a Composer JSON file from disk.
+     *
+     * @param string $path - Absolute path of composer.json or installed.json.
+     *
+     * @return array<string, mixed> - Top-level object; empty when the file is missing, unreadable or malformed.
+     */
+    public static function read(string $path): array
+    {
+        return is_file($path) && is_readable($path) ? self::decode((string)file_get_contents($path)) ?? [] : [];
+    }
+
+    /**
      * Decodes manifest JSON into an associative array, tolerating malformed input.
      *
      * @param string $source - Raw manifest contents.

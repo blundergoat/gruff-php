@@ -107,7 +107,7 @@ final readonly class MissingParamTagRule implements RuleInterface
                     tier:        $definition->tier,
                     confidence:  $definition->confidence,
                     symbol:      $symbol,
-                    remediation: sprintf('Add an `@param SomeType $%s Description.` tag. This rule wants content, not boilerplate - the description should answer "what does the caller need to satisfy for this parameter."', $paramName),
+                    remediation: sprintf('Add an `@param` tag with the accepted type and `$%s`. Say what this input controls and when a limit or empty value changes the result.', $paramName),
                     metadata:    ['parameter' => $paramName],
                 );
             }

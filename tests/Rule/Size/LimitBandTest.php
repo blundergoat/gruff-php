@@ -21,7 +21,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * Checks lower- and upper-band findings for size and complexity rules under FAMILY-CONTRACT.md section 12.
  * Asserts each band's severity and remediation against the generated fixtures.
- * Additional cases cover constructor limits, advisory data carriers and source-text rule eligibility.
+ * Additional cases cover constructor limits, advisory data carriers, source-text rule eligibility and tables of values.
  */
 final class LimitBandTest extends TestCase
 {
@@ -200,6 +200,22 @@ final class LimitBandTest extends TestCase
     }
 
     /**
+     * Verify a PHP file that only returns a table of values is data, while a function in the table or code around it is not.
+     *
+     * @return void - Asserts silence for the plain table and one finding for each long file with code.
+     */
+    public function testATableOfValuesIsDataUntilItHoldsCode(): void
+    {
+        $rows = str_repeat("    'row',\n", 1_001);
+
+        self::assertSame([], $this->findings('size.file-length', "<?php\ndeclare(strict_types=1);\nnamespace App;\nuse App\\Key;\nreturn [\n    Key::NAME => 'Name',\n{$rows}];\n// End of table.\n"));
+        $this->onlyFinding('size.file-length', "<?php\nreturn [\n    static fn () => 1,\n{$rows}];\n");
+        $this->onlyFinding('size.file-length', "<?php\nfunction rows()\n{\n    return [\n{$rows}];\n}\n");
+        $this->onlyFinding('size.file-length', "<?php\necho 'Loading';\nreturn [\n{$rows}];\n");
+        $this->onlyFinding('size.file-length', "<?php\nreturn array_filter([\n{$rows}]);\n");
+    }
+
+    /**
      * Run one rule over generated source and return its single finding.
      *
      * @param string $ruleId - Rule to run.
@@ -210,6 +226,24 @@ final class LimitBandTest extends TestCase
      * @return Finding - The rule's only finding on the source.
      */
     private function onlyFinding(string $ruleId, string $source, ?array $thresholds = null, array $options = []): Finding
+    {
+        $findings = $this->findings($ruleId, $source, $thresholds, $options);
+        self::assertCount(1, $findings, $ruleId);
+
+        return $findings[0];
+    }
+
+    /**
+     * Run one rule over generated source.
+     *
+     * @param string $ruleId - Rule to run.
+     * @param string $source - PHP source to analyse.
+     * @param array<string, int|float>|null $thresholds - Warning and error tiers; null keeps the rule's defaults.
+     * @param array<string, int|float|bool|string> $options - Option overrides; empty keeps the rule's defaults.
+     *
+     * @return list<Finding> - Everything the rule reports on the source.
+     */
+    private function findings(string $ruleId, string $source, ?array $thresholds = null, array $options = []): array
     {
         $path = tempnam(sys_get_temp_dir(), 'gruff-band-');
         self::assertIsString($path);
@@ -230,11 +264,8 @@ final class LimitBandTest extends TestCase
             $thresholds === null ? $current->severityThreshold : null,
         ));
         $unit     = (new PhpFileParser())->parse(new SourceFile($path, 'band.php'));
-        $findings = $rule->analyse($unit, new RuleContext(__DIR__ . '/../../..', $config));
 
-        self::assertCount(1, $findings, $ruleId);
-
-        return $findings[0];
+        return $rule->analyse($unit, new RuleContext(__DIR__ . '/../../..', $config));
     }
 
     /**

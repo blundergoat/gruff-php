@@ -103,8 +103,8 @@ final readonly class ApiKeyPatternRule implements SourceTextRuleInterface
                     continue;
                 }
 
-                // Skip vendor samples and placeholder words so README-style dummy keys stay quiet.
-                if (SecretScannerHelper::isLikelyDummyValue($candidateSecret)) {
+                // Skip vendor samples, placeholder words and masked keys so README-style dummy keys stay quiet.
+                if (SecretScannerHelper::isLikelyDummyValue($candidateSecret) || self::isMaskedKey($candidateSecret)) {
                     continue;
                 }
 
@@ -123,6 +123,24 @@ final readonly class ApiKeyPatternRule implements SourceTextRuleInterface
         }
 
         return $findings;
+    }
+
+    /**
+     * Reports whether a key-shaped match is a masked value: a provider's prefix followed by nothing but X or `*` (FAMILY-CONTRACT.md section 5).
+     *
+     * Only the whole secret part counts, because a real key may contain a run of X and hiding it would hide a live credential.
+     *
+     * @param string $candidateSecret - The matched key-shaped literal.
+     *
+     * @return bool - True when no character of the secret part can be read.
+     */
+    private static function isMaskedKey(string $candidateSecret): bool
+    {
+        // A version such as `api03` belongs to an Anthropic prefix, and the ids in a Slack token or webhook are no secret.
+        $prefix = 'sk_live_|gh[porsu]_|github_pat_|sk-proj-|sk-ant-(?:(?:api|admin|oat)\d\d-)?|xox[baprs]-(?:\d+-)*|npm_|AIza|glpat-|https://hooks\.slack\.com/services/\w+/\w+/|\?\S*\bsig=';
+
+        // Separators may split the X into groups, as in `xoxb-XXXX-XXXX`.
+        return preg_match("~^(?:{$prefix})[Xx*_-]+$~", $candidateSecret) === 1;
     }
 
     /**

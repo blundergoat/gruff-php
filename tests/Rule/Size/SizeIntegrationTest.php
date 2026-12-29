@@ -7,6 +7,7 @@ namespace GruffPhp\Tests\Rule\Size;
 use GruffPhp\Engine\Config\AnalysisConfig;
 use GruffPhp\Engine\Config\RuleSettings;
 use GruffPhp\Engine\Parser\PhpFileParser;
+use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\RuleRegistry;
 use GruffPhp\Rules\Size\ClassLengthRule;
@@ -39,8 +40,9 @@ final class SizeIntegrationTest extends TestCase
         $registry = RuleRegistry::defaults();
         $config   = AnalysisConfig::fromRegistry($registry);
 
+        // The file is an error beside the class's warning; with one severity only the class would report.
         $config = $config
-            ->withRuleSettings(FileLengthRule::ID, new RuleSettings(true, ['warning' => 10, 'error' => 800]))
+            ->withRuleSettings(FileLengthRule::ID, new RuleSettings(true, ['warning' => 10, 'error' => 20]))
             ->withRuleSettings(MethodLengthRule::ID, new RuleSettings(true, ['warning' => 5, 'error' => 60]))
             ->withRuleSettings(ClassLengthRule::ID, new RuleSettings(true, ['warning' => 10, 'error' => 500]))
             ->withRuleSettings(ParameterCountRule::ID, new RuleSettings(true, ['warning' => 5, 'error' => 8]))
@@ -64,6 +66,28 @@ final class SizeIntegrationTest extends TestCase
         $fingerprints = array_map(static fn ($finding): string => $finding->fingerprint(), $findings);
 
         self::assertCount(count($fingerprints), array_unique($fingerprints), 'Size fixture should not produce duplicate fingerprints.');
+    }
+
+    /**
+     * Verify a file that is too long only because of its one class is reported once, on the class.
+     *
+     * @return void - Asserts the class-length finding without a file-length finding of the same severity.
+     */
+    public function testOnlyClassOfALongFileReportsOnce(): void
+    {
+        $path     = __DIR__ . '/../../Fixtures/Size/cumulative-violations.php';
+        $unit     = (new PhpFileParser())->parse(new SourceFile($path, 'tests/Fixtures/Size/cumulative-violations.php'));
+        $registry = RuleRegistry::defaults();
+        $config   = AnalysisConfig::fromRegistry($registry)
+            ->withRuleSettings(FileLengthRule::ID, new RuleSettings(true, ['warning' => 10, 'error' => 800]))
+            ->withRuleSettings(ClassLengthRule::ID, new RuleSettings(true, ['warning' => 10, 'error' => 500]));
+
+        $ruleIds = array_map(
+            static fn (Finding $finding): string => $finding->ruleId,
+            $registry->analyse([$unit], new RuleContext(__DIR__ . '/../../..', $config)),
+        );
+
+        self::assertSame([ClassLengthRule::ID], array_values(array_intersect($ruleIds, [ClassLengthRule::ID, FileLengthRule::ID])));
     }
 
     /**

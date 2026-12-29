@@ -239,6 +239,22 @@ final class RuleRegistryTest extends TestCase
     }
 
     /**
+     * Verify that no bundled rule needs all files of a project at once.
+     * The summary command gives the rules one file at a time, so it would skip such a rule without a message.
+     *
+     * @return void - Asserts that a bundled project rule, if there is one, collects what it needs file by file.
+     */
+    public function testBundledRulesCanRunOnOneFileAtATime(): void
+    {
+        $needsAllFiles = array_filter(
+            RuleRegistry::defaults()->all(),
+            static fn(RuleInterface|ProjectRuleInterface $rule): bool => $rule instanceof ProjectRuleInterface && !$rule instanceof ProjectRuleAccumulator,
+        );
+
+        self::assertSame([], $needsAllFiles);
+    }
+
+    /**
      * Verify that duplicate rule IDs are rejected.
      *
      * @return void - Expects InvalidArgumentException with the duplicate rule ID in its message.
@@ -301,7 +317,7 @@ final class RuleRegistryTest extends TestCase
     /**
      * Verify default rule definitions keep stable reporting and config metadata.
      *
-     * @return void - Asserts 84 definitions and the expected hash of their sorted metadata.
+     * @return void - Asserts 79 definitions and the expected hash of their sorted metadata.
      */
     public function testDefaultRuleDefinitionsStayStable(): void
     {
@@ -334,7 +350,7 @@ final class RuleRegistryTest extends TestCase
 
         // 0.7.0 deletes security.process-command-construction, security.reflected-xss and security.timing-safe-comparison (84 -> 81),
         // then security.dangerous-function-call, security.sql-concatenation and security.unsafe-unserialize (81 -> 78).
-        self::assertCount(78, $definitions);
+        self::assertCount(79, $definitions);
 
 
 
@@ -347,8 +363,9 @@ final class RuleRegistryTest extends TestCase
 
 
 
+        // After 0.8.0 docs.missing-phpdoc reports a warning instead of an error (ADR-032).
         self::assertSame(
-            '84960d111ef042323fe19f363c6e3671e881599485f8a04cf3881f2f4a8db576',
+            'cecfc743aab05e7f197fdb7844486deb9d9387012a27886b5e67f240522bcb8e',
             hash('sha256', $json),
         );
     }

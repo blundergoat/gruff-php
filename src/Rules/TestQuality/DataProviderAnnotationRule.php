@@ -10,6 +10,7 @@ use GruffPhp\Results\Finding\Pillar;
 use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Project\ComposerRequirements;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
@@ -26,6 +27,20 @@ final readonly class DataProviderAnnotationRule implements RuleInterface
      * Stable rule identifier for data provider annotation findings.
      */
     public const ID = 'test-quality.data-provider-annotation';
+
+    /**
+     * PHPUnit version that introduced the attribute form.
+     */
+    private const REQUIRED_PHPUNIT = 10.0;
+
+    /**
+     * Takes the reader for the project's oldest supported PHPUnit version.
+     *
+     * @param ComposerRequirements $composerRequirements - Reads composer.json once per project root.
+     */
+    public function __construct(private ComposerRequirements $composerRequirements = new ComposerRequirements())
+    {
+    }
 
     /**
      * Describes the data-provider-annotation rule for the registry and reports.
@@ -46,15 +61,22 @@ final readonly class DataProviderAnnotationRule implements RuleInterface
     }
 
     /**
-     * Reports class-method test scopes whose doc comments contain the @dataProvider marker so supported projects can consider PHPUnit attributes.
+     * Reports class-method test scopes whose doc comments contain the @dataProvider marker and that have no provider attribute yet.
+     * Skips projects whose composer.json still allows a PHPUnit version without attributes.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
-     * @param RuleContext  $ruleContext - Unused; the rule interface requires it, and this rule reads no options or project root.
+     * @param RuleContext  $ruleContext - Supplies the project root that holds composer.json.
      *
      * @return list<Finding> - Findings for class-method doc comments containing the @dataProvider marker.
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
+        $oldestPhpUnit = $this->composerRequirements->lowestVersion($ruleContext->projectRoot, 'phpunit/phpunit') ?? self::REQUIRED_PHPUNIT;
+        // PHPUnit 9 reads only the annotation, so these projects cannot switch yet.
+        if ($oldestPhpUnit < self::REQUIRED_PHPUNIT) {
+            return [];
+        }
+
         $findings = [];
 
 
@@ -66,7 +88,11 @@ final readonly class DataProviderAnnotationRule implements RuleInterface
 
             $comment = $scope->node->getDocComment()?->getText() ?? '';
 
-            if (!str_contains($comment, '@dataProvider')) {
+            // A test that supports old and new PHPUnit versions carries both forms, so it already follows the advice.
+            $hasAttribute = TestQualityNodeHelper::hasAttribute($scope->node, 'DataProvider')
+                || TestQualityNodeHelper::hasAttribute($scope->node, 'DataProviderExternal');
+
+            if ($hasAttribute || !str_contains($comment, '@dataProvider')) {
                 continue;
             }
 

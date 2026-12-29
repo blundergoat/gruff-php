@@ -101,7 +101,7 @@ final class DashboardPageRendererTest extends TestCase
         self::assertSame(2, $payload['exitCode']);
         self::assertSame(self::SCAN_DURATION_MS, $payload['durationMs']);
         self::assertSame('/tmp/<project>&"quoted"', $payload['projectRoot']);
-        self::assertSame('php bin/gruff-php analyse src/File.php --name ' . escapeshellarg('value with spaces') . ' ' . escapeshellarg("quote'arg"), $payload['command']);
+        self::assertSame('gruff-php analyse src/File.php --name ' . escapeshellarg('value with spaces') . ' ' . escapeshellarg("quote'arg"), $payload['command']);
     }
 
     /**
@@ -121,7 +121,7 @@ final class DashboardPageRendererTest extends TestCase
 
         self::assertStringStartsWith('<script id="gruff-dashboard-meta" type="application/json">', $html);
         self::assertStringEndsWith('<main>scan</main>', $html);
-        self::assertSame('php bin/gruff-php', $this->metadataPayload($html)['command']);
+        self::assertSame('gruff-php', $this->metadataPayload($html)['command']);
     }
 
     /**

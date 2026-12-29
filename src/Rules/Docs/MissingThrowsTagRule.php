@@ -209,9 +209,12 @@ final readonly class MissingThrowsTagRule implements RuleInterface
                     return true;
                 }
             }
+
+            return false;
         }
 
-        return false;
+        // `catch (\Exception)` takes every project exception. Only a class from PHP's Error family passes it by.
+        return isset($caught['exception']) && !str_ends_with($type, 'error');
     }
 
     /**

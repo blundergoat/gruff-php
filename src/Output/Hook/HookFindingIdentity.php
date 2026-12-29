@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace GruffPhp\Output\Hook;
 
+use GruffPhp\Engine\Parser\PhpFileParser;
+use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Results\Finding\RemediationAction;
+use GruffPhp\Rules\Size\LimitBand;
+use GruffPhp\Rules\Size\MethodLengthRule;
+use GruffPhp\Support\PathHelper;
 use JsonException;
 
 /**
@@ -116,6 +121,38 @@ final readonly class HookFindingIdentity
         }
 
         return $identities;
+    }
+
+    /**
+     * Names each oversized method by its position among the methods in the file that share its symbol, and by how many there are.
+     * Two versions pair up only when both numbers agree, so adding or deleting a namesake never looks like growth.
+     *
+     * @param string        $projectRoot - Folder holding the scanned version of the files.
+     * @param list<Finding> $findings - Findings from that scan; only method lengths are named.
+     *
+     * @return array<int, array{string, string}> - By object ID, the method's name with its count, and that plus its position and size band.
+     *                                             A method in a file that cannot be parsed is left out.
+     */
+    public static function sizePairs(string $projectRoot, array $findings): array
+    {
+        $rule      = new MethodLengthRule();
+        $positions = [];
+        $pairs     = [];
+        foreach ($findings as $finding) {
+            if ($finding->ruleId !== MethodLengthRule::ID) {
+                continue;
+            }
+            $path = PathHelper::isAbsolute($finding->filePath) ? $finding->filePath : $projectRoot . '/' . $finding->filePath;
+            $positions[$path] ??= $rule->namesakePositions((new PhpFileParser())->parse(new SourceFile($path, $finding->filePath)));
+            [$position, $total] = $positions[$path][$finding->symbol][$finding->line] ?? [0, 0];
+            if ($total > 0) {
+                $group = sprintf('%s %s %d', $finding->filePath, $finding->symbol, $total);
+                $band  = ($finding->metadata[LimitBand::KEY] ?? null) === LimitBand::UPPER ? LimitBand::UPPER : LimitBand::LOWER;
+                $pairs[spl_object_id($finding)] = [$group, sprintf('%s %d %s', $group, $position, $band)];
+            }
+        }
+
+        return $pairs;
     }
 
     /**

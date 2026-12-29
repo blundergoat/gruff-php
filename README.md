@@ -22,11 +22,11 @@ Run it as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verific
 
 | Field | Value |
 | --- | --- |
-| Current source | `0.8.0` |
+| Current source | `0.9.0` |
 | Runtime | PHP `^8.3` |
 | Package | `blundergoat/gruff-php` |
 | Binary | `bin/gruff-php` from checkout; `vendor/bin/gruff-php` after install |
-| Rule catalogue | 78 rules across 10 pillars |
+| Rule catalogue | 79 rules across 10 pillars |
 | Primary config | `.gruff-php.yaml`; legacy `.gruff.yaml` is accepted when the primary file is absent |
 | Analysis schema | `gruff.analysis.v3` |
 | Baseline schema | `gruff.baseline.v3` |
@@ -73,11 +73,17 @@ vendor/bin/gruff-php analyse --fail-on none
 # Gate on warning and error findings.
 vendor/bin/gruff-php analyse --fail-on warning
 
+# Check your unstaged edits. If git fails, the command fails too, instead of passing on an empty patch.
+(set -o pipefail; git diff | vendor/bin/gruff-php analyse --diff - --fail-on warning)
+
+# Check a coding agent's edits. Low-confidence findings are reported but do not fail the check.
+vendor/bin/gruff-php hook --diff working-tree --fail-on warning --min-confidence medium .
+
 # Emit SARIF for code scanning.
 vendor/bin/gruff-php analyse --format sarif --fail-on none > gruff-php.sarif
 
 # Generate a fresh-start baseline.
-vendor/bin/gruff-php analyse --generate-baseline --fail-on none
+vendor/bin/gruff-php analyse --generate-baseline
 
 # Start the local dashboard.
 vendor/bin/gruff-php dashboard
@@ -92,7 +98,7 @@ vendor/bin/gruff-php dashboard
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
 | `hook [paths...]` | Run gruff-php using the cross-analyzer agent-hook contract; emits `gruff.hook.v2` JSON. |
 | `dashboard` | Serve the local browser dashboard. |
-| `init` | Write a default `.gruff-php.yaml` populated with registry defaults. |
+| `init` | Write a compact [`.gruff-php.yaml`](https://github.com/blundergoat/gruff-php/blob/main/docs/configuration.md) that inherits rule defaults. |
 | `migrate-config` | Rewrite a 0.5 config for the current schema, writing the result to a different file. |
 | `check-ignore <paths...>` | Report whether gruff would ignore each path, with the matching source and pattern. |
 | `list-rules [rule-id]` | Print rule metadata as a table or JSON, or show one rule's detail view. |
@@ -115,6 +121,8 @@ In the JSON analysis report, `paths.extensions.php.paths.scanned` lists the proj
 | `sarif` | SARIF 2.1.0 for code scanning. |
 
 `report --format <fmt>` accepts `html` and `json`.
+
+Both `analyse` and `summary` use the project’s `gruff-baseline.json`. To see reviewed findings, run `gruff-php summary --no-baseline .`. To use another file, run `gruff-php summary --baseline reviews.json .`.
 
 ## Exit Codes
 
@@ -162,7 +170,7 @@ A security-only gate can skip the adoption baseline:
 vendor/bin/gruff-php analyse --profile security --no-baseline --fail-on warning
 ```
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. If a filtered save would discard unchecked reviews, it exits `2` and preserves the baseline. Use a separate filename for the filtered scan, or pass `--force` to discard those reviews.
 
 ## Configuration
 
@@ -204,7 +212,7 @@ Use `vendor/bin/gruff-php list-rules --format json` to inspect supported thresho
 
 ## Rules And Pillars
 
-The built-in catalogue contains 78 registry rules:
+The built-in catalogue contains 79 registry rules:
 
 | Pillar | Rules |
 | --- | ---: |
@@ -217,7 +225,7 @@ The built-in catalogue contains 78 registry rules:
 | `modernisation` | 2 |
 | `security` | 13 |
 | `sensitive-data` | 7 |
-| `test-quality` | 18 |
+| `test-quality` | 19 |
 
 Some `dead-code` rules keep a `waste.*` prefix for historical continuity. When you filter by pillar rather than rule name, read the `pillar` field from `list-rules --format json`.
 
@@ -229,14 +237,19 @@ Baselines suppress reviewed findings by counted identity, so a team can freeze k
 - **Except unnamed declarations:** A finding inside an unnamed closure or arrow function, or on an anonymous class itself, carries that declaration's line in its symbol (such as `closure@31`), so lines added above it make the finding look new.
 - **No baselining secrets:** Sensitive-data findings are never baseline-eligible. Generated baselines count them under `sensitive.counts` with no rows, so secrets stay visible until fixed or recorded with a reason under `sensitiveExclusions`.
 - **Legacy baselines fail closed (exit `2`):** Carry a `gruff.baseline.v2` file forward once with `analyse --migrate-baseline <old> --generate-baseline <new>`, after migrating any 0.5 config or pointing `--config` at the migrated file (the original stays untouched). A `gruff.baseline.v1` file cannot be migrated (`--migrate-baseline` refuses it); regenerate it from a reviewed scan with `analyse --generate-baseline <new path>`, or in place with `--force` at the default `gruff-baseline.json`.
-- **Save from a full run:** `--generate-baseline` records only what the run checked. It exits with code `2` with `--diff`, `--since`, `--changed-ranges` or `--changed-only`, and does not replace another Gruff tool's `gruff-baseline.json` without `--force`.
 - **Known blind spot:** Because rows match by `count`, fixing one instance while adding another under the same identity stays within budget and looks unchanged.
 
 ```bash
-vendor/bin/gruff-php analyse --generate-baseline --fail-on none
+vendor/bin/gruff-php analyse --generate-baseline
 vendor/bin/gruff-php analyse --baseline=gruff-baseline.json --fail-on warning
 vendor/bin/gruff-php analyse --no-baseline --fail-on none
 ```
+
+Run `analyse . --generate-baseline` to save `gruff-baseline.json` at the project root. The next scan loads it automatically. In a folder shared with another Gruff tool, use a separate filename for each tool. For example, save with `--generate-baseline gruff-php-baseline.json` and load with `--baseline gruff-php-baseline.json`. Both paths start in the directory where you run the command.
+
+The receipt counts accepted occurrences. Sensitive findings and findings whose symbol contains `#` stay visible and count towards the exit status. Only these unsaved findings can trip `--fail-on` during a successful save.
+
+A narrower scan that would drop unchecked reviews exits `2` and leaves the file unchanged. Rerun the original scan or use `--force` if you intend to discard those reviews. Changed-line scans cannot save a baseline, even with `--force`.
 
 Changed-code scans narrow findings to edited regions and report how many findings were filtered out:
 

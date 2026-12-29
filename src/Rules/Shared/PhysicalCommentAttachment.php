@@ -120,6 +120,22 @@ final class PhysicalCommentAttachment
     }
 
     /**
+     * Return the comment that follows a declaration on the same line, as in `const TTL = 60; // Seconds until refresh.`
+     *
+     * @param Node   $owner - Declaration whose last line is read.
+     * @param string $source - Complete file source.
+     *
+     * @return string|null - Comment text with its delimiters; null when nothing or anything else follows on that line.
+     */
+    public static function trailingComment(Node $owner, string $source): ?string
+    {
+        $end       = $owner->getEndFilePos() + 1;
+        $following = $end > 0 ? trim(substr($source, $end, strcspn($source, "\r\n", $end))) : '';
+
+        return self::isCommentOnlyLine($following) ? $following : null;
+    }
+
+    /**
      * Report whether no blank line separates two declarations; comments between them are allowed.
      *
      * @param Node   $previous - Earlier declaration.

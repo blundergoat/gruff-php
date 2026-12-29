@@ -33,14 +33,25 @@ final class TestQualityNodeHelper
      */
     public static function looksLikePhpUnitTestFile(AnalysisUnit $analysisUnit): bool
     {
-        $displayPath = '/' . str_replace('\\', '/', $analysisUnit->file->displayPath);
+        return self::isPhpUnitTestPath($analysisUnit->file->displayPath);
+    }
+
+    /**
+     * Identify the PHPUnit paths that cause project configuration to be inspected.
+     *
+     * @param string $path - Project-relative PHP source path.
+     * @return bool - Whether the directory or basename identifies a test.
+     */
+    public static function isPhpUnitTestPath(string $path): bool
+    {
+        $displayPath = '/' . str_replace('\\', '/', $path);
 
         if (str_contains($displayPath, '/tests/') || str_contains($displayPath, '/Tests/')) {
 
             return true;
         }
 
-        $basename = basename($analysisUnit->file->displayPath);
+        $basename = basename($displayPath);
 
         return str_ends_with($basename, 'Test.php') || str_ends_with($basename, 'TestCase.php');
     }
@@ -132,6 +143,11 @@ final class TestQualityNodeHelper
      */
     public static function isTestMethod(Stmt\ClassMethod $classMethod): bool
     {
+        if (!$classMethod->isPublic()) {
+            // PHPUnit runs only public methods, so a private `tester()` is a helper whatever its name.
+            return false;
+        }
+
         if (self::hasAttribute($classMethod, 'Test')) {
             // A Test-named attribute is sufficient for this heuristic regardless of the method or parent name.
             return true;
@@ -240,6 +256,8 @@ final class TestQualityNodeHelper
             'expect',
             'expectexception',
             'expectexceptionmessage',
+            'expectexceptionmessageis',
+            'expectexceptionmessageisorcontains',
             'expectexceptionmessagematches',
             'expectexceptioncode',
             'expectexceptionobject',

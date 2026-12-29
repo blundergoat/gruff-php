@@ -22,6 +22,7 @@ use PhpParser\Node\Stmt\Function_;
  * Flags empty bodies on named functions and non-abstract methods, which can indicate unfinished stubs.
  *
  * A promoted parameter supplies property-assignment work even when a constructor body is empty.
+ * An empty private constructor or `__clone()` does its work by being private: it stops outside code from making instances.
  * Closures are outside this rule's scan.
  */
 final readonly class EmptyMethodRule implements RuleInterface
@@ -50,7 +51,7 @@ final readonly class EmptyMethodRule implements RuleInterface
     }
 
     /**
-     * Reports empty named functions and non-abstract methods, excluding constructors recognized by the promotion check.
+     * Reports empty named functions and non-abstract methods, excluding promoted constructors and private guards.
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit to inspect.
      * @param RuleContext  $ruleContext - Unused; the rule interface requires it, and this rule reads no options or project root.
@@ -82,6 +83,11 @@ final readonly class EmptyMethodRule implements RuleInterface
                 continue;
             }
 
+            // Removing a private constructor or clone method would let any caller create or copy the object.
+            if ($node instanceof ClassMethod && $node->isPrivate() && in_array($node->name->toLowerString(), ['__construct', '__clone'], true)) {
+                continue;
+            }
+
             $symbol = FunctionComplexity::resolveSymbol($node);
 
             $findings[] = new Finding(
@@ -95,7 +101,7 @@ final readonly class EmptyMethodRule implements RuleInterface
                 confidence:  $definition->confidence,
                 endLine:     $node->getEndLine() > 0 ? $node->getEndLine() : null,
                 symbol:      $symbol,
-                remediation: 'Implement the method or remove it if unneeded.',
+                remediation: 'Implement the method or remove it if unneeded. If it must exist and do nothing, say why in a comment in its body.',
             );
         }
 

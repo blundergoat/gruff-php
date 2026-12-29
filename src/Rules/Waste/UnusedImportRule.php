@@ -14,7 +14,11 @@ use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
+use PhpParser\Node\Expr\ConstFetch;
+use PhpParser\Node\Expr\FuncCall;
+use PhpParser\Node\Name;
 use PhpParser\Node\Stmt\Use_;
+use PhpParser\Node\UseItem;
 use PhpParser\NodeFinder;
 
 /**
@@ -23,7 +27,7 @@ use PhpParser\NodeFinder;
  *
  * Runs per file: it blanks out the import lines, then searches the rest of the source for each alias as a
  * whole token. An alias with no match is reported at warning, since an unreferenced import is almost
- * always dead code.
+ * always dead code. A name written out in full, such as `\Shop\Order`, does not go through the import `Order`.
  */
 final readonly class UnusedImportRule implements RuleInterface
 {
@@ -71,6 +75,7 @@ final readonly class UnusedImportRule implements RuleInterface
         /** @var list<Use_> $useStatements - NodeFinder-compatible Use_ nodes returned by the shared index for source-line removal. */
         $useStatements     = $uses;
         $sourceWithoutUses = $this->removeUseStatements($analysisUnit->source, $useStatements);
+        $referencedNames   = null;
         $findings          = [];
 
 
@@ -79,7 +84,13 @@ final readonly class UnusedImportRule implements RuleInterface
                 $alias = $useUse->getAlias()->toString();
 
                 // Require a whole-word alias so longer identifiers do not count, after removing declarations that would otherwise match themselves.
-                if (preg_match('/\b' . preg_quote($alias, '/') . '\b/', $sourceWithoutUses) === 1) {
+                // A word after a backslash is the end of a full name such as `\Shop\Order`, which no import changes.
+                if (preg_match('/(?<!\\\\)\b' . preg_quote($alias, '/') . '\b/', $sourceWithoutUses) === 1) {
+                    continue;
+                }
+
+                $referencedNames ??= $this->referencedNames($analysisUnit);
+                if (isset($referencedNames[strtolower($alias)])) {
                     continue;
                 }
 
@@ -101,6 +112,30 @@ final readonly class UnusedImportRule implements RuleInterface
         }
 
         return $findings;
+    }
+
+    /**
+     * Collects how classes and namespaces are named in the code, to find imports that are used in another letter case.
+     * PHP ignores case there, so removing `use Tests\TestCase` breaks a class that says `extends Testcase`.
+     * A call such as `str($title)` names a function, so it does not use the class import `Str`.
+     *
+     * @param AnalysisUnit $analysisUnit - File whose code is searched; comments are left out.
+     *
+     * @return array<string, true> - First part of each reference in lowercase, such as `carbon` for `Carbon\CarbonImmutable`.
+     */
+    private function referencedNames(AnalysisUnit $analysisUnit): array
+    {
+        $referencedNames = [];
+
+        foreach (NodeIndex::nodesOf($analysisUnit, Name::class) as $name) {
+            $user       = $name->getAttribute('parent');
+            $namesClass = $name->isQualified() || (!$user instanceof FuncCall && !$user instanceof ConstFetch);
+            if ($namesClass && !$name->isFullyQualified() && !$user instanceof UseItem) {
+                $referencedNames[strtolower($name->getFirst())] = true;
+            }
+        }
+
+        return $referencedNames;
     }
 
     /**

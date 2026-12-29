@@ -121,6 +121,23 @@ final readonly class AnalysisReport
     }
 
     /**
+     * Group ignored paths by the same reason codes used in the machine report.
+     *
+     * @return array<string, int> - Number of skipped paths per reason.
+     */
+    public function skipCounts(): array
+    {
+        $counts = [];
+        foreach ($this->machineContext['ignoredPathDetails'] as $detail) {
+            $reason          = self::skipReason($detail);
+            $counts[$reason] = ($counts[$reason] ?? 0) + 1;
+        }
+        ksort($counts);
+
+        return $counts;
+    }
+
+    /**
      * Returns findings hidden by inline comments or duplicate claims for suppressed SARIF results.
      *
      * @return list<array{finding: Finding, justification: string}> - Findings with audit reasons; empty when none were suppressed.

@@ -20,6 +20,7 @@ use PhpParser\Token;
  *
  * Signals include assignments, method calls, and selected keywords; recognized prose and placeholder lines contribute none.
  * Docblocks and comments matching the token-based heuristic for restating the next assignment are skipped.
+ * So is an example in a block with a star on every line, when an empty line sets it apart from the sentence above it.
  */
 final readonly class CommentedOutCodeRule implements RuleInterface
 {
@@ -80,17 +81,19 @@ final readonly class CommentedOutCodeRule implements RuleInterface
     }
 
     /**
-     * Reports plain comments that meet the code-signal threshold and are not recognized as restatements.
+     * Reports plain comments that meet the code-signal threshold and are not recognized as restatements, once per unbroken block.
      *
      * @param AnalysisUnit $analysisUnit - Parsed file the user asked to analyse.
      * @param RuleContext  $ruleContext - Unused; the rule interface requires it, and this rule reads no options or project root.
      *
-     * @return list<Finding> - One advisory per comment passing both heuristic checks; empty when none qualify.
+     * @return list<Finding> - One advisory per comment block with a comment passing both heuristic checks; empty when none qualify.
      */
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
-        $definition = $this->definition();
-        $findings   = [];
+        $definition      = $this->definition();
+        $findings        = [];
+        $previousEnd     = 0;
+        $isBlockReported = false;
 
 
         foreach ($analysisUnit->tokens as $token) {
@@ -102,16 +105,24 @@ final readonly class CommentedOutCodeRule implements RuleInterface
             $text = $token->text;
             $line = $token->line;
 
+            // Comments with no code between them form one disabled block, and one finding is enough to restore or remove it.
+            $isBlockReported = $isBlockReported && trim(substr($analysisUnit->source, $previousEnd, $token->pos - $previousEnd)) === '';
+            $previousEnd     = $token->pos + strlen($text);
+
             // A documentation-style opener remains exempt even when lexed as a plain comment.
-            if (str_starts_with(trim($text), '/**')) {
+            if ($isBlockReported || str_starts_with(trim($text), '/**')) {
                 continue;
             }
 
             $commentBody = $this->commentBody($text);
 
-            // Code-shaped text reports unless the token heuristic matches it to the following assignment.
-            if ($this->looksLikeDisabledCode($commentBody) && !$this->restatesAssignmentBelow($commentBody, $analysisUnit->source, $token->pos + strlen($text))) {
-                $findings[] = new Finding(
+            // Code-shaped text reports unless it is an example in an explanation or the token heuristic matches it to the following assignment.
+            if ($this->looksLikeDisabledCode($commentBody)
+                && !$this->explainsWithAnExample($text)
+                && !$this->restatesAssignmentBelow($commentBody, $analysisUnit->source, $previousEnd)
+            ) {
+                $isBlockReported = true;
+                $findings[]      = new Finding(
                     ruleId:      $definition->id,
                     message:     'Comment appears to contain commented-out code.',
                     filePath:    $analysisUnit->file->displayPath,
@@ -139,6 +150,31 @@ final readonly class CommentedOutCodeRule implements RuleInterface
     {
         // Docblocks lex as T_DOC_COMMENT, so matching only T_COMMENT leaves them out.
         return $token->id === T_COMMENT;
+    }
+
+    /**
+     * Recognizes a block comment laid out like a docblock that opens with a sentence and shows code in a paragraph of its own.
+     * People who switch code off do not write it like that, so the code is an example.
+     *
+     * @param string $text - Raw comment token text.
+     *
+     * @return bool - True when every line after the first starts with `*` and an empty line follows an opening paragraph that reads as prose.
+     */
+    private function explainsWithAnExample(string $text): bool
+    {
+        $lines = array_map(trim(...), explode("\n", $text));
+
+        // The first line opens the comment, so only the lines below it show how the block is laid out.
+        foreach (array_slice($lines, 1) as $line) {
+            if ($line !== '' && !str_starts_with($line, '*')) {
+                return false;
+            }
+        }
+
+        $content    = array_map(static fn (string $line): string => trim($line, '/* '), $lines);
+        $paragraphs = explode("\n\n", trim(implode("\n", $content)));
+
+        return count($paragraphs) > 1 && array_filter(explode("\n", $paragraphs[0]), $this->readsAsProseOrPlaceholder(...)) !== [];
     }
 
     /**

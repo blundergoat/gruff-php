@@ -51,7 +51,7 @@ final readonly class ClassFileMismatchRule implements RuleInterface
             confidence:      Confidence::Medium,
             falsePositiveShapes: [
                 [
-                    'shape'      => 'A legacy class name can join directory names and the file stem with `_`, and the rule compares that entire declared name with the stem.',
+                    'shape'      => 'A legacy class name can spell out its folders with `_` while the file name is in lower case, such as `Cache_Driver_Redis` in `cache/driver/redis.php`. The rule compares letter case.',
                     'mitigation' => 'Move the directory segments into a namespace, name the class after the file stem, and preserve the legacy name with `class_alias()` if callers still use it.',
                 ],
                 [
@@ -104,7 +104,8 @@ final readonly class ClassFileMismatchRule implements RuleInterface
         }
 
 
-        if ($fileStem === $typeName) {
+        // Names from before namespaces spell out their folder, as in `Cache_Driver_Redis` in `Redis.php`.
+        if ($fileStem === $typeName || str_ends_with($typeName, '_' . $fileStem)) {
             return [];
         }
 

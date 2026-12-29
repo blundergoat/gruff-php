@@ -21,8 +21,8 @@ use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
 
 /**
- * Flags a method that carries no docblock of its own, so the user documents its intent - the strictest
- * docs rule (error severity), since an undocumented method is the one a reviewer most has to reverse-engineer.
+ * Flags a method that carries no docblock of its own, so the user documents its intent. It reports a warning
+ * where most docs rules are advisory, since an undocumented method is the one a reviewer most has to reverse-engineer.
  *
  * Runs per file over every method declaration, reporting each one with no local PHPDoc block. High
  * confidence. Inherited or trait-provided documentation does not count; the rule wants a local block.
@@ -50,7 +50,7 @@ final readonly class MissingPhpdocRule implements RuleInterface
     /**
      * Describes the missing-method-PHPDoc rule for the registry and reports.
      *
-     * @return RuleDefinition - Rule metadata and defaults (error severity, high confidence).
+     * @return RuleDefinition - Rule metadata and defaults (warning severity, high confidence).
      */
     public function definition(): RuleDefinition
     {
@@ -60,7 +60,7 @@ final readonly class MissingPhpdocRule implements RuleInterface
             description:        'Flags a method declaration with no PHPDoc block; with `everyCallable`, also undocumented named functions.',
             pillar:             Pillar::Documentation,
             tier:               RuleTier::V01,
-            defaultSeverity:    Severity::Error,
+            defaultSeverity:    Severity::Warning,
             confidence:         Confidence::High,
             defaultOptions:     [DocumentedCallables::EVERY_CALLABLE => true],
             optionDescriptions: [DocumentedCallables::EVERY_CALLABLE => self::EVERY_CALLABLE_DESCRIPTION],
@@ -114,7 +114,14 @@ final readonly class MissingPhpdocRule implements RuleInterface
     {
         $symbol = FunctionComplexity::resolveSymbol($declaration);
         $kind   = $declaration instanceof ClassMethod ? 'method' : 'function';
-
+        $advice = sprintf('Open the PHPDoc with the purpose of this %s.', $kind);
+        if ($declaration->params !== []) {
+            $advice .= ' Explain what each @param controls.';
+        }
+        if (!$declaration instanceof ClassMethod || !in_array(strtolower($declaration->name->toString()), ['__construct', '__destruct'], true)) {
+            $advice .= ' Use @return to explain the result. For void, say what the call does. For never, say why control cannot return.';
+        }
+        $advice .= ' Use @throws for exceptions that escape and say when they occur.';
 
         return new Finding(
             ruleId:      $definition->id,
@@ -126,7 +133,7 @@ final readonly class MissingPhpdocRule implements RuleInterface
             tier:        $definition->tier,
             confidence:  $definition->confidence,
             symbol:      $symbol,
-            remediation: sprintf('Add a `/** Description. */` block above the %s that opens with a one-line intent summary. This rule wants content, not boilerplate - if your project policy is "no comments", that policy is about avoiding comments that restate code, not about removing documentation. The description should answer "what is this for and what must the caller satisfy", and the block should also describe anything the message lists.', $kind),
+            remediation: $advice,
         );
     }
 

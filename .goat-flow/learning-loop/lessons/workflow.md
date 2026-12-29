@@ -139,7 +139,7 @@ Better approach taken: extend `ConfigLoaderTestCase::writeTempConfig` with an au
 
 **What happened:** After the project ignore list was restored in `.gruff-php.yaml`, the underlying `gruff-php init` generator still emitted a config that could recreate the same loss. A generated artifact fix was not enough because `init --force` could overwrite the existing file again.
 
-**Evidence:** `src/Cli/Command/InitCommand.php` (search: `DEFAULT_IGNORED_PATHS`) now defines the default ignored paths for new config files; `src/Cli/Command/InitCommand.php` (search: `existingIgnoredPaths`) preserves an existing `paths.ignore` list during forced regeneration; `tests/Console/InitCliTest.php` (search: `testInitForcePreservesExistingPathIgnores`) locks the regression test.
+**Evidence:** `src/Cli/Command/InitCommand.php` (search: `function starter`) seeds `DEFAULT_IGNORED_PATHS` for new projects and keeps the existing `paths.ignore` list on refresh. `tests/Console/InitCliTest.php` (search: `testInitForcePreservesExistingPathIgnores`) exercises the CLI.
 
 **Root cause:** Stopping at the damaged generated file instead of tracing the behavior back to the code path that produced it. That left the same destructive behavior available through the CLI.
 

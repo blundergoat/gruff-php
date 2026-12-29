@@ -110,7 +110,7 @@ final readonly class MissingReturnTagRule implements RuleInterface
                 tier:        $definition->tier,
                 confidence:  $definition->confidence,
                 symbol:      $symbol,
-                remediation: 'Add an `@return SomeType` tag. Whether it needs a description is docs.return-comment\'s check, not this one.',
+                remediation: 'Add `@return` with the actual type and explain what callers receive. For void, describe what the call does. For never, explain why it cannot return.',
             );
         }
 

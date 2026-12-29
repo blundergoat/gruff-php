@@ -17,14 +17,22 @@ use GruffPhp\Rules\Shared\PhysicalCommentAttachment;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
+use GruffPhp\Rules\Security\SecurityNodeHelper;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
+use PhpParser\Node\Const_;
+use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\FuncCall;
+use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\FunctionLike;
+use PhpParser\Node\Identifier;
 use PhpParser\Node\MatchArm;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar;
 use PhpParser\Node\Stmt;
+use PhpParser\Node\Stmt\ClassConst;
+use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
 use PhpParser\NodeFinder;
@@ -167,7 +175,7 @@ final readonly class RegexCommentRule implements RuleInterface
                 $regexCallNode,
                 $functionName,
                 $functionNames,
-            ) !== null) {
+            ) !== null || $this->isPatternExplainedWhereWritten($analysisUnit, $regexCallNode)) {
                 continue;
             }
 
@@ -440,6 +448,85 @@ final readonly class RegexCommentRule implements RuleInterface
     }
 
     /**
+     * Reports whether the pattern is a constant or variable that was given a comment where it was written.
+     *
+     * @param AnalysisUnit $analysisUnit  - File that may declare the constant or assign the variable.
+     * @param FuncCall     $regexCallNode - Configured call whose first argument is the pattern.
+     *
+     * @return bool - False for a pattern written in the call, and for a constant of another file.
+     */
+    private function isPatternExplainedWhereWritten(AnalysisUnit $analysisUnit, FuncCall $regexCallNode): bool
+    {
+        $argument  = $regexCallNode->args[0] ?? null;
+        $pattern   = $argument instanceof Arg ? $argument->value : null;
+        $statement = match (true) {
+            $pattern instanceof ClassConstFetch => $this->constantDeclaration($analysisUnit, $pattern),
+            $pattern instanceof Variable        => $this->lastAssignment($analysisUnit, $pattern, $regexCallNode)?->getAttribute('parent'),
+            default                             => null,
+        };
+
+        return $statement instanceof Stmt
+            && ($this->hasOwnLineAdjacentComment($analysisUnit->source, $statement) || PhysicalCommentAttachment::trailingComment($statement, $analysisUnit->source) !== null);
+    }
+
+    /**
+     * Finds where the scanned file declares a constant that a call uses as its pattern.
+     *
+     * @param AnalysisUnit    $analysisUnit - File to search.
+     * @param ClassConstFetch $pattern      - Reference such as `self::ROUTE` or `Router::ROUTE`.
+     *
+     * @return ClassConst|null - Declaration in the named class; null when another file holds it, even if a class here has the same constant.
+     */
+    private function constantDeclaration(AnalysisUnit $analysisUnit, ClassConstFetch $pattern): ?ClassConst
+    {
+        $className    = SecurityNodeHelper::className($pattern->class);
+        $constantName = $pattern->name instanceof Identifier ? $pattern->name->toString() : null;
+        $surrounding  = $pattern->getAttribute('parent');
+        while ($surrounding instanceof Node && !$surrounding instanceof ClassLike) {
+            $surrounding = $surrounding->getAttribute('parent');
+        }
+
+        foreach (NodeIndex::nodesOf($analysisUnit, ClassLike::class) as $classLike) {
+            $isNamed = in_array($className, ['self', 'static'], true)
+                ? $classLike === $surrounding
+                : $className !== null && $classLike->namespacedName?->toLowerString() === $className;
+            foreach ($isNamed ? $classLike->getConstants() : [] as $declaration) {
+                if (in_array($constantName, array_map(static fn (Const_ $const): string => $const->name->toString(), $declaration->consts), true)) {
+                    return $declaration;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Finds the assignment that decides what a call matches: the last one before it in the same function.
+     *
+     * @param AnalysisUnit $analysisUnit  - File to search.
+     * @param Variable     $pattern       - Variable that the call takes as its pattern.
+     * @param FuncCall     $regexCallNode - Call that reads the variable.
+     *
+     * @return Assign|null - Null for a parameter, and for a variable that only a nested closure assigns.
+     */
+    private function lastAssignment(AnalysisUnit $analysisUnit, Variable $pattern, FuncCall $regexCallNode): ?Assign
+    {
+        $callable = $this->nearestCallable($regexCallNode);
+        $last     = null;
+
+        foreach (NodeIndex::nodesOf($analysisUnit, Assign::class) as $assignment) {
+            $assignsPattern = $assignment->var instanceof Variable && $assignment->var->name === $pattern->name
+                && $assignment->getStartFilePos() < $regexCallNode->getStartFilePos();
+            // A nested closure has variables of its own.
+            if ($assignsPattern && $this->nearestCallable($assignment) === $callable) {
+                $last = $assignment;
+            }
+        }
+
+        return $last;
+    }
+
+    /**
      * Finds the first statement owning a call without crossing a nested callable contract.
      *
      * @param FuncCall $regexCallNode - Configured call whose formatting owner is required.
@@ -639,15 +726,15 @@ final readonly class RegexCommentRule implements RuleInterface
     }
 
     /**
-     * Resolves the nearest method, function, closure, or arrow function containing a call.
+     * Resolves the nearest method, function, closure, or arrow function containing a call or an assignment.
      *
-     * @param FuncCall $regexCallNode - Configured call whose callable boundary is required.
+     * @param FuncCall|Assign $node - Expression whose callable boundary is required.
      *
-     * @return FunctionLike|null - Nearest callable, or null when the call is at file scope.
+     * @return FunctionLike|null - Nearest callable, or null when the expression is at file scope.
      */
-    private function nearestCallable(FuncCall $regexCallNode): ?FunctionLike
+    private function nearestCallable(FuncCall|Assign $node): ?FunctionLike
     {
-        $parent = $regexCallNode->getAttribute('parent');
+        $parent = $node->getAttribute('parent');
 
         // Stop at the first callable so an outer method cannot document a nested callback's call.
         while ($parent instanceof Node) {

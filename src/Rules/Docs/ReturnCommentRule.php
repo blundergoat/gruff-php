@@ -108,7 +108,7 @@ final readonly class ReturnCommentRule implements RuleInterface
                 tier:        $definition->tier,
                 confidence:  $definition->confidence,
                 symbol:      $symbol,
-                remediation: 'Describe the result after the @return type, e.g. `@return Foo - parsed result; null when the lookup misses`, so the contract states what the value means at the edges.',
+                remediation: 'Describe the result after the @return type. For a nullable command threshold, write `@return FailThreshold|null - Configured threshold, or null to use the command default.`',
             );
         }
 

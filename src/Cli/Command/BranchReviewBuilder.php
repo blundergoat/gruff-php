@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Cli\Command;
 
-use GruffPhp\Engine\Analysis\InlineSuppressionFilter;
 use GruffPhp\Engine\Analysis\RunDiagnostic;
-use GruffPhp\Engine\Analysis\SensitiveExclusionFilter;
 use GruffPhp\Results\Baseline\BaselineApplication;
 use GruffPhp\Results\Baseline\BaselineException;
 use GruffPhp\Engine\Config\AnalysisConfig;
@@ -15,23 +13,28 @@ use GruffPhp\Results\Diff\DiffResult;
 use GruffPhp\Results\Finding\DeclarationInventory;
 use GruffPhp\Results\Finding\Finding;
 use GruffPhp\Engine\Parser\AnalysisUnit;
-use GruffPhp\Engine\Source\SourceFile;
+use GruffPhp\Engine\Project\PhpUnitConfigDiscovery;
 use GruffPhp\Results\Review\BranchReviewComparator;
 use GruffPhp\Results\Review\BranchReviewResult;
 use GruffPhp\Results\Review\GitArchiveSnapshot;
 use GruffPhp\Rules\Contracts\RuleContext;
+use GruffPhp\Rules\Docs\MissingReadmeRule;
 use GruffPhp\Rules\RuleRegistry;
+use GruffPhp\Rules\Shared\ParentDeclarations;
 use GruffPhp\Results\Scoring\ScoreCalculator;
 use RuntimeException;
 
 /**
  * Powers `gruff-php analyse --diff-vs=<ref>`, which shows users what their branch changed against a base ref.
  *
- * It scans a git-archive snapshot and compares findings as introduced, removed, or unchanged.
+ * It scans a temporary checkout of the base ref and compares findings as introduced, removed, or unchanged.
  * Missing review input returns null and a failed comparison becomes a diagnostic, preserving the user's ordinary scan.
  */
 final readonly class BranchReviewBuilder
 {
+    /** Most changed files that a snapshot lists by name. Git takes them as arguments, and Windows allows 8,191 characters in a command. */
+    private const MAX_LISTED_CHANGES = 100;
+
     /**
      * Builds the user's branch review by analysing the base ref and comparing it with current findings.
      *
@@ -96,16 +99,15 @@ final readonly class BranchReviewBuilder
 
         // Snapshot or diff failures become diagnostics rather than aborting the ordinary scan.
         try {
-            $baseRoot     = $gitArchiveSnapshot->create($projectRoot, $options->changeScope->diffVs, $baseSnapshotPaths);
-            [$baseFindings, $baseFiles] = $this->scanBaseSnapshot($baseRoot, $baseAnalysisPaths, $options, $config, $shouldLoadProjectContext);
-
-            // Apply the same suppression rules to both trees so existing suppressed findings do not appear as removed.
-
-            $baseFindings = (new SensitiveExclusionFilter())->apply(
-                $baseFindings,
-                $config->sensitiveExclusions(),
-                InlineSuppressionFilter::forFiles($baseFiles),
-            )->findings;
+            // Rules also read parent classes and the README, Composer and PHPUnit files, so a snapshot of a few paths takes those along.
+            // The changed files bring each parent and README that the branch edited, renamed or deleted. No paths means the whole project.
+            $takesAll     = $baseSnapshotPaths === [] || count($reviewDiff->changedFiles) > self::MAX_LISTED_CHANGES;
+            $projectFiles = ['composer.json', ...$reviewDiff->changedFiles, ...MissingReadmeRule::readmeNames($projectRoot), ...PhpUnitConfigDiscovery::CANDIDATES];
+            $baseRoot     = $gitArchiveSnapshot->create($projectRoot, $options->changeScope->diffVs, $takesAll ? [] : [...$baseSnapshotPaths, ...$projectFiles]);
+            $baseRef = $options->changeScope->diffVs;
+            $readTrackedPaths = $takesAll ? null : static fn (): array => $gitArchiveSnapshot->trackedPaths($projectRoot, $baseRef);
+            $parents = new ParentDeclarations($projectRoot, $baseRoot, $readTrackedPaths);
+            $baseFindings = $this->scanBaseSnapshot($parents, $baseRoot, $baseAnalysisPaths, $options, $config, $reviewDiff);
 
             // In changed-only mode the user only cares about files this branch touched, so trim the base findings to those same files.
             if ($options->changeScope->isChangedOnly) {
@@ -127,7 +129,7 @@ final readonly class BranchReviewBuilder
                 deltaScore:    $this->deltaVersusBase($scoreContext->currentScore, $baseScore->composite?->score),
             );
         } catch (DiffException | RuntimeException $exception) {
-            // A missing base ref or unreadable git archive can block comparison; keep the ordinary scan and report review mode as unavailable.
+            // If Git cannot produce the base snapshot, keep the ordinary scan and report review mode as unavailable.
             $diagnostics[] = new RunDiagnostic(
                 type:    'review-mode-error',
                 message: $exception->getMessage(),
@@ -185,54 +187,52 @@ final readonly class BranchReviewBuilder
 
     /**
      * Scans the requested paths that still exist at the base ref, using the same config as the current tree.
+     * Parent classes come from the base ref too, and from the project where the snapshot does not hold them.
+     * The pipeline applies the same suppressions as on the current side, so an accepted finding does not appear as removed.
      *
+     * @param ParentDeclarations $parents - Resolves parents on the base side, including unchanged tracked files outside a scoped snapshot.
      * @param string $baseRoot - Temporary snapshot directory.
      * @param list<string> $baseAnalysisPaths - Requested paths, some of which may not exist in the snapshot.
      * @param AnalyseCommandOptions $options - Supplies ignore behavior and project context settings.
      * @param AnalysisConfig $config - Config shared by both sides.
-     * @param bool $shouldLoadProjectContext - Whether cross-file rules need units beyond the analysis targets.
+     * @param DiffResult $reviewDiff - Changed files, for rules that need units beyond the analysis targets.
      *
-     * @return array{list<Finding>, list<SourceFile>} - Base findings and files for the suppression pass.
+     * @return list<Finding> - Base findings after suppression; empty when no requested path existed at the base ref.
      */
     private function scanBaseSnapshot(
+        ParentDeclarations $parents,
         string $baseRoot,
         array $baseAnalysisPaths,
         AnalyseCommandOptions $options,
         AnalysisConfig $config,
-        bool $shouldLoadProjectContext,
+        DiffResult $reviewDiff,
     ): array {
-        $basePaths    = (new AnalysisFindingSupport())->existingSnapshotPaths($baseRoot, $baseAnalysisPaths);
-        $baseFindings = [];
-        $baseFiles    = [];
+        $basePaths = (new AnalysisFindingSupport())->existingSnapshotPaths($baseRoot, $baseAnalysisPaths);
 
-
-        // Only parse and analyse the base snapshot when at least one requested path existed at the base ref.
-        if ($basePaths !== []) {
-            $baseSources = (new AnalysisSourceLoader())->load(
-                $baseRoot,
-                $basePaths,
-                $options->shouldIncludeIgnored,
-                $config->ignoredPathPatterns(),
-                $config->deepScanBudget(),
-            );
-            // Discovery returns no files after a path error. Comparing with that would report every old finding as new.
-            if ($baseSources->discovery->pathError !== null) {
-                throw new RuntimeException('Unable to scan the comparison base. ' . $baseSources->discovery->pathError);
-            }
-            $baseRegistry            = RuleRegistry::defaults();
-            $baseProjectContextUnits = $shouldLoadProjectContext
-                ? $this->baseProjectContextUnits($baseRoot, $options, $config)
-                : $baseSources->analysisUnits;
-            $baseFindings = $baseRegistry->analyse($baseSources->analysisUnits, new RuleContext($baseRoot, $config), $baseProjectContextUnits);
-            $baseFindings = (new AnalysisFindingSupport())->filterProjectRuleFindingsToFiles(
-                $baseFindings,
-                $baseRegistry->enabledProjectRuleIds($config),
-                $baseSources->displayPaths(),
-            );
-            $baseFiles = $baseSources->discovery->files;
+        // Only analyse the base snapshot when at least one requested path existed at the base ref.
+        if ($basePaths === []) {
+            return [];
         }
 
-        return [$baseFindings, $baseFiles];
+        $baseContext      = new RuleContext($baseRoot, $config, parents: $parents);
+        $analysisPipeline = new AnalysisPipeline(RuleRegistry::defaults(), $this->projectContextUnits(...), mayUseCache: false);
+        $baseRun          = $analysisPipeline->runAnalysis(
+            projectRoot:        $baseRoot,
+            options:            $options,
+            config:             $config,
+            ruleContext:        $baseContext,
+            reviewDiff:         $reviewDiff,
+            analysisPaths:      $basePaths,
+            discoverStart:      hrtime(true),
+            ruleRunnerObserver: null,
+        );
+        $pathError = $baseRun['sources']->discovery->pathError;
+        // Discovery returns no files after a path error. Comparing with that would report every old finding as new.
+        if ($pathError !== null) {
+            throw new RuntimeException('Unable to scan the comparison base. ' . $pathError);
+        }
+
+        return $baseRun['findings'];
     }
 
     /**
@@ -292,8 +292,7 @@ final readonly class BranchReviewBuilder
     }
 
     /**
-     * Decides which files the base-ref snapshot must contain so the copy from `git archive` is no
-     * wider than the comparison actually needs. Drives how much of the base ref gets checked out.
+     * Limits the base checkout to the files the comparison needs.
      *
      * @param string                $projectRoot              - Project root the requested paths resolve to.
      * @param AnalyseCommandOptions $options                  - Effective CLI options; sets changed-only scope.
@@ -370,28 +369,6 @@ final readonly class BranchReviewBuilder
 
 
         return (new AnalysisFindingSupport())->normaliseRequestedPaths($projectRoot, $options->paths);
-    }
-
-    /**
-     * Loads the full base-ref tree so project-wide rules see the same whole-project context on both
-     * sides of the diff, keeping the introduced/removed verdict fair rather than an artefact of scope.
-     *
-     * @param string                $baseRoot - Snapshot root of the base-ref checkout to walk.
-     * @param AnalyseCommandOptions $options  - Effective CLI options; supplies the ignored-path inclusion flag.
-     * @param AnalysisConfig        $config   - Effective rule and path configuration supplying ignore patterns.
-     *
-     * @return list<AnalysisUnit> - Every base-snapshot file the project-wide rules need for a like-for-like comparison.
-     */
-    private function baseProjectContextUnits(string $baseRoot, AnalyseCommandOptions $options, AnalysisConfig $config): array
-    {
-        // Keep project context independent of changed-file scope while retaining the configured ignore rules.
-        return (new AnalysisSourceLoader())->load(
-            $baseRoot,
-            [],
-            $options->shouldIncludeIgnored,
-            $config->ignoredPathPatterns(),
-            $config->deepScanBudget(),
-        )->analysisUnits;
     }
 
     /**

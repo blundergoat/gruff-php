@@ -56,6 +56,200 @@ final class HookCliFilteringTest extends CliTestCase
     }
 
     /**
+     * Verify that same-named functions pair up by position, and only while the file holds as many of them as before.
+     * Real growth appears once, even above a longer namesake, and so does a short function that becomes too long beside one.
+     * Adding or deleting a short namesake reports nothing.
+     *
+     * @return void - Asserts the number of size findings for each edit.
+     * @throws JsonException - When the hook output cannot be decoded.
+     */
+    public function testSizeCrossingPairsSameNamedFunctionsByCount(): void
+    {
+        $project = $this->tempDir();
+        // Each entry is the length of one function called grow. PHP allows the repeated name inside separate conditions.
+        $source = static function (int ...$lengths): string {
+            $code = "<?php\n";
+            foreach ($lengths as $lines) {
+                $code .= "if (PHP_OS === 'x') {\n    function grow(int \$value): int\n    {\n"
+                    . str_repeat("        \$value++;\n", $lines - 4) . "        return \$value;\n    }\n}\n";
+            }
+
+            return $code;
+        };
+
+        try {
+            file_put_contents($project . '/growth.php', $source(6, 110, 160));
+            $this->runGit($project, 'init', '-q');
+            $this->runGit($project, 'add', 'growth.php');
+            $this->commit($project, 'three functions named grow');
+            foreach ([[[6, 155, 160], 1], [[160, 110, 161], 1], [[7, 110, 160], 0], [[110, 160], 0], [[6, 6, 110, 160], 0]] as [$lengths, $expected]) {
+                file_put_contents($project . '/growth.php', $source(...$lengths));
+                [, $report] = $this->runHook($project, ['hook', '--no-config', '--report-size-crossings', '--diff', 'HEAD', 'growth.php']);
+                $sizes = array_keys($this->ruleIds($this->findingRows($report)), 'size.method-length', true);
+                self::assertCount($expected, $sizes, implode(', ', $lengths));
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Verify that a conflicted file is checked whole with `--diff unstaged` and refused by name with `--diff staged`.
+     * A file resolved by hand stays conflicted until `git add`, even when its text equals one side of the merge.
+     *
+     * @return void - Asserts both modes on `analyse` and `hook` for two hand-made resolutions.
+     * @throws JsonException - When the command output cannot be decoded.
+     */
+    public function testConflictedFileIsCheckedWholeOrRefusedByName(): void
+    {
+        $project = $this->tempDir();
+        $source  = static fn(string $side): string => "<?php\n\nfunction show(string \$input): void\n{\n    echo \$input;\n}\n\n// {$side}\n";
+
+        try {
+            $this->runGit($project, 'init', '-q', '-b', 'ours');
+            $commitSide = function (string $side) use ($project, $source): void {
+                file_put_contents($project . '/App.php', $source($side));
+                $this->runGit($project, 'add', 'App.php');
+                $this->commit($project, $side);
+            };
+            $commitSide('base');
+            $this->runGit($project, 'checkout', '-q', '-b', 'theirs');
+            $commitSide('theirs');
+            $this->runGit($project, 'checkout', '-q', 'ours');
+            $commitSide('ours');
+            $this->mergeWithConflict($project, 'App.php');
+
+            foreach (['ours', 'both'] as $side) {
+                file_put_contents($project . '/App.php', $source($side));
+                foreach ([['analyse', '--format', 'json', '--fail-on', 'none'], ['hook']] as $command) {
+                    [$unstaged, $checked] = $this->runHook($project, [...$command, '--no-config', '--diff=unstaged', '.']);
+                    self::assertNotSame(2, $unstaged->getExitCode(), $unstaged->getErrorOutput());
+                    self::assertSame([], $checked['diagnostics'] ?? null, $side);
+                    [$staged, $refused] = $this->runHook($project, [...$command, '--no-config', '--diff=staged', '.']);
+                    self::assertSame(2, $staged->getExitCode());
+                    self::assertSame([], $refused['findings'] ?? null);
+                    self::assertStringContainsString('while merge conflicts remain in App.php;', $staged->getOutput());
+                    // The hook compares with HEAD, so only a full analysis repeats a finding both sides already had.
+                    if ($command[0] === 'analyse') {
+                        self::assertContains('docs.missing-phpdoc', $this->ruleIds($this->findingRows($checked)));
+                    }
+                }
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Verify that `--diff unstaged` checks a file that one side of a merge changed and the other deleted, also from a subfolder.
+     * Git prints no patch for such a file, only its name.
+     *
+     * @return void - Asserts that `analyse` and `hook` report the file's finding.
+     * @throws JsonException - When the command output cannot be decoded.
+     */
+    public function testFileDeletedOnOneSideOfAMergeIsChecked(): void
+    {
+        $project = $this->tempDir();
+        $file    = $project . '/pkg/Late.php';
+
+        try {
+            mkdir($project . '/pkg');
+            $this->runGit($project, 'init', '-q', '-b', 'ours');
+            foreach (['base' => 1, 'theirs' => 2] as $side => $value) {
+                file_put_contents($file, "<?php\n\nfunction late(): int\n{\n    return {$value};\n}\n");
+                $this->runGit($project, 'add', '.');
+                $this->commit($project, $side);
+                $this->runGit($project, 'checkout', '-q', ...($side === 'base' ? ['-b', 'theirs'] : ['ours']));
+            }
+            $this->runGit($project, 'rm', '-q', 'pkg/Late.php');
+            $this->commit($project, 'ours');
+            $this->mergeWithConflict($project, 'pkg/Late.php');
+
+            foreach ([['analyse', '--format', 'json', '--fail-on', 'none'], ['hook']] as $command) {
+                [, $report] = $this->runHook($project . '/pkg', [...$command, '--no-config', '--diff=unstaged', '.']);
+                self::assertContains('docs.missing-phpdoc', $this->ruleIds($this->findingRows($report)), $command[0]);
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Verify that a piped patch reports the length of a file it adds or renames, and still hides it for an ordinary edit.
+     *
+     * @return void - Asserts whether size.file-length appears for each kind of patch.
+     * @throws JsonException - When the hook output cannot be decoded.
+     */
+    public function testPipedPatchReportsTheLengthOfAnIntroducedFile(): void
+    {
+        $project = $this->tempDir();
+        $lines   = "<?php\n" . str_repeat("\$value = 1;\n", 1205);
+        $added   = "diff --git a/Long.php b/Long.php\nnew file mode 100644\n--- /dev/null\n+++ b/Long.php\n@@ -0,0 +1,1206 @@\n+"
+            . str_replace("\n", "\n+", rtrim($lines)) . "\n";
+        $renamed = "diff --git a/Old.php b/Long.php\nsimilarity index 100%%\nrename from Old.php\nrename to Long.php\n";
+        $edit    = "--- a/%s\n+++ b/Long.php\n@@ -3 +3 @@\n-\$value = 2;\n+\$value = 1;\n";
+
+        try {
+            file_put_contents($project . '/Long.php', $lines);
+            foreach ([
+                'added'              => [$added, true],
+                'renamed'            => [sprintf($renamed), true],
+                'renamed and edited' => [str_replace('100%', '99%', sprintf($renamed)) . sprintf($edit, 'Old.php'), true],
+                'edited'             => ["diff --git a/Long.php b/Long.php\n" . sprintf($edit, 'Long.php'), false],
+            ] as $name => [$patch, $isReported]) {
+                [$process, $report] = $this->runHook($project, ['hook', '--no-config', '--diff=-', '.'], $patch);
+                self::assertNotSame(2, $process->getExitCode(), $name . ': ' . $process->getOutput());
+                self::assertSame($isReported, in_array('size.file-length', $this->ruleIds($this->findingRows($report)), true), $name);
+            }
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
+    /**
+     * Run Git in a temporary project and require it to succeed.
+     *
+     * @param string $cwd - Directory in which Git runs.
+     * @param string ...$args - Arguments after the git executable.
+     *
+     * @return void - Asserts exit 0, using stderr as the failure message.
+     */
+    private function runGit(string $cwd, string ...$args): void
+    {
+        $process = new Process(['git', ...$args], $cwd);
+        self::assertSame(0, $process->run(), $process->getErrorOutput());
+    }
+
+    /**
+     * Require the expected unmerged file before the fixture runs Gruff.
+     *
+     * @param string $cwd - Temporary repository with divergent branches.
+     * @param string $path - File the two branches changed incompatibly.
+     * @return void - Asserts a merge conflict on the named file.
+     */
+    private function mergeWithConflict(string $cwd, string $path): void
+    {
+        $merge = new Process(['git', '-c', 'user.name=Gruff Test', '-c', 'user.email=gruff@example.test', 'merge', '-q', 'theirs'], $cwd);
+        self::assertSame(1, $merge->run(), $merge->getErrorOutput());
+        $unmerged = new Process(['git', 'diff', '--name-only', '--diff-filter=U'], $cwd);
+        self::assertSame(0, $unmerged->run(), $unmerged->getErrorOutput());
+        self::assertSame($path, trim($unmerged->getOutput()), $merge->getErrorOutput());
+    }
+
+    /**
+     * Record the staged files with a fixed author, so the test needs no Git configuration.
+     *
+     * @param string $cwd - Repository to record in.
+     * @param string $message - Commit message.
+     *
+     * @return void - Asserts that Git accepted the commit.
+     */
+    private function commit(string $cwd, string $message): void
+    {
+        $this->runGit($cwd, '-c', 'user.name=Gruff Test', '-c', 'user.email=gruff@example.test', 'commit', '-q', '-m', $message);
+    }
+
+    /**
      * Verify that an explicit hook rule replaces the configured pillar selection.
      * Retaining both selections would also run the configured pillar's rules.
      *
@@ -226,13 +420,15 @@ YAML);
      *
      * @param string       $cwd  - Directory in which the command resolves project files.
      * @param list<string> $args - CLI argv after the binary.
+     * @param string|null  $patch - Unified diff to pipe into the command, or null to leave stdin alone.
      *
      * @return array{0: Process, 1: array<string, mixed>} - Completed command process and its decoded JSON output.
      * @throws JsonException - When the command output cannot be decoded as JSON.
      */
-    private function runHook(string $cwd, array $args): array
+    private function runHook(string $cwd, array $args, ?string $patch = null): array
     {
         $process = new Process(array_merge([PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php'], $args), $cwd);
+        $process->setInput($patch);
         $process->run();
 
         return [$process, $this->decodeJsonOutput($process)];

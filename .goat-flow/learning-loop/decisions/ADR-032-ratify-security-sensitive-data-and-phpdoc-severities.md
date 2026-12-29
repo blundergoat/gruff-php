@@ -2,7 +2,7 @@
 
 **Status:** Accepted (reconciled with FAMILY-CONTRACT.md section 12 M06)
 **Date:** 2026-08-11
-**Updated:** 2026-11-24 (reconciled with FAMILY-CONTRACT.md section 12 M06 and 0.6.0 release policy)
+**Updated:** 2026-12-27 (missing PHPDoc becomes a warning for 0.9.0; see Amendment below)
 **Target:** Family ratification for 0.5.2; reconciled for 0.6.0 under FAMILY-CONTRACT.md section 12 M06
 **Readiness:** Reconciled; see Reconciliation (2026-11-24) below
 **Relates to:** [ADR-017 mission](ADR-017-mission-govern-ai-generated-code.md), [ADR-022 test-quality gate parity](ADR-022-test-quality-gate-parity.md), [ADR-029 baseline matching](ADR-029-baseline-v2-group-count-matching.md)
@@ -38,6 +38,17 @@ The family severity fork recorded here was dispositioned in `<workspace>/FAMILY-
 - **`sensitive-data.*` unified at `warning` family-wide:** Go, Python, Rust, and TypeScript moved their error defaults to `warning` to match PHP. Projects wanting an error gate on a specific rule can override `severity: error` in config.
 - **`security.*` tier alignment deferred to 0.7.0:** Port-specific security severities (including PHP's uniform `warning` tier) stay in place until the section 14 rule-lifecycle review.
 - **`docs.missing-phpdoc` (formerly `docs.missing-public-phpdoc`) stays at `error`:** Confirmed by the operator on 2026-11-24 for 0.6.0 across both production and test files, with no test-file exemption.
+
+## Amendment (2026-12-27)
+
+On 2026-12-19 the operator approved `warning` as the default severity of `docs.missing-phpdoc` for 0.9.0, in production and test files. This replaces decision 4, the last point of the reconciliation above and the consequence that keeps missing PHPDoc at error. The rest of this record stands.
+
+- **Why:** a missing comment should not fail a gate that asks for errors only. The rule sees whether a comment exists, not whether it says anything useful, and [the mission](../../../docs/mission.md) names such a rule as a candidate for lower severity.
+- **What stays:** the rule is on by default, `everyCallable` stays on, and its messages and baseline identities are unchanged. A default `analyse` run fails on every finding, so it still fails on a missing comment.
+- **What a team loses:** `--fail-on error`, and `--fail-on-new` on `analyse` and `report`, no longer stop on a missing comment. The replacement is the warning gate, which stops on every warning. No setting raises only this rule, because `src/Engine/Config/RuleConfigApplier.php` (search: `requires "threshold"`) rejects `severity` for a rule without a threshold.
+- **What was measured:** before and after the change, scans of Guzzle, Slim, `src` and `tests/Fixtures` differed only in this severity. Guzzle has 2,101 such findings, and its score stayed at 64.18. The precision review in control 1 was not repeated for this decision.
+
+`FAMILY-CONTRACT.md` does not set this severity, so it needs no change. The family's rule registry takes the new value when 0.9.0 is locked.
 
 ## Measurement method and provenance
 

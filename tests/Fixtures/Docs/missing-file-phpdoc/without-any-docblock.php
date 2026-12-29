@@ -7,3 +7,7 @@ namespace Fixtures\Docs\MissingFile\WithoutAnyDocblock;
 final class WithoutAnyDocblock
 {
 }
+
+final class SecondWithoutAnyDocblock
+{
+}
