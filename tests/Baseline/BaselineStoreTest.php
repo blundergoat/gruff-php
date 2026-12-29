@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Baseline;
 
 use GruffPhp\Results\Baseline\BaselineException;
+use GruffPhp\Results\Baseline\BaselineFilter;
 use GruffPhp\Results\Baseline\BaselineStore;
 use GruffPhp\Results\Finding\BaselineIdentity;
 use GruffPhp\Results\Finding\Confidence;
@@ -14,6 +15,8 @@ use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use JsonException;
 use PHPUnit\Framework\TestCase;
+use stdClass;
+use Symfony\Component\Process\Process;
 
 /**
  * Exercises v3 baseline persistence with counted identities and separate sensitive counts.
@@ -407,12 +410,68 @@ final class BaselineStoreTest extends TestCase
                 self::fail("a generate over another tool's baseline must be refused");
             } catch (BaselineException $exception) {
                 // The message names the tool that owns the reviews and the flag that replaces them anyway.
-                self::assertStringContainsString('was written by ts', $exception->getMessage());
+                self::assertStringContainsString('was written by gruff-ts', $exception->getMessage());
                 self::assertStringContainsString('--force', $exception->getMessage());
             }
 
             self::assertSame($bytes, file_get_contents($root . '/gruff-baseline.json'));
             $store->requireOverwritableDefaultPath('gruff-baseline.json', true);
+        } finally {
+            $this->removeDir($root);
+        }
+    }
+
+    /**
+     * Verify a TypeScript file is named as such when saved over or read, in the shared format and in its own newer one.
+     *
+     * @return void - Asserts each refusal names the writer and a separate filename, offers no in-place replacement, and keeps the file.
+     */
+    public function testAnotherToolsBaselineIsNamedInEitherFormat(): void
+    {
+        $root = $this->tempDir();
+
+        try {
+            $store = new BaselineStore($root);
+
+            foreach (['gruff.baseline.v3', 'gruff.baseline.v4'] as $schema) {
+                $bytes = json_encode([
+                    'schemaVersion' => $schema,
+                    'toolLanguage'  => 'ts',
+                    'generatedAt'   => '2026-12-28T08:10:45Z',
+                    'occurrences'   => [],
+                    'sensitive'     => ['eligible' => false, 'reason' => 'x', 'counts' => ['total' => 0, 'byRule' => new stdClass()]],
+                ], JSON_THROW_ON_ERROR);
+                file_put_contents($root . '/gruff-baseline.json', $bytes);
+                $actions = [
+                    'save' => static fn () => $store->requireOverwritableDefaultPath('gruff-baseline.json', false),
+                    'read' => static fn () => (new BaselineFilter())->apply($store->read('gruff-baseline.json'), [], false),
+                ];
+
+                foreach ($actions as $action => $attempt) {
+                    try {
+                        $attempt();
+                        self::fail("{$action} over another tool's {$schema} file must be refused");
+                    } catch (BaselineException $exception) {
+                        self::assertStringContainsString('was written by gruff-ts', $exception->getMessage());
+                        self::assertStringContainsString('separate filename', $exception->getMessage());
+                        // Only a save can replace the file, so only its refusal names the override.
+                        self::assertSame($action === 'save', str_contains($exception->getMessage(), '--force'));
+                        self::assertStringNotContainsString('in place', $exception->getMessage());
+                    }
+                }
+
+                self::assertSame($bytes, file_get_contents($root . '/gruff-baseline.json'));
+
+                // A typed path is not the shared default name, but the file still holds another tool's reviews.
+                file_put_contents($root . '/reviews.json', $bytes);
+                $save = new Process([PHP_BINARY, dirname(__DIR__, 2) . '/bin/gruff-php', 'analyse', '--no-config', '--generate-baseline=reviews.json', '.'], $root);
+                self::assertSame(2, $save->run(), $save->getOutput());
+                $message = $save->getOutput() . $save->getErrorOutput();
+                self::assertStringContainsString('was written by gruff-ts', $message);
+                self::assertStringContainsString('separate filename', $message);
+                self::assertStringContainsString('--force', $message, $schema);
+                self::assertSame($bytes, file_get_contents($root . '/reviews.json'));
+            }
         } finally {
             $this->removeDir($root);
         }

@@ -32,6 +32,7 @@ Notable user-facing changes to `gruff-php` are listed here.
 
 ### Fixed
 
+- The refusal for another Gruff tool's baseline now names that tool and suggests a separate filename, whichever baseline format the file uses. It used to treat a newer format as an old PHP baseline and suggest replacing it. `analyse --generate-baseline` now needs `--force` to replace such a file at any path, not only `gruff-baseline.json`.
 - `--diff-base` now includes files marked `export-ignore`, so `--fail-on-new` can report fewer new findings on unchanged code.
 - `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
 - While merge conflicts remain, the error from `--diff staged` now says so and names the files. It used to mention only unstaged edits. A conflict elsewhere in the repository no longer stops a run in a subfolder.

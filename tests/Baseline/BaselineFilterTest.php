@@ -270,7 +270,7 @@ final class BaselineFilterTest extends TestCase
         $foreign = new BaselineData('gruff-baseline.json', 'ts', []);
 
         $this->expectException(BaselineException::class);
-        $this->expectExceptionMessage('written by ts');
+        $this->expectExceptionMessage('written by gruff-ts');
 
         (new BaselineFilter())->apply($foreign, [$this->finding()], false);
     }
