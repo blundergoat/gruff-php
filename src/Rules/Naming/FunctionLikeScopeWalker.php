@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 namespace GruffPhp\Rules\Naming;
+use GruffPhp\Engine\Parser\SyntaxTree;
 use PhpParser\Node;
 use PhpParser\Node\Expr\ArrowFunction;
 use PhpParser\Node\Expr\Closure;
@@ -181,11 +182,20 @@ final class FunctionLikeScopeWalker
 
         $descendants[] = $node;
 
-
-        foreach ($this->childNodes($node) as $child) {
-            $this->collectBodyDescendants($child, $descendants);
+        foreach (SyntaxTree::childFields($node) as $name) {
+            $fieldContents = $node->{$name};
+            if ($fieldContents instanceof Node) {
+                $this->collectBodyDescendants($fieldContents, $descendants);
+            } elseif (is_array($fieldContents)) {
+                foreach ($fieldContents as $child) {
+                    if ($child instanceof Node) {
+                        $this->collectBodyDescendants($child, $descendants);
+                    }
+                }
+            }
         }
     }
+
     /**
      * Returns the immediate body nodes for any supported function-like node.
      *
@@ -220,43 +230,28 @@ final class FunctionLikeScopeWalker
         };
     }
     /**
-     * Returns the direct child nodes for recursive body traversal.
+     * Lists the nodes directly below a node.
      *
-     * @param Node $node - Parent node whose sub-node slots are scanned for child nodes.
+     * @param Node $node - Node whose fields are read.
      *
-     * @return list<Node> - Child AST nodes.
+     * @return list<Node> - Children in source order.
      */
     private function childNodes(Node $node): array
     {
         $children = [];
-
-        foreach ($node->getSubNodeNames() as $name) {
-            $this->collectChildNodes($node->{$name}, $children);
+        foreach (SyntaxTree::childFields($node) as $name) {
+            $fieldContents = $node->{$name};
+            if ($fieldContents instanceof Node) {
+                $children[] = $fieldContents;
+            } elseif (is_array($fieldContents)) {
+                foreach ($fieldContents as $child) {
+                    if ($child instanceof Node) {
+                        $children[] = $child;
+                    }
+                }
+            }
         }
+
         return $children;
-    }
-    /**
-     * Appends the traversable child nodes found in one sub-node slot.
-     *
-     * @param mixed      $subNode - A single sub-node slot value: a Node, an array of them, or a scalar to ignore.
-     * @param list<Node> $children - Accumulator appended to in place with any Node found in the slot.
-     *
-     * @return void - Appends Node instances to $children without traversing their descendants.
-     */
-    private function collectChildNodes(mixed $subNode, array &$children): void
-    {
-        if ($subNode instanceof Node) {
-            $children[] = $subNode;
-            // Node objects are immediate children here; a later traversal handles their descendants.
-            return;
-        }
-        if (!is_array($subNode)) {
-
-            return;
-        }
-
-        foreach ($subNode as $childSubNode) {
-            $this->collectChildNodes($childSubNode, $children);
-        }
     }
 }

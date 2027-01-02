@@ -13,13 +13,13 @@ use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
+use GruffPhp\Rules\Shared\NodeIndex;
 use PhpParser\Node\Expr\ArrowFunction;
 use PhpParser\Node\Expr\Closure;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
 use PhpParser\Node\Stmt\Return_;
-use PhpParser\NodeFinder;
 
 /**
  * Flags a value-returning callable whose @return tag states a type without describing the result.
@@ -157,10 +157,11 @@ final readonly class ReturnCommentRule implements RuleInterface
      */
     private function hasReturnWithValue(ClassMethod|Function_|Closure|ArrowFunction $node): bool
     {
-        $finder = new NodeFinder();
+        if ($node instanceof ArrowFunction) {
+            return true;
+        }
 
-        foreach ($finder->findInstanceOf((array)$node->getStmts(), Return_::class) as $return) {
-            /** @var Return_ $return - Finder predicate restricts results to return statements. */
+        foreach (NodeIndex::descendantsOfAny($node, [Return_::class]) as $return) {
             // Any return with an expression counts; reachability is not checked.
             if ($return->expr !== null) {
                 return true;

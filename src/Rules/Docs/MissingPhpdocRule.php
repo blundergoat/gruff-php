@@ -167,7 +167,7 @@ final readonly class MissingPhpdocRule implements RuleInterface
         }
 
         // A direct throw expression makes its trigger condition part of the requested contract.
-        if ((new MissingThrowsTagRule())->hasDirectThrow($declaration->getStmts() ?? [])) {
+        if ((new MissingThrowsTagRule())->hasDirectThrow($declaration)) {
             $asks[] = 'when it throws';
         }
 

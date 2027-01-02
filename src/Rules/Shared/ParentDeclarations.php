@@ -35,6 +35,9 @@ use WeakMap;
  */
 final class ParentDeclarations
 {
+    /** Reuse the parser across parent files without retaining a released analysis unit. */
+    private static ?PhpFileParser $parser = null;
+
     /** @var array<string, array{digest: string|null, declarations: array<string, Declaration>}> - Files looked at so far, by path. A missing file has no digest. */
     private array $files = [];
 
@@ -306,14 +309,19 @@ final class ParentDeclarations
     private static function parse(string $path): array
     {
         // The scan's own parser copes with files that are broken, too big or nested too deeply. Such a parent stays unknown.
-        $analysisUnit = (new PhpFileParser())->parse(new SourceFile($path, $path), [
+        self::$parser ??= new PhpFileParser();
+        $analysisUnit = self::$parser->parse(new SourceFile($path, $path), [
             'enabled'  => true,
             'maxLines' => AnalysisConfig::DEFAULT_DEEP_SCAN_MAX_LINES,
             'maxBytes' => AnalysisConfig::DEFAULT_DEEP_SCAN_MAX_BYTES,
             'override' => 'default',
         ]);
 
-        return self::declarations(NodeIndex::nodesOf($analysisUnit, ClassLike::class));
+        $declarations = self::declarations(NodeIndex::nodesOf($analysisUnit, ClassLike::class));
+        // Nodes and their parents refer to each other, so the tree would otherwise wait for PHP's cycle collector.
+        $analysisUnit->release();
+
+        return $declarations;
     }
 
     /**

@@ -2,6 +2,14 @@
 
 Notable user-facing changes to `gruff-php` are listed here.
 
+## Unreleased
+
+### Changed
+
+- Scans reuse the parsed syntax tree, and editor hooks answer capability queries faster. On Linux with pcov enabled, Gruff can restart PHP once with coverage off. This may add a small delay to single-file checks. Set `GRUFF_PHP_NO_RESTART=1` to skip the restart.
+- **BREAKING:** `test-quality.discarded-check` now warns by default about PHPUnit constraints that a test discards or uses as booleans.
+  A gate that fails on warnings can now fail after upgrading. To opt out, set `rules.test-quality.discarded-check.enabled` to `false`.
+
 ## 0.9.0 - 2026-12-30
 
 ### Added

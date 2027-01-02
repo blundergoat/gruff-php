@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Console;
 
 use JsonException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
@@ -15,6 +16,28 @@ use Symfony\Component\Process\Process;
  */
 final class HookCliContractTest extends CliTestCase
 {
+    /**
+     * Check that the fast capability reply respects Symfony's inherited quiet and silent modes.
+     *
+     * @param string $verbosity - Console verbosity inherited from the calling process.
+     * @param list<string> $format - Optional explicit JSON format arguments.
+     *
+     * @return void - Both forms must succeed without writing to either stream.
+     */
+    #[TestWith(['-1', []])]
+    #[TestWith(['-2', ['--format', 'json']])]
+    public function testHookCapabilitiesRespectVerbosity(string $verbosity, array $format): void
+    {
+        $process = new Process([
+            PHP_BINARY, self::PROJECT_ROOT . '/bin/gruff-php', 'hook', '--capabilities', ...$format,
+        ], self::PROJECT_ROOT, ['SHELL_VERBOSITY' => $verbosity]);
+        $process->run();
+
+        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertSame('', $process->getOutput());
+        self::assertSame('', $process->getErrorOutput());
+    }
+
     /**
      * Verify hook capabilities advertise the cross-analyzer contract.
      *

@@ -10,6 +10,7 @@ use GruffPhp\Results\Finding\Pillar;
 use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Parser\SyntaxTree;
 use GruffPhp\Rules\Complexity\FunctionComplexity;
 use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Contracts\RuleContext;
@@ -85,19 +86,10 @@ final readonly class MissingThrowsTagRule implements RuleInterface
                 continue;
             }
 
-            if (!$this->hasDirectThrow($node->stmts ?? [])) {
-                continue;
-            }
-
             $docComment = $node->getDocComment();
 
             // An undocumented callable is owned by the missing-docblock rule.
-            if ($docComment === null) {
-                continue;
-            }
-
-
-            if (str_contains($docComment->getText(), '@throws')) {
+            if ($docComment === null || str_contains($docComment->getText(), '@throws') || !$this->hasDirectThrow($node)) {
                 continue;
             }
 
@@ -128,12 +120,17 @@ final readonly class MissingThrowsTagRule implements RuleInterface
     /**
      * Both documentation rules use this check to decide which failures authors should document for callers.
      *
-     * @param array<Node> $statements - Function-like body statements to search.
+     * @param ClassMethod|Function_ $node - Method or function whose body is checked for escaping throws.
+     *
      * @return bool - True for a direct throw without a known local handler, including a rethrow.
      */
-    public function hasDirectThrow(array $statements): bool
+    public function hasDirectThrow(ClassMethod|Function_ $node): bool
     {
-        foreach ($statements as $statement) {
+        if (!isset(NodeIndex::bodyCounts($node)[Throw_::class])) {
+            return false;
+        }
+
+        foreach ($node->stmts ?? [] as $statement) {
             if ($this->containsDirectThrow($statement, [])) {
                 return true;
             }
@@ -169,7 +166,7 @@ final readonly class MissingThrowsTagRule implements RuleInterface
             }
         }
 
-        foreach ($node->getSubNodeNames() as $field) {
+        foreach (SyntaxTree::childFields($node) as $field) {
             $handlers = $field === 'stmts' ? $bodyHandlers : $caught;
             $children = $node->$field;
             foreach (is_array($children) ? $children : [$children] as $child) {

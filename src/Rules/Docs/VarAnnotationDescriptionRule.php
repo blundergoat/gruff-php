@@ -22,7 +22,6 @@ use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Const_;
 use PhpParser\Node\Stmt\Function_;
 use PhpParser\Node\Stmt\Property;
-use PhpParser\NodeFinder;
 
 /**
  * Flags a local `@var` type assertion that names a type but never says why it is needed, so the user
@@ -83,15 +82,13 @@ final readonly class VarAnnotationDescriptionRule implements RuleInterface
 
         $definition = $this->definition();
         $findings   = [];
-        $nodeFinder = new NodeFinder();
 
-        $candidates = $nodeFinder->find(
-            $analysisUnit->statements,
-            static fn(Node $node): bool => $node->getDocComment() instanceof Doc,
-        );
+        foreach ($analysisUnit->nodes() as $node) {
+            // Few nodes carry comments, and only a comment can hold a docblock.
+            if (!$node->hasAttribute('comments')) {
+                continue;
+            }
 
-
-        foreach ($candidates as $node) {
             $doc = $node->getDocComment();
 
             if (!$doc instanceof Doc) {

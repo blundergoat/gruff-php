@@ -17,6 +17,7 @@ use GruffPhp\Engine\Config\ConfigException;
 use GruffPhp\Engine\Config\ConfigLoader;
 use GruffPhp\Engine\Config\RuleSelection;
 use GruffPhp\Cli\Application as GruffApplication;
+use GruffPhp\Cli\HookCapabilities;
 use GruffPhp\Results\Diff\ChangedLineRange;
 use GruffPhp\Results\Diff\DiffException;
 use GruffPhp\Results\Diff\DiffFindingFilter;
@@ -58,7 +59,7 @@ final class HookCommand extends Command
     /**
      * Contract version advertised in every hook payload and capability probe.
      */
-    private const CONTRACT_VERSION = 'gruff.hook.v2';
+    private const CONTRACT_VERSION = HookCapabilities::CONTRACT_VERSION;
 
     /**
      * Baseline schema this hook accepts; anything else is refused rather than read under the wrong matching rules.
@@ -115,7 +116,7 @@ final class HookCommand extends Command
     {
         // A --capabilities probe only needs the feature list, so answer it and skip the scan.
         if ((bool)$input->getOption('capabilities')) {
-            $this->writeJson($output, $this->capabilities());
+            $output->write(HookCapabilities::json());
 
             return Command::SUCCESS;
         }
@@ -475,47 +476,6 @@ final class HookCommand extends Command
         $applied  = (new BaselineFilter())->apply($baseline, $findings, false, $inventory);
 
         return ['findings' => $applied['findings'], 'statuses' => $applied['statuses'], 'path' => $baselinePath];
-    }
-
-    /**
-     * Answers a `--capabilities` probe so a caller can check the contract version and features before a real run.
-     *
-     * @return array<string, mixed> - JSON-ready capabilities payload for the `--capabilities` probe.
-     */
-    private function capabilities(): array
-    {
-        return [
-            'contractVersion' => self::CONTRACT_VERSION,
-            'analyzer' => [
-                'name' => 'gruff-php',
-                'version' => GruffApplication::VERSION,
-            ],
-            'supports' => [
-                'baseline' => true,
-                'baselineV3' => true,
-                'changedRanges' => true,
-                'confidenceGate' => true,
-                'deepScanBudget' => true,
-                'diagnostics' => true,
-                'diff' => true,
-                'ignoreReport' => true,
-                'metadata' => true,
-                'newOnly' => true,
-                'scopeField' => true,
-                'sizeBandCrossings' => true,
-                'stableIdentity' => true,
-            ],
-            'flags' => [
-                'baseline' => '--baseline',
-                'changedRanges' => '--changed-ranges',
-                'deepScanBudget' => '--deep-scan-budget',
-                'diff' => '--diff',
-                'failOnDiagnostics' => '--fail-on-diagnostics',
-                'minConfidence' => '--min-confidence',
-                'sizeBandCrossings' => '--report-size-crossings',
-            ],
-            'flagOrder' => 'any',
-        ];
     }
 
     /**

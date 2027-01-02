@@ -25,6 +25,7 @@ final class AnalysisUnit
      * @param list<Stmt>            $statements  - Parsed top-level statements.
      * @param list<Token>           $tokens      - Parser tokens retained for analysis.
      * @param list<ParseDiagnostic> $diagnostics - Parse failures or nonfatal limit notices; empty when none were recorded.
+     * @param list<Node>|null       $nodes       - Every node of the file in preorder; null makes the first reader list them.
      */
     public function __construct(
         public readonly SourceFile $file,
@@ -32,7 +33,18 @@ final class AnalysisUnit
         public array $statements,
         public array $tokens,
         public readonly array $diagnostics,
+        private ?array $nodes = null,
     ) {
+    }
+
+    /**
+     * Lists every node of the file, each before its children, so rules need no tree walk of their own.
+     *
+     * @return list<Node> - Preorder list; empty without an AST or after release.
+     */
+    public function nodes(): array
+    {
+        return $this->nodes ??= SyntaxTree::flatten($this->statements);
     }
 
     /**
@@ -119,42 +131,12 @@ final class AnalysisUnit
 
 
 
-        foreach ($this->statements as $statement) {
-            self::breakParentLinks($statement);
+        foreach ($this->nodes() as $node) {
+            $node->setAttribute('parent', null);
         }
+        $this->nodes      = null;
         $this->source     = '';
         $this->statements = [];
         $this->tokens     = [];
-    }
-
-    /**
-     * Clears parent attributes throughout a subtree to break the AST's parent-child reference cycles.
-     *
-     * @param Node $node - Root of the subtree whose parent links are cleared in place.
-     *
-     * @return void - Parent attributes are null throughout the subtree.
-     */
-    private static function breakParentLinks(Node $node): void
-    {
-        $node->setAttribute('parent', null);
-
-        foreach ($node->getSubNodeNames() as $subNodeName) {
-            $subNodeValue = $node->{$subNodeName};
-
-            if ($subNodeValue instanceof Node) {
-                self::breakParentLinks($subNodeValue);
-                continue;
-            }
-
-            if (is_array($subNodeValue)) {
-
-                foreach ($subNodeValue as $item) {
-
-                    if ($item instanceof Node) {
-                        self::breakParentLinks($item);
-                    }
-                }
-            }
-        }
     }
 }

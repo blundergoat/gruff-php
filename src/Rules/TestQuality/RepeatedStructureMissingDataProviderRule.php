@@ -176,11 +176,24 @@ final readonly class RepeatedStructureMissingDataProviderRule implements RuleInt
                 continue;
             }
 
-            /** @var array<string, list<Stmt\ClassMethod>> $groups - Retains every matching method until the complete group is reported. */
-            $groups = [];
+            $candidates = [];
+            $alike      = [];
             foreach ($class->getMethods() as $method) {
                 $statements = array_values(array_filter($method->stmts ?? [], static fn (Stmt $statement): bool => !$statement instanceof Stmt\Nop));
                 if (!TestQualityNodeHelper::isTestMethod($method) || count($statements) < 2 || $this->isGroupTableDriven($method, $statements)) {
+                    continue;
+                }
+
+                // Tests with the same shape have the same statement types in the same order, so this outline rules out most methods cheaply.
+                $outline         = implode(',', array_map(static fn (Stmt $statement): string => $statement::class, $statements));
+                $candidates[]    = [$outline, $method, $statements];
+                $alike[$outline] = ($alike[$outline] ?? 0) + 1;
+            }
+
+            /** @var array<string, list<Stmt\ClassMethod>> $groups - Retains every matching method until the complete group is reported. */
+            $groups = [];
+            foreach ($candidates as [$outline, $method, $statements]) {
+                if ($alike[$outline] < self::MIN_GROUP_SIZE) {
                     continue;
                 }
 

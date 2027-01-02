@@ -78,20 +78,21 @@ final class FunctionComplexity
         $ccn = 1;
 
 
-        foreach (NodeIndex::bodyDescendants($node) as $child) {
+        $counts = NodeIndex::bodyCounts($node);
+        foreach ([...self::BRANCH_STATEMENT_TYPES, ...self::BRANCH_EXPRESSION_TYPES] as $class) {
+            $ccn += $counts[$class] ?? 0;
+        }
 
-            if (self::isDecisionNode($child)) {
-                $ccn++;
+        foreach (NodeIndex::descendantsOfAny($node, [Stmt\Case_::class, Expr\Match_::class]) as $child) {
+            if ($child instanceof Stmt\Case_) {
+                // A null case condition marks the default branch, which adds no decision.
+                $ccn += $child->cond === null ? 0 : 1;
+                continue;
             }
-
-
-            if ($child instanceof Expr\Match_) {
-
-                foreach ($child->arms as $arm) {
-                    // The default arm has no conditions, so it adds nothing.
-                    if ($arm->conds !== null) {
-                        $ccn += count($arm->conds);
-                    }
+            foreach ($child->arms as $arm) {
+                // The default arm has no conditions, so it adds nothing.
+                if ($arm->conds !== null) {
+                    $ccn += count($arm->conds);
                 }
             }
         }
@@ -99,42 +100,6 @@ final class FunctionComplexity
         $cyclomaticCache[$node] = $ccn;
 
         return $ccn;
-    }
-
-    /**
-     * Identifies the statement, expression and non-default case nodes counted as one decision.
-     *
-     * @param Node $child - Body descendant being classified as a decision point or not.
-     *
-     * @return bool - True when the node is counted as a decision point.
-     */
-    private static function isDecisionNode(Node $child): bool
-    {
-        // A null case condition marks the default branch, which adds no decision.
-        return self::isInstanceOfAny($child, self::BRANCH_STATEMENT_TYPES)
-            || self::isInstanceOfAny($child, self::BRANCH_EXPRESSION_TYPES)
-            || ($child instanceof Stmt\Case_ && $child->cond !== null);
-    }
-
-    /**
-     * Reports whether a node is an instance of any of the given classes.
-     *
-     * @param Node                      $node - Node whose runtime class is tested against the candidates.
-     * @param list<class-string<Node>> $classes - Classes checked in order until one matches the node.
-     *
-     * @return bool - True when the node matches one candidate class.
-     */
-    private static function isInstanceOfAny(Node $node, array $classes): bool
-    {
-
-        foreach ($classes as $class) {
-            if ($node instanceof $class) {
-
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
