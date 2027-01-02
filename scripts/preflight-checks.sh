@@ -226,7 +226,7 @@ version_consistency_check() {
     # shellcheck disable=SC2016
     php -r '
 $releaseVersion = $argv[1] ?? "";
-$applicationPath = "src/Cli/Application.php";
+$capabilitiesPath = "src/Cli/HookCapabilities.php";
 $changelogPath = "CHANGELOG.md";
 $binaryPath = "bin/gruff-php";
 $errors = [];
@@ -240,13 +240,13 @@ if ($releaseVersion !== "" && !preg_match("/^[0-9]+\.[0-9]+\.[0-9]+$/", $release
     $fail("release version must look like X.Y.Z, got: " . $releaseVersion);
 }
 
-$applicationBody = file_get_contents($applicationPath);
+$capabilitiesBody = file_get_contents($capabilitiesPath);
 // Report a missing application version source with the path to restore.
-if ($applicationBody === false) {
-    $fail("could not read " . $applicationPath);
+if ($capabilitiesBody === false) {
+    $fail("could not read " . $capabilitiesPath);
     $applicationVersion = "";
-} elseif (!preg_match("/public const VERSION = \x27([^\x27]+)\x27;/", $applicationBody, $match)) {
-    $fail("could not read Application::VERSION from " . $applicationPath);
+} elseif (!preg_match("/public const ANALYZER_VERSION = \x27([^\x27]+)\x27;/", $capabilitiesBody, $match)) {
+    $fail("could not read HookCapabilities::ANALYZER_VERSION from " . $capabilitiesPath);
     $applicationVersion = "";
 } else {
     $applicationVersion = $match[1];
@@ -269,7 +269,7 @@ if ($cliStatus !== 0) {
 
 // The displayed CLI version must match the source constant used by the package.
 if ($applicationVersion !== "" && $cliVersion !== "" && $applicationVersion !== $cliVersion) {
-    $fail("Application::VERSION " . $applicationVersion . " does not match CLI version " . $cliVersion);
+    $fail("HookCapabilities::ANALYZER_VERSION " . $applicationVersion . " does not match CLI version " . $cliVersion);
 }
 
 $changelogBody = file_get_contents($changelogPath);
@@ -915,7 +915,7 @@ Runs the standard preflight gate:
 
 Options:
   --release-version X.Y.Z
-                   Require the CLI, Application::VERSION, and CHANGELOG.md to
+                   Require the CLI, hook version, and CHANGELOG.md to
                    match a dated release version.
   --mutate-diff    Run Infection using edited PHPUnit unit test files only.
   --mutate-full    Run the full Infection mutation suite against unit tests.

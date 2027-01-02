@@ -72,7 +72,8 @@ final readonly class PrivateReflectionRule implements RuleInterface
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
         $scopes = TestQualityNodeHelper::testScopes($analysisUnit);
-        if ($scopes === []) {
+        // Every access this rule reports needs one of these names in the source. Without them, skip the walk that tracks each variable.
+        if ($scopes === [] || preg_match('/reflection|setaccessible|bind/i', $analysisUnit->source) !== 1) {
             return [];
         }
         $findings = [];

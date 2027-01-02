@@ -160,7 +160,7 @@ final readonly class CyclomaticComplexityRule implements RuleInterface
         $ccn = FunctionComplexity::computeCyclomaticComplexity($node);
 
         // Collapse multiple non-default choices to one decision; default-only dispatches contribute none.
-        foreach (NodeIndex::bodyDescendants($node) as $child) {
+        foreach (NodeIndex::descendantsOfAny($node, [Stmt\Switch_::class, Expr\Match_::class]) as $child) {
             // A switch's non-default cases were each counted once.
             if ($child instanceof Stmt\Switch_) {
                 $cases = count(array_filter($child->cases, static fn (Stmt\Case_ $case): bool => $case->cond !== null));

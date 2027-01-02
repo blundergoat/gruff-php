@@ -503,7 +503,7 @@ the file's only class with the same severity, because splitting the class settle
 | Rule ID | Name | Severity | Confidence | Enabled By Default |
 | --- | --- | --- | --- | --- |
 | `test-quality.data-provider-annotation` | Data provider annotation | `advisory` | `high` | yes |
-| `test-quality.discarded-check` | Discarded PHPUnit constraint | `warning` | `medium` | no |
+| `test-quality.discarded-check` | Discarded PHPUnit constraint | `warning` | `medium` | yes |
 | `test-quality.empty-data-provider` | Empty data provider | `error` | `high` | yes |
 | `test-quality.exception-type-only` | Exception type-only assertion | `advisory` | `medium` | yes |
 | `test-quality.global-state-mutation` | Global state mutation in test | `warning` | `medium` | yes |
@@ -527,7 +527,7 @@ It still reports writes, non-public reads and reads where the class or visibilit
 Creating an object with `newInstanceWithoutConstructor()` is not enough for a finding, because it reads nothing hidden.
 `bindTo()` and `Closure::bind()` report only when their scope argument names a class other than the test's own.
 
-Enable `rules.test-quality.discarded-check.enabled` to find PHPUnit `equalTo()` and `identicalTo()` constraints discarded in a test or used as boolean operands. A callback that returns `$this->equalTo($expected) && $ready` tests the constraint object's truthiness. Pass the actual callback arguments to assertions or consume the constraint with `with()` or `assertThat()`. Gruff resolves PHPUnit `TestCase` and `Assert` imports, including aliases. For a custom parent ending in `TestCase`, it also requires `$this->createMock()` or `$this->getMockBuilder()` in the test. Precision is unmeasured.
+`test-quality.discarded-check` reports PHPUnit `equalTo()` and `identicalTo()` constraints discarded in a test or used as boolean operands. A callback that returns `$this->equalTo($expected) && $ready` tests the constraint object's truthiness. Pass the actual callback arguments to assertions or consume the constraint with `with()` or `assertThat()`. Gruff resolves PHPUnit `TestCase` and `Assert` imports, including aliases. For a custom parent ending in `TestCase`, it also requires `$this->createMock()` or `$this->getMockBuilder()` in the test. Precision is unmeasured.
 
 `test-quality.data-provider-annotation` skips a test that already has the attribute, and a project whose `composer.json` still allows PHPUnit 9.
 

@@ -4,6 +4,8 @@
 declare(strict_types=1);
 
 use GruffPhp\Cli\Application;
+use GruffPhp\Cli\HookCapabilities;
+use GruffPhp\Cli\RuntimeRestart;
 
 // Without a php.ini, PHP prints its warnings to standard output, where they would break a report. Send them to the error output.
 // A host can disable either function. PHP's own settings apply then.
@@ -22,6 +24,21 @@ $autoloadCandidates   = [
 
 foreach ($autoloadCandidates as $autoloadPath) {
     if (is_string($autoloadPath) && is_file($autoloadPath)) {
+        $typed = array_slice($_SERVER['argv'] ?? [], 1);
+
+        // Let Symfony handle inherited verbosity, including quiet and silent output.
+        $verbosity = $_ENV['SHELL_VERBOSITY'] ?? $_SERVER['SHELL_VERBOSITY'] ?? (function_exists('getenv') ? getenv('SHELL_VERBOSITY') : null);
+        if (PHP_VERSION_ID >= 80300 && (int) $verbosity === 0
+            && in_array($typed, [['hook', '--capabilities'], ['hook', '--capabilities', '--format', 'json']], true)
+        ) {
+            require __DIR__ . '/../src/Cli/HookCapabilities.php';
+            echo HookCapabilities::json();
+            exit(0);
+        }
+
+        require __DIR__ . '/../src/Cli/RuntimeRestart.php';
+        RuntimeRestart::whenFaster(__FILE__);
+
         require $autoloadPath;
 
         // PHP's built-in limit of 128 MB is too low for a project with tens of thousands of findings. A higher limit stays as it is.

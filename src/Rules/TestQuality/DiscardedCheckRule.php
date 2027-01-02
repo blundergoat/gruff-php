@@ -21,7 +21,7 @@ use PhpParser\Node\Stmt;
 /** Finds PHPUnit equality constraints constructed in a test and discarded without comparing a value. */
 final readonly class DiscardedCheckRule implements RuleInterface
 {
-    /** Identifier for the opt-in discarded constraint rule. */
+    /** Identifier for the discarded constraint rule. */
     public const ID = 'test-quality.discarded-check';
 
     /** @return RuleDefinition - Catalogue metadata for the supported PHPUnit constraint factories. */
@@ -34,7 +34,6 @@ final readonly class DiscardedCheckRule implements RuleInterface
             tier: RuleTier::V01,
             defaultSeverity: Severity::Warning,
             confidence: Confidence::Medium,
-            isEnabledByDefault: false,
             description: 'Flags PHPUnit equalTo() and identicalTo() constraints that a test discards or uses as boolean operands.',
             falsePositiveShapes: [[
                 'shape' => 'A custom test base supplies its own constraint and mock factory methods.',

@@ -5,8 +5,18 @@ declare(strict_types=1);
 namespace GruffPhp\Tests\Parser;
 
 use GruffPhp\Engine\Parser\PhpFileParser;
+use GruffPhp\Engine\Parser\SyntaxTree;
 use GruffPhp\Engine\Source\SourceFile;
+use PhpParser\Node;
+use PhpParser\NodeFinder;
+use PhpParser\NodeVisitor\NameResolver;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use ReflectionClass;
+use ReflectionNamedType;
+use SplFileInfo;
 
 /**
  * Covers conversion of PHP source fixtures into analysis units.
@@ -16,6 +26,77 @@ use PHPUnit\Framework\TestCase;
  */
 final class PhpFileParserTest extends TestCase
 {
+    /**
+     * Discover concrete node types from the installed parser so upgrades exercise new classes too.
+     *
+     * @return iterable<string, array{class-string<Node>}> - One case per concrete node, excluding aliases.
+     */
+    public static function parserNodeClasses(): iterable
+    {
+        $directory = dirname((string) (new ReflectionClass(Node::class))->getFileName()) . '/Node/';
+        $files = new RecursiveDirectoryIterator($directory, RecursiveDirectoryIterator::SKIP_DOTS);
+        foreach (new RecursiveIteratorIterator($files) as $file) {
+            if (!$file instanceof SplFileInfo || $file->getExtension() !== 'php') {
+                continue;
+            }
+            $relative = substr($file->getPathname(), strlen($directory), -4);
+            $class = Node::class . '\\' . str_replace('/', '\\', $relative);
+            if (is_a($class, Node::class, true)) {
+                $reflection = new ReflectionClass($class);
+                if ($reflection->isInstantiable() && $reflection->getName() === $class) {
+                    yield $class => [$class];
+                }
+            }
+        }
+    }
+
+    /**
+     * Put distinct nodes in every child slot. NodeFinder uses php-parser's NodeTraverser, so a skipped field or
+     * a different order changes the object list. The synthetic shapes test traversal without resolving names.
+     *
+     * @param class-string<Node> $class - Concrete parser node to exercise.
+     *
+     * @return void - Checks the initial walk and the later subtree walk against the same preorder.
+     */
+    #[DataProvider('parserNodeClasses')]
+    public function testEveryParserNodeMatchesTheTraverser(string $class): void
+    {
+        $reflection = new ReflectionClass($class);
+        $root = $reflection->newInstanceWithoutConstructor();
+        foreach ($root->getSubNodeNames() as $field) {
+            $type = $reflection->getProperty($field)->getType();
+            $root->{$field} = self::childFixture($type instanceof ReflectionNamedType ? $type->getName() : null);
+        }
+
+        $expected = (new NodeFinder())->findInstanceOf([$root], Node::class);
+        self::assertSame($expected, SyntaxTree::flatten([$root]));
+        self::assertSame($expected, SyntaxTree::connect([$root], $this->createStub(NameResolver::class)));
+    }
+
+    /**
+     * Fill structural fields without using the production list of leaves or ignored flags.
+     *
+     * @param string|null $type - Native property type, or null for an untyped child slot.
+     *
+     * @return mixed - A compatible child, ordered pair of children or scalar flag.
+     */
+    private static function childFixture(?string $type): mixed
+    {
+        return match ($type) {
+            'bool' => true,
+            'int' => 1,
+            'float' => 1.0,
+            'string' => 'text',
+            'array' => [new Node\Stmt\Nop(), new Node\Stmt\Nop()],
+            Node\Name::class => new Node\Name('T'),
+            Node\Identifier::class => new Node\Identifier('id'),
+            Node\VarLikeIdentifier::class => new Node\VarLikeIdentifier('field'),
+            Node\Stmt\Else_::class => new Node\Stmt\Else_(),
+            Node\Stmt\Finally_::class => new Node\Stmt\Finally_(),
+            default => new Node\Expr\Variable('child'),
+        };
+    }
+
     /**
      * Verify suppression diagnostics honor the structural tokenization budget.
      * @return void - The bounded unit retains the real unknown warning and ignores its lookalike in a string.

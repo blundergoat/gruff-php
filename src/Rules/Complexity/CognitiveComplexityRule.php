@@ -12,6 +12,7 @@ use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Rules\Size\LimitBand;
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Parser\SyntaxTree;
 use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
@@ -44,6 +45,24 @@ final readonly class CognitiveComplexityRule implements RuleInterface
      * Stable rule identifier for cognitive complexity findings.
      */
     public const ID = 'complexity.cognitive';
+
+    /**
+     * Node classes that can add to the score. A body without any of them scores zero.
+     */
+    private const SCORED = [
+        Stmt\If_::class => true,
+        Stmt\Switch_::class => true,
+        Stmt\For_::class => true,
+        Stmt\Foreach_::class => true,
+        Stmt\While_::class => true,
+        Stmt\Do_::class => true,
+        Stmt\TryCatch::class => true,
+        Stmt\Break_::class => true,
+        Stmt\Continue_::class => true,
+        Stmt\Goto_::class => true,
+        Expr\Ternary::class => true,
+        Expr\Match_::class => true,
+    ];
 
     /**
      * Describes the cognitive-complexity rule for the registry and reports.
@@ -159,6 +178,12 @@ final readonly class CognitiveComplexityRule implements RuleInterface
      */
     public static function computeCognitiveComplexity(Node $node): int
     {
+        $counts = NodeIndex::bodyCounts($node);
+        // Most methods are straight-line code, which scores nothing without a walk.
+        if ($counts !== [] && array_intersect_key(self::SCORED, $counts) === []) {
+            return 0;
+        }
+
         $body = $node->stmts ?? [];
 
         return self::walkStatements($body, 0);
@@ -357,7 +382,7 @@ final readonly class CognitiveComplexityRule implements RuleInterface
     {
         $total = 0;
 
-        foreach ($node->getSubNodeNames() as $name) {
+        foreach (SyntaxTree::childFields($node) as $name) {
             foreach (is_array($node->$name) ? $node->$name : [$node->$name] as $child) {
                 if ($child instanceof $kind) {
                     $total += self::walkNode($child, $nesting);

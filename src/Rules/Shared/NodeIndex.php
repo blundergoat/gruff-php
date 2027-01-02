@@ -5,14 +5,13 @@ declare(strict_types=1);
 namespace GruffPhp\Rules\Shared;
 
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Parser\SyntaxTree;
 use PhpParser\Node;
 use PhpParser\Node\Expr\Closure;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Function_;
 use PhpParser\Node\Stmt\Nop;
-use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitorAbstract;
 use WeakMap;
 
 /**
@@ -26,7 +25,7 @@ final class NodeIndex
      * Caches preorder node buckets under each analysis unit.
      * The universal Node and NodeAbstract types are not indexed.
      *
-     * @var WeakMap<AnalysisUnit, array<class-string<Node>, list<Node>>>|null - Unit buckets, or null before indexing begins.
+     * @var WeakMap<AnalysisUnit, UnitNodes>|null - Unit buckets, or null before indexing begins.
      */
     private static ?WeakMap $cache = null;
 
@@ -46,12 +45,11 @@ final class NodeIndex
     private static ?WeakMap $logicalLineCountCache = null;
 
     /**
-     * Process-wide cache of class hierarchy keys per concrete node class, so
-     * each visitor instance can reuse parent/interface lookups across files.
+     * Caches how often each node class occurs in a body, so a rule can skip bodies without the nodes it looks for.
      *
-     * @var array<class-string<Node>, list<class-string<Node>>> - Reusable index keys, excluding the universal node types.
+     * @var WeakMap<Node, array<class-string<Node>, int>>|null - Counts per body, or null before the first request.
      */
-    private static array $hierarchyCache = [];
+    private static ?WeakMap $bodyCountCache = null;
 
     /**
      * Remove a unit's class-index entry before its AST is released.
@@ -81,10 +79,8 @@ final class NodeIndex
      */
     public static function nodesOf(AnalysisUnit $analysisUnit, string $class): array
     {
-        $byClass = self::index($analysisUnit);
-        /** @var list<T> $nodes - Cached entries are keyed by the exact requested class-string. */
-
-        $nodes = $byClass[$class] ?? [];
+        /** @var list<T> $nodes - The group holds only nodes of the requested class. */
+        $nodes = self::index($analysisUnit)->of($class);
 
         return $nodes;
     }
@@ -103,18 +99,14 @@ final class NodeIndex
 
         if (count($classes) === 1) {
             // Single class needs no dedup, so hand back its cached preorder list directly.
-            return $byClass[$classes[0]] ?? [];
+            return $byClass->of($classes[0]);
         }
 
         $combined = [];
         // Union the buckets for each requested class.
         foreach ($classes as $class) {
-            // Skip a class the unit never used.
-            if (!isset($byClass[$class])) {
-                continue;
-            }
             // Key by object id so a node matching two classes is kept only once.
-            foreach ($byClass[$class] as $node) {
+            foreach ($byClass->of($class) as $node) {
                 $combined[spl_object_id($node)] = $node;
             }
         }
@@ -151,24 +143,50 @@ final class NodeIndex
      */
     public static function descendantsOfAny(Node $node, array $classes): array
     {
-        if ($classes === [] || self::bodyDescendants($node) === []) {
-
-            return [];
-        }
-
-        $matches = [];
-
-        foreach (self::bodyDescendants($node) as $descendant) {
-
+        $wanted = [];
+        foreach (self::bodyCounts($node) as $present => $count) {
             foreach ($classes as $class) {
-                if ($descendant instanceof $class) {
-                    $matches[] = $descendant;
+                if (is_a($present, $class, true)) {
+                    $wanted[$present] = $class;
                     break;
                 }
             }
         }
+        if ($wanted === []) {
+            return [];
+        }
+
+        $matches = [];
+        foreach (self::bodyDescendants($node) as $descendant) {
+            $requested = $wanted[$descendant::class] ?? null;
+            if ($requested !== null && $descendant instanceof $requested) {
+                $matches[] = $descendant;
+            }
+        }
 
         return $matches;
+    }
+
+    /**
+     * Counts the nodes of a function-like body by their own class.
+     *
+     * @param Node $node - Function-like node whose body should be counted.
+     *
+     * @return array<class-string<Node>, int> - Occurrences per node class; empty for anything without a body.
+     */
+    public static function bodyCounts(Node $node): array
+    {
+        self::$bodyCountCache ??= new WeakMap();
+        $counts = self::$bodyCountCache[$node] ?? null;
+        if ($counts === null) {
+            $counts = [];
+            foreach (self::bodyDescendants($node) as $descendant) {
+                $counts[$descendant::class] = ($counts[$descendant::class] ?? 0) + 1;
+            }
+            self::$bodyCountCache[$node] = $counts;
+        }
+
+        return $counts;
     }
 
     /**
@@ -214,156 +232,26 @@ final class NodeIndex
      *
      * @param AnalysisUnit $analysisUnit - Parsed unit whose AST supplies the cached buckets.
      *
-     * @return array<class-string<Node>, list<Node>> - Preorder buckets; Node and NodeAbstract are excluded.
+     * @return UnitNodes - Preorder buckets; Node and NodeAbstract are excluded.
      */
-    private static function index(AnalysisUnit $analysisUnit): array
+    private static function index(AnalysisUnit $analysisUnit): UnitNodes
     {
         self::$cache ??= new WeakMap();
-        $cached      = self::$cache[$analysisUnit] ?? null;
-        if ($cached !== null) {
 
-            return $cached;
-        }
-
-        $hierarchyCacheRef = &self::$hierarchyCache;
-        $visitor           = new class ($hierarchyCacheRef) extends NodeVisitorAbstract {
-            /** @var array<class-string<Node>, list<Node>> - Preorder buckets collected for indexed hierarchy types. */
-            private array $nodesByClass = [];
-
-            /**
-             * Wires the walk to the shared, process-wide class-hierarchy cache.
-             *
-             * @param array<class-string<Node>, list<class-string<Node>>> $hierarchyCache - Shared, process-wide cache of class hierarchy keys.
-             */
-            public function __construct(private array &$hierarchyCache)
-            {
-            }
-
-            /**
-             * Index a visited node under its concrete class and supported ancestor and interface keys.
-             *
-             * @param Node $node - Node currently being traversed.
-             *
-             * @return null - Leaves the node unchanged and continues traversal into its children.
-             */
-            public function enterNode(Node $node): null
-            {
-                $concrete = $node::class;
-                // Compute this concrete class's full key set once, then cache it process-wide.
-                if (!isset($this->hierarchyCache[$concrete])) {
-                    /** @var list<class-string<Node>> $hierarchy - Node hierarchy keys; narrows the dynamic class name for PHPStan. */
-                    $hierarchy = [$concrete];
-                    /** @var array<string, class-string<Node>> $parents - Parent class names for this Node implementation. */
-                    $parents = class_parents($concrete) ?: [];
-                    // Index under each ancestor class too, so a base-class lookup finds the node.
-                    foreach ($parents as $parent) {
-                        // Skip PhpParser's abstract base; no rule queries by it.
-                        if ($parent === 'PhpParser\NodeAbstract') {
-                            continue;
-                        }
-                        $hierarchy[] = $parent;
-                    }
-                    /** @var array<string, class-string<Node>> $implements - Interface names returned for the concrete node class. */
-                    $implements = class_implements($concrete) ?: [];
-
-                    foreach ($implements as $interface) {
-                        // Skip the universal Node interface; every node has it, so it is no filter.
-                        if ($interface === 'PhpParser\Node') {
-                            continue;
-                        }
-                        $hierarchy[] = $interface;
-                    }
-                    $this->hierarchyCache[$concrete] = $hierarchy;
-                }
-
-
-                foreach ($this->hierarchyCache[$concrete] as $key) {
-                    $this->nodesByClass[$key][] = $node;
-                }
-
-                return null;
-            }
-
-            /**
-             * Return the accumulated buckets for indexed node hierarchy types.
-             *
-             * @return array<class-string<Node>, list<Node>> - Indexed nodes in preorder within each bucket.
-             */
-            public function nodesByClass(): array
-            {
-                return $this->nodesByClass;
-            }
-        };
-
-        $nodeTraverser = new NodeTraverser();
-        $nodeTraverser->addVisitor($visitor);
-        $nodeTraverser->traverse($analysisUnit->statements);
-
-        self::$cache[$analysisUnit] = $visitor->nodesByClass();
-
-        // nodesByClass() preserves the non-null return type because self::$cache offset access remains nullable to static analysis.
-        return $visitor->nodesByClass();
+        return self::$cache[$analysisUnit] ??= new UnitNodes($analysisUnit->nodes());
     }
 
     /**
      * Walks a function-like body once and returns its descendants in preorder, memoised against the node.
      *
-     * @param Node $node - Function-like node confirmed to carry a body; its statements are walked once and memoised.
+     * @param ClassMethod|Function_|Closure $node - Callable whose statements are walked once and memoised.
      *
      * @return list<Node> - body descendants in preorder; empty when the body holds no statements.
      */
-    private static function bodyIndex(Node $node): array
+    private static function bodyIndex(ClassMethod|Function_|Closure $node): array
     {
         self::$bodyCache ??= new WeakMap();
-        $cached          = self::$bodyCache[$node] ?? null;
-        if ($cached !== null) {
 
-            return $cached;
-        }
-
-        $visitor = new class extends NodeVisitorAbstract {
-            /** @var list<Node> - Body descendants collected in traversal order. */
-            private array $nodes = [];
-
-            /**
-             * Appends each visited body descendant to the source-order list.
-             *
-             * @param Node $node - Node currently being traversed.
-             *
-             * @return null - the PhpParser visitor signal to leave the node unchanged and keep descending into the body.
-             */
-            public function enterNode(Node $node): null
-            {
-                $this->nodes[] = $node;
-
-                return null;
-            }
-
-            /**
-             * Returns the body descendants in the source order the walk visited them.
-             *
-             * @return list<Node> - body descendants in the source order the preorder walk visited them.
-             */
-            public function nodes(): array
-            {
-                return $this->nodes;
-            }
-        };
-
-        $statements = [];
-
-        if ($node instanceof ClassMethod || $node instanceof Function_ || $node instanceof Closure) {
-            // A body that was never populated yields an empty walk.
-            $statements = $node->stmts ?? [];
-        }
-
-        $nodeTraverser = new NodeTraverser();
-        $nodeTraverser->addVisitor($visitor);
-        $nodeTraverser->traverse($statements);
-
-        self::$bodyCache[$node] = $visitor->nodes();
-
-        // nodes() preserves the non-null return type because self::$bodyCache offset access remains nullable to static analysis.
-        return $visitor->nodes();
+        return self::$bodyCache[$node] ??= SyntaxTree::flatten($node->stmts ?? []);
     }
 }

@@ -35,7 +35,7 @@ final class Application extends SymfonyApplication
     /**
      * Version shown by --version and recorded in analysis reports.
      */
-    public const VERSION = '0.9.0';
+    public const VERSION = HookCapabilities::ANALYZER_VERSION;
 
     /**
      * Registers the Gruff commands available through the gruff-php entry point.

@@ -11,12 +11,13 @@ report contracts.
 `scripts/bump-version.sh <X.Y.Z> [--release-date YYYY-MM-DD]` is the single
 entry point for version stamps. It rewrites, in one run:
 
-- `Application::VERSION` in `src/Cli/Application.php`;
+- `HookCapabilities::ANALYZER_VERSION` in `src/Cli/HookCapabilities.php`;
 - the `| Current source |` row in `README.md`;
 - the header and JSON-example stamps in `docs/gruff-cli-summary.md`;
 - the `## X.Y.Z - Unreleased` CHANGELOG heading (dated, non-prerelease bumps only).
 
-CLI golden fixtures never need regeneration: `tests/Console/AnalyseCliTest.php`
+`Application::VERSION` uses the hook version constant. CLI golden fixtures
+need no regeneration. `tests/Console/AnalyseCliTest.php`
 normalises golden version stamps to `Application::VERSION` at compare time, and
 the version-sensitive console assertions derive from the constant directly.
 
@@ -26,13 +27,13 @@ During development the repo carries a prerelease version (for example
 touched files:
 
 ```sh
-git checkout -- src/Cli/Application.php CHANGELOG.md README.md docs/gruff-cli-summary.md
+git checkout -- src/Cli/HookCapabilities.php CHANGELOG.md README.md docs/gruff-cli-summary.md
 ```
 
 ## Preflight
 
 Run the local check suite before tagging. The preflight's first step verifies
-`Application::VERSION` against the CLI, the CHANGELOG heading, the README
+`HookCapabilities::ANALYZER_VERSION` against the CLI, the CHANGELOG heading, the README
 stamp, and both summary-doc stamps, and names the exact stale file when any
 drift:
 

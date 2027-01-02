@@ -12,7 +12,7 @@ set -euo pipefail
 #   scripts/bump-version.sh 0.2.0-dev   # post-release dev bump
 #
 # Behaviour:
-#   - Rewrites Application::VERSION in src/Cli/Application.php.
+#   - Rewrites HookCapabilities::ANALYZER_VERSION in src/Cli/HookCapabilities.php.
 #   - Rewrites the README "Current source" stamp and the docs/gruff-cli-summary.md
 #     header/JSON-example stamps to the new version.
 #   - If the new version is not a prerelease tag and CHANGELOG.md still has an
@@ -27,7 +27,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-APPLICATION_PHP="src/Cli/Application.php"
+CAPABILITIES_PHP="src/Cli/HookCapabilities.php"
 CHANGELOG="CHANGELOG.md"
 README_MD="README.md"
 SUMMARY_DOC="docs/gruff-cli-summary.md"
@@ -76,8 +76,8 @@ if [[ -n "$RELEASE_DATE" && ! "$RELEASE_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
   exit 1
 fi
 
-if [[ ! -f "$APPLICATION_PHP" ]]; then
-  echo "error: $APPLICATION_PHP not found (run from project root)" >&2
+if [[ ! -f "$CAPABILITIES_PHP" ]]; then
+  echo "error: $CAPABILITIES_PHP not found (run from project root)" >&2
   exit 1
 fi
 
@@ -86,10 +86,10 @@ CURRENT_VERSION="$(php -r '
   $path = $argv[1];
   $body = file_get_contents($path);
   if ($body === false) { exit(1); }
-  if (!preg_match("/public const VERSION = \x27([^\x27]+)\x27;/", $body, $match)) { exit(2); }
+  if (!preg_match("/public const ANALYZER_VERSION = \x27([^\x27]+)\x27;/", $body, $match)) { exit(2); }
   echo $match[1];
-' "$APPLICATION_PHP")" || {
-  echo "error: could not read Application::VERSION from $APPLICATION_PHP" >&2
+' "$CAPABILITIES_PHP")" || {
+  echo "error: could not read HookCapabilities::ANALYZER_VERSION from $CAPABILITIES_PHP" >&2
   exit 1
 }
 
@@ -153,7 +153,7 @@ update_doc_stamp() {
 }
 
 if [[ "$CURRENT_VERSION" == "$NEW_VERSION" ]]; then
-  echo "Application::VERSION is already $NEW_VERSION; nothing to do."
+  echo "HookCapabilities::ANALYZER_VERSION is already $NEW_VERSION; nothing to do."
 else
   # shellcheck disable=SC2016
   php -r '
@@ -162,7 +162,7 @@ else
     $body = file_get_contents($path);
     if ($body === false) { fwrite(STDERR, "read failed\n"); exit(1); }
     $updated = preg_replace(
-      "/(public const VERSION = )\x27[^\x27]+\x27;/",
+      "/(public const ANALYZER_VERSION = )\x27[^\x27]+\x27;/",
       "$1\x27" . $new . "\x27;",
       $body,
       1,
@@ -171,11 +171,11 @@ else
     if ($updated === null) { fwrite(STDERR, "VERSION replacement failed\n"); exit(1); }
     if ($count !== 1) { fwrite(STDERR, "VERSION constant not found\n"); exit(1); }
     if (file_put_contents($path, $updated) === false) { fwrite(STDERR, "write failed\n"); exit(1); }
-  ' "$APPLICATION_PHP" "$NEW_VERSION"
-  echo "Updated Application::VERSION: $CURRENT_VERSION -> $NEW_VERSION"
+  ' "$CAPABILITIES_PHP" "$NEW_VERSION"
+  echo "Updated HookCapabilities::ANALYZER_VERSION: $CURRENT_VERSION -> $NEW_VERSION"
 fi
 
-# Keep every user-visible version stamp in lockstep with Application::VERSION.
+# Keep every user-visible version stamp in lockstep with HookCapabilities::ANALYZER_VERSION.
 # shellcheck disable=SC2016
 update_doc_stamp "$README_MD" '/\| Current source \| `[^`]+` \|/' "| Current source | \`$NEW_VERSION\` |" 'README current-source stamp'
 update_doc_stamp "$SUMMARY_DOC" '/^gruff-php \S+ summary$/m' "gruff-php $NEW_VERSION summary" 'summary doc header stamp'
@@ -216,4 +216,4 @@ echo "  composer validate --strict"
 echo "  composer check"
 echo "  composer test   # CLI goldens self-normalise to Application::VERSION; no regeneration needed"
 echo "  bash scripts/preflight-checks.sh --release-version $NEW_VERSION   # verifies README/summary-doc stamps"
-echo "  git diff $APPLICATION_PHP $CHANGELOG $README_MD $SUMMARY_DOC"
+echo "  git diff $CAPABILITIES_PHP $CHANGELOG $README_MD $SUMMARY_DOC"

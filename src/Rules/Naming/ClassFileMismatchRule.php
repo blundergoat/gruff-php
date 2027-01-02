@@ -13,12 +13,9 @@ use GruffPhp\Engine\Parser\AnalysisUnit;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
 use GruffPhp\Rules\Contracts\RuleInterface;
-use PhpParser\Node;
+use GruffPhp\Rules\Shared\NodeIndex;
 use PhpParser\Node\Stmt\Class_;
-use PhpParser\Node\Stmt\Enum_;
-use PhpParser\Node\Stmt\Interface_;
-use PhpParser\Node\Stmt\Trait_;
-use PhpParser\NodeFinder;
+use PhpParser\Node\Stmt\ClassLike;
 
 /**
  * Reports a lone named class, interface, trait, or enum whose name differs from the file stem.
@@ -73,20 +70,17 @@ final readonly class ClassFileMismatchRule implements RuleInterface
     public function analyse(AnalysisUnit $analysisUnit, RuleContext $ruleContext): array
     {
         $definition   = $this->definition();
-        $declarations = (new NodeFinder())->find($analysisUnit->statements, static function (Node $node): bool {
-            // An anonymous class has no name to compare with the file, so it never counts as the file's declaration.
-            return ($node instanceof Class_ && !$node->isAnonymous())
-                || $node instanceof Interface_
-                || $node instanceof Trait_
-                || $node instanceof Enum_;
-        });
+        // An anonymous class has no name to compare with the file, so it never counts as the file's declaration.
+        $declarations = array_values(array_filter(
+            NodeIndex::nodesOf($analysisUnit, ClassLike::class),
+            static fn (ClassLike $classLike): bool => !$classLike instanceof Class_ || !$classLike->isAnonymous(),
+        ));
 
         // One file, one type is the convention; a file with no type or several types has no single name to match.
         if (count($declarations) !== 1) {
             return [];
         }
 
-        /** @var Class_|Interface_|Trait_|Enum_ $declaration - Finder predicate restricts results to named class-like declarations. */
         $declaration = $declarations[0];
         $typeName    = $declaration->name?->toString();
 

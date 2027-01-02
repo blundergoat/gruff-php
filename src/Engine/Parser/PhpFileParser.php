@@ -8,9 +8,7 @@ use GruffPhp\Engine\Source\SourceFile;
 use GruffPhp\Rules\RuleRegistry;
 use PhpParser\Error;
 use PhpParser\Node;
-use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
-use PhpParser\NodeVisitor\ParentConnectingVisitor;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PhpToken;
@@ -118,11 +116,7 @@ final readonly class PhpFileParser
                 throw new Error('Source nests too deeply to analyse', ['startLine' => $tooDeepLine]);
             }
 
-            $nodeTraverser = new NodeTraverser();
-            $nodeTraverser->addVisitor(new NameResolver(null, ['preserveOriginalNames' => true, 'replaceNodes' => false]));
-            $nodeTraverser->addVisitor(new ParentConnectingVisitor());
-            /** @var list<\PhpParser\Node\Stmt> $traversed - Visitors preserve the parsed statement list shape. */
-            $traversed = $nodeTraverser->traverse($statements);
+            $nodes = SyntaxTree::connect($statements, new NameResolver(null, ['preserveOriginalNames' => true, 'replaceNodes' => false]));
 
             // Discard non-comment tokens after parsing to reduce the memory retained in each analysis unit.
 
@@ -139,7 +133,7 @@ final readonly class PhpFileParser
             }
 
 
-            return new AnalysisUnit($file, $source, $traversed, $commentTokens, $directiveDiagnostics);
+            return new AnalysisUnit($file, $source, $statements, $commentTokens, $directiveDiagnostics, $nodes);
         } catch (Error $error) {
             // A file with an unfinished PHP expression still reaches the report as a fatal diagnostic at the parser's best known line.
 

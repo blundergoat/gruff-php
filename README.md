@@ -42,6 +42,14 @@ Run it as a pre-commit hook, a CI gate (`--fail-on`), or the agent's own verific
 
 Runtime dependencies are `nikic/php-parser` plus Symfony Console, Finder, Process, and Yaml.
 
+On Linux, if the pcov coverage extension is active, Gruff can restart PHP once
+with coverage off to speed up scans. Your command-line `-d` settings still win.
+Only direct launches and Composer proxies can restart. Gruff skips the
+restart when a startup script is configured with
+`auto_prepend_file`, the process command line is unreadable or a required
+function is disabled. To keep coverage on while debugging Gruff, run
+`GRUFF_PHP_NO_RESTART=1 vendor/bin/gruff-php analyse .`.
+
 ## Install
 
 Install as a project dev dependency:

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GruffPhp\Tests\Console;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 
 /**
@@ -13,6 +14,107 @@ use Symfony\Component\Process\Process;
  */
 final class AnalyseCliRuntimeTest extends CliTestCase
 {
+    /**
+     * Write a temporary Composer proxy with a startup trace and remove it after running the launcher.
+     * A typed pcov setting must win even after a restart.
+     * The shutdown trace also checks that the replacement clears its private marker.
+     *
+     * @param string|null $coverage - Command-line pcov setting, or null to use the enabled host default.
+     * @param string $disabled - Function unavailable in this child process.
+     * @param bool $optOut - Whether the caller requests the original process.
+     * @param int $starts - Expected number of times PHP runs the launcher.
+     *
+     * @return void - Checks the start count, CLI result, final setting and marker cleanup.
+     */
+    #[TestWith([null, '', false, 2])]
+    #[TestWith(['1', '', false, 2])]
+    #[TestWith(['1', '', true, 1])]
+    #[TestWith(['1', 'pcntl_exec', false, 1])]
+    #[TestWith(['0', '', false, 1])]
+    public function testPcovRestart(?string $coverage, string $disabled, bool $optOut, int $starts): void
+    {
+        if (PHP_OS_FAMILY !== 'Linux' || !extension_loaded('pcov') || !function_exists('pcntl_exec') || !is_readable('/proc/self/cmdline')) {
+            self::markTestSkipped('The restart needs Linux, pcov, pcntl and a readable process command line.');
+        }
+        if ($coverage === null && !ini_get('pcov.enabled')) {
+            self::markTestSkipped('This case needs pcov enabled at startup.');
+        }
+
+        $probe = <<<'PHP'
+            <?php
+            $GLOBALS['_composer_bin_dir'] = __DIR__;
+            $GLOBALS['_composer_autoload_path'] = getcwd() . '/vendor/autoload.php';
+            fwrite(STDERR, "start\n");
+            register_shutdown_function(static function (): void {
+                fwrite(STDERR, 'pcov=' . ini_get('pcov.enabled') . (getenv('GRUFF_PHP_RESTARTED') === false ? '' : ' marker leaked'));
+            });
+            require 'bin/gruff-php';
+            PHP;
+        $directory = $this->tempDir();
+        try {
+            $proxy = $directory . '/gruff-php';
+            file_put_contents($proxy, $probe);
+            $process = new Process([
+                PHP_BINARY,
+                ...($coverage === null ? [] : ['-d', 'pcov.enabled=' . $coverage]),
+                ...($disabled === '' ? [] : ['-d', 'disable_functions=' . $disabled]),
+                $proxy, '--version',
+            ], self::PROJECT_ROOT, [
+                'GRUFF_PHP_NO_RESTART' => $optOut ? '1' : false,
+                'GRUFF_PHP_RESTARTED' => false,
+            ]);
+            $process->run();
+        } finally {
+            $this->removeDir($directory);
+        }
+
+        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertStringStartsWith('gruff-php ', $process->getOutput());
+        self::assertSame(str_repeat("start\n", $starts) . 'pcov=' . ($coverage ?? '0'), $process->getErrorOutput());
+    }
+
+    /**
+     * Caller code can run before including Gruff. A restart would repeat that work.
+     *
+     * @return void - The custom wrapper writes its trace exactly once.
+     */
+    public function testPcovRestartDoesNotReplayCustomWrappers(): void
+    {
+        $process = new Process([
+            PHP_BINARY, '-d', 'pcov.enabled=1', '-r', 'fwrite(STDERR, "wrapper\n"); require "bin/gruff-php";',
+            '--', '--version',
+        ], self::PROJECT_ROOT, ['GRUFF_PHP_NO_RESTART' => false, 'GRUFF_PHP_RESTARTED' => false]);
+        $process->run();
+
+        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertStringStartsWith('gruff-php ', $process->getOutput());
+        self::assertSame("wrapper\n", $process->getErrorOutput());
+    }
+
+    /**
+     * Write a startup script that records each invocation and remove it after running the launcher.
+     *
+     * @return void - Verifies that PHP never repeats the caller's startup work.
+     */
+    public function testPcovRestartDoesNotRepeatAPrependedScript(): void
+    {
+        $project = $this->tempDir();
+        try {
+            $script = $project . '/startup.php';
+            file_put_contents($script, '<?php fwrite(STDERR, "startup\n");');
+            $process = new Process([
+                PHP_BINARY, '-d', 'pcov.enabled=1', '-d', 'auto_prepend_file=' . $script,
+                self::PROJECT_ROOT . '/bin/gruff-php', '--version',
+            ], $project, ['GRUFF_PHP_NO_RESTART' => false, 'GRUFF_PHP_RESTARTED' => false]);
+            $process->run();
+
+            self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+            self::assertSame("startup\n", $process->getErrorOutput());
+        } finally {
+            $this->removeDir($project);
+        }
+    }
+
     /**
      * Verify the trailing stderr payload has summary fields and omits per-rule totals.
      *

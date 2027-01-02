@@ -12,6 +12,7 @@ use GruffPhp\Results\Finding\RuleTier;
 use GruffPhp\Results\Finding\Severity;
 use GruffPhp\Rules\Size\LimitBand;
 use GruffPhp\Engine\Parser\AnalysisUnit;
+use GruffPhp\Engine\Parser\SyntaxTree;
 use GruffPhp\Rules\Shared\NodeIndex;
 use GruffPhp\Rules\Contracts\RuleContext;
 use GruffPhp\Rules\Contracts\RuleDefinition;
@@ -38,6 +39,20 @@ final readonly class NestingDepthRule implements RuleInterface
      * Stable rule identifier for nesting depth findings.
      */
     public const ID = 'complexity.nesting-depth';
+
+    /**
+     * Node classes that can add a level. A body without any of them has depth zero.
+     */
+    private const NESTING = [
+        Stmt\If_::class => true,
+        Stmt\Switch_::class => true,
+        Stmt\For_::class => true,
+        Stmt\Foreach_::class => true,
+        Stmt\While_::class => true,
+        Stmt\Do_::class => true,
+        Stmt\TryCatch::class => true,
+        Closure::class => true,
+    ];
 
     /**
      * Describes the nesting-depth rule for the registry and reports.
@@ -134,7 +149,13 @@ final readonly class NestingDepthRule implements RuleInterface
      */
     public static function computeMaximumNestingDepth(Node $node): int
     {
-        return self::walkStatements($node->stmts ?? [], 0);
+        $counts = NodeIndex::bodyCounts($node);
+        // Only control flow and closures add depth, so straight-line code needs no walk.
+        if ($counts !== [] && array_intersect_key(self::NESTING, $counts) === []) {
+            return 0;
+        }
+
+        return self::walkStatements($node->stmts ?? [], 0, $counts === [] || isset($counts[Closure::class]));
     }
 
     /**
@@ -142,16 +163,17 @@ final readonly class NestingDepthRule implements RuleInterface
      *
      * @param array<Node> $stmts - Statements to measure in sequence.
      * @param int         $depth - Nesting depth this statement list sits at.
+     * @param bool        $hasClosures - Whether this body needs a search for nested closures.
      *
      * @return int - The maximum nesting depth inside the statement list.
      */
-    private static function walkStatements(array $stmts, int $depth): int
+    private static function walkStatements(array $stmts, int $depth, bool $hasClosures): int
     {
         $maximumDepth = $depth;
 
 
         foreach ($stmts as $stmt) {
-            $maximumDepth = max($maximumDepth, self::walkNode($stmt, $depth));
+            $maximumDepth = max($maximumDepth, self::walkNode($stmt, $depth, $hasClosures));
         }
 
         return $maximumDepth;
@@ -162,13 +184,14 @@ final readonly class NestingDepthRule implements RuleInterface
      *
      * @param Node $node - Statement node to measure.
      * @param int  $depth - Nesting depth this node sits at.
+     * @param bool $hasClosures - Whether the enclosing body may contain a closure.
      *
      * @return int - The maximum nested depth reached from this node.
      */
-    private static function walkNode(Node $node, int $depth): int
+    private static function walkNode(Node $node, int $depth, bool $hasClosures): int
     {
         // Any statement can hold a closure, such as one in a condition.
-        $maximumDepth = self::walkClosures($node, $depth);
+        $maximumDepth = $hasClosures ? self::walkClosures($node, $depth) : $depth;
 
         if (!StmtChildVisitor::isControlFlowStmt($node)) {
             // A non-control-flow statement adds no nesting of its own.
@@ -184,7 +207,7 @@ final readonly class NestingDepthRule implements RuleInterface
                 StmtChildBlock::KIND_TRY_BODY, StmtChildBlock::KIND_FINALLY_BODY => $depth,
                 default => $depth + 1,
             };
-            $maximumDepth = max($maximumDepth, self::walkStatements($block->statements, $blockDepth));
+            $maximumDepth = max($maximumDepth, self::walkStatements($block->statements, $blockDepth, $hasClosures));
         }
 
         return $maximumDepth;
@@ -207,12 +230,15 @@ final readonly class NestingDepthRule implements RuleInterface
         while (($node = array_pop($pending)) !== null) {
             if ($node instanceof Closure) {
                 // A closure body nests one level below the statement that holds it.
-                $maximumDepth = max($maximumDepth, self::walkStatements($node->stmts, $depth + 1));
+                $maximumDepth = max($maximumDepth, self::walkStatements($node->stmts, $depth + 1, true));
                 continue;
             }
 
             // Blocks are measured by the statement they belong to, and an anonymous class's methods as methods of their own.
-            foreach (array_diff($node->getSubNodeNames(), ['stmts']) as $field) {
+            foreach (SyntaxTree::childFields($node) as $field) {
+                if ($field === 'stmts') {
+                    continue;
+                }
                 $child = $node->{$field};
                 if ($child instanceof Node) {
                     $pending[] = $child;
